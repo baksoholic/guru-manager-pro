@@ -406,6 +406,16 @@ async def require_superadmin(user: UserOut = Depends(current_user)) -> UserOut:
 
 
 # ---------- Auth endpoints ----------
+def is_request_secure(request: Request) -> bool:
+    cookie_sec = os.environ.get("COOKIE_SECURE", "").strip().lower()
+    if cookie_sec in ("1", "true", "yes"):
+        return True
+    if cookie_sec in ("0", "false", "no"):
+        return False
+    proto = request.headers.get("x-forwarded-proto", "").lower()
+    return proto == "https" or request.url.scheme == "https"
+
+
 @api_router.post("/auth/session")
 async def create_session(request: Request, response: Response):
     body = await request.json()
@@ -462,7 +472,7 @@ async def create_session(request: Request, response: Response):
 
     response.set_cookie(
         key="session_token", value=session_token,
-        max_age=7 * 24 * 3600, httponly=True, secure=True, samesite="lax", path="/"
+        max_age=7 * 24 * 3600, httponly=True, secure=is_request_secure(request), samesite="lax", path="/"
     )
     user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
     return user_doc
@@ -505,7 +515,7 @@ async def password_login(body: dict, request: Request, response: Response):
         "expires_at": (now + timedelta(days=7)).isoformat(), "created_at": now.isoformat(),
     })
     response.set_cookie(key="session_token", value=token, max_age=7 * 24 * 3600,
-                        httponly=True, secure=True, samesite="lax", path="/")
+                        httponly=True, secure=is_request_secure(request), samesite="lax", path="/")
     u.pop("password_hash", None)
     return u
 
