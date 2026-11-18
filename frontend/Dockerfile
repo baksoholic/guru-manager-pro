@@ -7,7 +7,9 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 
 # Install dependencies (using legacy peer deps for React 19 compatibility)
-RUN npm install --legacy-peer-deps && npm install ajv@^8.12.0 --legacy-peer-deps --save-exact
+RUN npm install --legacy-peer-deps && \
+    npm install ajv@8 ajv-keywords@5 --legacy-peer-deps --save-exact && \
+    (mkdir -p node_modules/ajv-keywords/node_modules && cp -r node_modules/ajv node_modules/ajv-keywords/node_modules/ || true)
 
 # Copy application source
 COPY . .
