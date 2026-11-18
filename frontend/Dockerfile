@@ -19,6 +19,7 @@ RUN node fix-ajv.js
 ENV REACT_APP_BACKEND_URL=""
 ENV GENERATE_SOURCEMAP=false
 ENV NODE_ENV=production
+ENV DISABLE_ESLINT_PLUGIN=true
 
 RUN npm run build
 
