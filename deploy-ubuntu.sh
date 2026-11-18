@@ -25,9 +25,24 @@ fi
 
 # 2. Siapkan file .env jika belum ada
 if [ ! -f .env ]; then
-    echo ">> Membuat file .env dari .env.example..."
-    cp .env.example .env
-    echo ">> File .env dibuat. Anda dapat mengedit kredensial di file .env jika diperlukan."
+    echo ">> Menyiapkan file .env..."
+    if [ -f .env.example ]; then
+        cp .env.example .env
+    else
+        cat << 'EOF' > .env
+PORT=80
+DB_NAME=hrms_db
+MONGO_URL=mongodb://mongodb:27017
+APP_NAME=hrms-guru-pegawai
+STORAGE_MODE=local
+ADMIN_EMAIL=admin@hrms.local
+ADMIN_PASSWORD=Admin@123
+ADMIN_NAME=Administrator
+DEMO_PASSWORD=Demo#Hrms2026
+COOKIE_SECURE=true
+EOF
+    fi
+    echo ">> File .env berhasil dibuat."
 fi
 
 # 3. Build & Jalankan Container
