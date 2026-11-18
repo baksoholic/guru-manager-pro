@@ -1,0 +1,35 @@
+{
+  "summary": "Iteration 5 retest. All iteration_4 frontend role-guard failures are FIXED. kabid_sdm can open /pengguna, /master, /pegawai/baru and /pegawai/:id/edit. On the edit page the Penilai Tier 2 select is visible, and saving persists the value and shows it after reload (tested on Dewi, then restored). On /gaji kabid_sdm gets 'Data Gaji Pegawai' with add-gaji-btn, bulk-gaji-btn and approve checkboxes, and can open /gaji/baru. On EmployeeDetail kabid_sdm gets the edit-btn, template-btn and trend chart. Admin gets the 'Slip Gaji Saya' title with no Input Gaji / Generate Massal / approve controls. Admin is redirected from /rekap and /gaji/baru to /dashboard, and the employee detail page shows no template-btn and no trend chart. Still passing: Rekap Terlambat card for 2026-11 and the bulk status bar. Backend: 37/38 pass across the iter4+iter5 suites. gaji_template is stripped for admin on list/get, present for kabid/keuangan, preserved on admin PUT, and penilai_tier2 self or nonexistent is rejected with 400. NEW issues: (1) HIGH: admin on /presensi gets an 'Uncaught runtime errors' overlay (4x 403) from GET /api/kehadiran-bulanan in KehadiranBulananCard. (2) MINOR: the PUT /api/employees/{id} response leaks gaji_template to admin.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "PUT /api/employees/{id}", "issue": "The response returns {**existing, **update}, and existing still contains gaji_template, so an admin who saves an employee receives that employee's salary template in the response. The DB value is preserved correctly. Fix: pop gaji_template from the response when user.role not in GAJI_ROLES (or always)."},
+      {"endpoint": "GET/PUT /api/kehadiran-bulanan", "issue": "Inconsistent role gating. GET requires GAJI_ROLES (admin -> 403), but PUT uses require_approver (admin allowed). Decide whether admin may see and edit monthly attendance (hari_hadir/jam_mengajar)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "KehadiranBulananCard on PresensiPage", "issue": "As admin, /presensi calls GET /api/kehadiran-bulanan?bulan=2026-11, which returns 403. The rejection is unhandled (no try/catch in load()), so a full-screen 'Uncaught runtime errors' overlay appears (4 errors). Fix: render the card only for roles allowed by the backend (keuangan/kabid_keuangan/kabid_sdm), or let admin use GET; and add try/catch around load().", "selector": "[data-testid=kehadiran-bulanan-card]", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Presensi", "issues": ["Uses native <input type=month/date/time> pickers instead of the shadcn calendar/date picker (pre-existing, minor)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter5_gaji_template_privacy.py", "/app/backend/tests/test_iter4_roles_bulk_lateness_tier2.py", "/app/test_reports/pytest/pytest_iter5.xml"],
+  "action_items": [
+    "Fix the admin /presensi runtime error: guard KehadiranBulananCard by role (or align the backend GET with PUT) and catch errors in its load()",
+    "Strip gaji_template from the PUT /api/employees/{id} response for non-GAJI_ROLES"
+  ],
+  "critical_code_review_comments": [
+    "KehadiranBulananCard.load() has no error handling, so any API failure becomes an uncaught runtime error",
+    "update_employee returns {**existing, **update}, which re-exposes fields deliberately removed from update (gaji_template)",
+    "server.py is >2400 lines; it should be split into routers"
+  ],
+  "updated_files": ["/app/backend/tests/test_iter5_gaji_template_privacy.py"],
+  "success_rate": {"backend": "97% (37/38)", "frontend": "95% (all retest items pass; 1 new admin /presensi bug)"},
+  "seed_data_creation": "Temporarily set gaji_template {gaji_pokok:1234} on Ani Wijayanti (via keuangan) for the privacy tests, then $unset it afterwards. Dewi Lestari penilai_tier2 was set to Ani via the UI and restored to '' (default). Statuses are unchanged (Ani=PTY, Dewi=PTTY). Note: Ani already had penilai_tier2 = 'anggi R' (a993daa3...) before this run; left untouched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Iteration 5: the role split is working in the frontend. The remaining item is the admin /presensi 403 overlay (kehadiran-bulanan). The iter5 template tests skip unless an employee has a gaji_template; to run them, set one temporarily via PUT /api/employees/{id}/template as keuangan and unset it afterwards. The out-of-scope payroll email 422 was not tested."
+}

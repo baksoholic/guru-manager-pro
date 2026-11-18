@@ -1,0 +1,56 @@
+{
+  "summary": "Iteration 4: tested the role split (kabid_sdm as super admin, admin without salary access), bulk status change, monthly lateness recap, and Penilai Tier 2. BACKEND: 25/25 pytest pass. Role guards are correct for kabid_sdm, admin and keuangan. bulk-status works and validates input. lateness-monthly is correct and sorted. penilai_tier2 is stored, gives can_tier2=true, and lets the assigned non-indirect evaluator do Tier 2 (403 before assignment). FRONTEND: the frontend role checks were only partly updated. Sidebar, bulk status bar and the Rekap Terlambat card work. But kabid_sdm cannot open Pengguna, Data Master, Tambah Pegawai or Edit Pegawai: App.js route guards still allow only 'admin', so these redirect to /dashboard. As a result kabid_sdm cannot reach the Penilai Tier 2 select. Gaji pages still treat admin as finance and leave out kabid_sdm.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/employees, GET /api/employees/{id}", "issue": "These return the full employee doc including gaji_template (salary template) to admin and viewer. No employee has a template right now, but once keuangan saves one, admin can see other employees' salary. This goes against the 'admin cannot see salary' rule. Project out gaji_template for roles not in GAJI_ROLES."},
+      {"endpoint": "PUT /api/employees/{id}", "issue": "body.model_dump() always sets gaji_template (None when the client leaves it out). An admin edit (or the admin form, if the template is stripped as suggested above) will wipe the salary template. Exclude gaji_template from this update and manage it only via /employees/{id}/template."},
+      {"endpoint": "PUT /api/employees/{id}", "issue": "penilai_tier2 is not validated: it does not check that the id exists, and it allows the employee to be assigned as their own evaluator. Admin, not only kabid_sdm, can also set it (the spec says Kabid SDM assigns)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "App.js ProtectedRoute roles", "issue": "These routes allow roles=['admin'] only: /pengguna, /master, /pegawai/baru, /pegawai/:id/edit. kabid_sdm sees the menus and the edit pencil, but every click redirects to /dashboard (confirmed). Add 'kabid_sdm'.", "selector": "nav-pengguna, nav-master, /pegawai/:id/edit", "priority": "CRITICAL"},
+      {"component": "EmployeeForm Penilai Tier 2", "issue": "kabid_sdm cannot reach this screen because of the route guard. Tested as admin instead: the input-penilai-tier2 select works, and save/clear persists.", "selector": "[data-testid=input-penilai-tier2]", "priority": "HIGH"},
+      {"component": "GajiList.jsx / GajiDetail.jsx", "issue": "isFinance = admin||keuangan and canApprove = admin||kabid_keuangan. So kabid_sdm sees no 'Input Gaji', 'Generate Massal' or approve controls (confirmed), while admin still sees 'Input Gaji' and 'Generate Massal' on 'Slip Gaji Saya' and can open /gaji/baru (save then 403s). The page title also still reads 'Data Gaji Pegawai' for admin. Fix: isFinance = keuangan||kabid_sdm; canApprove = kabid_keuangan||kabid_sdm.", "selector": "/gaji", "priority": "HIGH"},
+      {"component": "App.js /gaji/baru, /gaji/:id/edit, /rekap routes", "issue": "/gaji/baru and /gaji/:id/edit allow ['admin','keuangan'] (should be keuangan+kabid_sdm). /rekap still allows admin: opening /rekap directly as admin shows an uncaught 'Request failed with status code 403' runtime error overlay.", "selector": "/rekap", "priority": "HIGH"},
+      {"component": "EmployeeDetail.jsx", "issue": "isAdmin = role==='admin' only, so kabid_sdm gets no edit/admin buttons on the employee detail page. isFinance includes admin.", "selector": "/pegawai/:id", "priority": "MEDIUM"},
+      {"component": "Dashboard.jsx:72", "issue": "The admin-only empty-state check (role==='admin') leaves out kabid_sdm.", "selector": "", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/pegawai bulk select", "issues": ["Checked row checkboxes are almost invisible (very faint, light on white), so it is hard to see which rows are selected"]}
+    ]
+  },
+  "passed_items": [
+    "kabid_sdm API: /users 200, /gaji 200 (all 32 slips), bulk-approve with empty ids returns 400 (not 403), monthly-summary 200, lateness-monthly 200",
+    "admin API: /gaji returns [], bulk-approve 403, monthly-summary 403, template 403, gaji detail and pdf 403, /users 200, bulk-status 200",
+    "keuangan API: bulk-status 403, lateness-monthly 403, /gaji 200; kabid_keuangan bulk-approve role check passes",
+    "bulk-status validation (empty ids or invalid status returns 400); statuses restored afterwards",
+    "Sidebar: kabid_sdm sees Data Gaji, Rekap Gaji, Pengguna, Data Master and Presensi, and no Slip Saya. admin sees Slip Gaji Saya, Pengguna, Data Master and Presensi, and no Data Gaji or Rekap Gaji",
+    "Presensi 2026-11: rekap-terlambat-card appears with rekap-unit-0 (Bahasa) and rekap-pegawai-0 (Dewi Lestari) for both admin and kabid_sdm",
+    "Bulk status UI as kabid_sdm: bar appears showing '2 pegawai dipilih', PKWT applied, Status column updated, bar cleared; restored to PTY/PTTY",
+    "Tier-2: Siti gets 403 before assignment; after penilai_tier2 is set she gets can_tier2=true and the PUT returns 200; admin always has can_tier2"
+  ],
+  "test_report_links": ["/app/backend/tests/test_iter4_roles_bulk_lateness_tier2.py", "/app/test_reports/pytest/pytest_iter4.xml"],
+  "action_items": [
+    "App.js: add 'kabid_sdm' to the roles of /pengguna, /master, /pegawai/baru and /pegawai/:id/edit",
+    "App.js: /gaji/baru and /gaji/:id/edit roles should be ['keuangan','kabid_sdm']; remove 'admin' from /rekap",
+    "GajiList.jsx and GajiDetail.jsx: isFinance = ['keuangan','kabid_sdm']; canApprove = ['kabid_keuangan','kabid_sdm']; show the 'Slip Gaji Saya' title/view for admin",
+    "EmployeeDetail.jsx: isAdmin should include kabid_sdm; isFinance should leave out admin",
+    "Backend: hide gaji_template from /employees responses for non-GAJI_ROLES, and stop PUT /employees from overwriting gaji_template",
+    "Optional: validate penilai_tier2 (must exist and must not be self); optionally limit the Tier 2 field to kabid_sdm",
+    "Improve the visibility of the checked checkbox in EmployeeList"
+  ],
+  "critical_code_review_comments": [
+    "Role checks are duplicated as hardcoded string comparisons across many pages (App.js, GajiList, GajiDetail, EmployeeDetail, Dashboard). Centralise them in a roles helper (isHR, isFinance, isGajiApprover) that mirrors backend HR_ROLES and GAJI_ROLES, so this kind of partial update does not happen again.",
+    "require_finance excludes kabid_keuangan, so kabid_keuangan cannot create or edit gaji. This predates this change; confirm it is intended.",
+    "server.py is 2600+ lines; split it into routers."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter4_roles_bulk_lateness_tier2.py"],
+  "success_rate": {"backend": "100% (25/25)", "frontend": "~55% (sidebar, bulk bar and rekap card pass; kabid route guards and gaji role gating fail)"},
+  "seed_data_creation": "None. Ani and Dewi statuses were changed temporarily and restored to PTY and PTTY. A TEST_2099 penilaian was created and then deleted. Ani's penilai_tier2 was set and then reset to empty ''.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run tests/test_iter4_roles_bulk_lateness_tier2.py (it uses xdist from pytest.ini). After the frontend fixes, recheck as kabid_sdm: /pengguna, /master, /pegawai/:id/edit (Penilai Tier 2 select), /gaji Input Gaji/Generate Massal/approve controls. Recheck as admin: /gaji has no finance buttons, and /rekap redirects instead of throwing a 403 runtime error. Email-send 422 is a known issue and out of scope."
+}

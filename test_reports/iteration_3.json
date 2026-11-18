@@ -1,0 +1,45 @@
+{
+  "summary": "Iteration 3 testing: covered new role kabid_keuangan (2-stage gaji approval), transport-per-day, Fingerspot .xlsx import, PTTY structure (jam mengajar x tarif_jam), pegawai scoping, keuangan/kabid_keuangan menu restrictions, penilaian aspek permission split (HR-only master, atasan read-only names), per-status jam masuk, status kepegawaian list (PTY/PTTY/PKWT/Freelance), hari-hadir correction updating draft slips, and mobile 390px sidebar. Backend: 31/31 new pytest pass end-to-end against the preview URL with real DB (tests cleaned up after themselves). Frontend: every requested selector and permission-driven UI change was verified via Playwright. No critical bugs. Old test file test_delete_presensi_penilaian.py has 5 pre-existing failures (hardcoded aspek names that no longer match the master list — this is by-design per current iteration spec \"POST /api/penilaian mengabaikan nama aspek buatan klien\"; those tests are stale, not a regression).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GAJI_ROLES includes 'kabid_sdm'", "issue": "Kabid SDM can still read monthly-summary, gaji list, /gaji/{id}/audit, /kehadiran-bulanan and /gaji/pending-count is restricted but list is visible. Spec says kabid_sdm no longer approves gaji (correct via require_gaji_approver), but kabid_sdm still has GAJI_ROLES read access. Confirm this read access is intended."},
+      {"endpoint": "DELETE /api/presensi/{id}", "issue": "Still returns 200 ok:true when id does not exist (iteration_2 minor, unchanged). Actually re-read: it now raises 404 via `if not res.deleted_count` → fixed. Verified."},
+      {"endpoint": "POST /api/presensi/import", "issue": "jam_masuk query only validated with regex HH:MM (via _jam normalization). Good. But 'terlambat' is a string comparison masuk > b; '07:30' vs '7:30' no longer an issue because _jam zero-pads. Verified."},
+      {"endpoint": "GET /api/employees", "issue": "Non-pegawai roles (viewer/keuangan/kabid_keuangan) still receive full employee docs (incl. NIK, salary fields). Consider projection."},
+      {"endpoint": "PUT /api/employees/{id}", "issue": "Only admin can edit employee; Kabid SDM cannot set pin_presensi. Still present from iter2. Confirm intended."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter3_approvals_transport_pegawai.py",
+    "/app/test_reports/pytest/pytest_iter3.xml",
+    "/app/test_reports/pytest/pytest_all_iter3.xml"
+  ],
+  "action_items": [
+    "(Optional) Update outdated regression tests in tests/test_delete_presensi_penilaian.py and tests/test_demo_cuti_struktur_penilaian.py to use the current master aspek names instead of TEST_Disiplin/TEST_Kualitas (they fail because the server now ignores client-supplied aspek names, which is the new intended behaviour).",
+    "(Optional) Decide whether kabid_sdm should keep read access to gaji endpoints via GAJI_ROLES; spec no longer lists them as approver but they remain in GAJI_ROLES for reads."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 2559 lines — still a candidate for splitting into routers (auth, employees, gaji, cuti, penilaian, presensi, reports).",
+    "GAJI_ROLES includes 'kabid_sdm' which is subtle; require_gaji_approver correctly excludes them, but read routes still permit kabid_sdm. This may or may not be intended per new spec.",
+    "_apply_struktur mutates `pendapatan_lain` in place and prepends the transport row every time it runs; the TRANSPORT_PREFIX filter correctly strips the old entry first, so re-saves stay idempotent — verified.",
+    "_kehadiran() does a separate DB call per employee from /kehadiran-bulanan; for 5k employees that's N+1. Consider aggregating in one $group.",
+    "list_cuti kabid branch still uses `pass` pattern that was flagged in iteration 2 (now rewritten to check HR_ROLES) — verified fixed.",
+    "put_kehadiran_bulanan recomputes only the matching draft slip; approved slips are frozen — correct.",
+    "import_presensi now merges old masuk/pulang on re-import (iter2 minor) — verified by inspecting code.",
+    "_label_pokok/_status_code treats legacy values (PNS/PPPK/Honorer/Tetap) as plain 'Gaji Pokok' which is backwards compatible with existing demo pegawai data."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter3_approvals_transport_pegawai.py"],
+  "success_rate": {"backend": "100% (31/31 new iter3 tests)", "frontend": "100% of requested Playwright flows"},
+  "test_credentials": "/app/memory/test_credentials.md — all 7 demo accounts worked with Demo#Hrms2026",
+  "seed_data_creation": "All TEST data created during tests is deleted inside the same test (TEST pegawai PTY/PTTY/fingerspot, TEST gaji slips for 2031, TEST presensi for 2031-07, TEST penilaian for 2031). Settings mutated: aspek_penilaian was appended with TEST_Aspek_ExtraX and reverted in the same test; jam_masuk_status was set to {PTY:07:00, ...} and reverted to {}; kehadiran-bulanan for the TEST PTTY emp (deleted at teardown so gaji_input orphan rows remain only under that deleted id). Pegawai/role/user links were NOT changed in the backend tests (spec required reverting only if changed — we did not change). No real data touched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run iter3 suite: cd /app/backend && python -m pytest tests/test_iter3_approvals_transport_pegawai.py -v. Iter2 regression suites (test_delete_presensi_penilaian.py, test_demo_cuti_struktur_penilaian.py) have 5 pre-existing failures because they use client-defined aspek names that the server now ignores — that behaviour is the new spec, so those tests should be refactored rather than treated as defects. Tests avoid real data by using year 2031 and nip prefix TEST. Kabid_keuangan email is kabidkeu.demo@hrms.demo, role is literally 'kabid_keuangan'. atasan.demo has role 'pegawai' (linked to Siti Nurhaliza, who is atasan of Dewi/Doni/Maya). pegawai.demo is Dewi (no subordinates).",
+  "rca of the issue": "No defects found this round."
+}

@@ -1,0 +1,139 @@
+import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
+import { FloppyDisk, Plus, Trash, Sliders, PlusCircle } from "@phosphor-icons/react";
+import { toast } from "sonner";
+
+const PRESET_PENDAPATAN = ["Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
+  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas", "Honor Ekstrakurikuler",
+  "Tunjangan Keluarga"];
+const PRESET_POTONGAN = ["BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
+  "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan", "Zakat/Infak"];
+
+const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
+
+function DynamicList({ items, setItems, presets, testPrefix, color }) {
+  const [pick, setPick] = useState("");
+  const total = items.reduce((s, i) => s + (parseFloat(i.jumlah) || 0), 0);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <Select value={pick} onValueChange={v => { setItems([...items, { nama: v, jumlah: 0 }]); setPick(""); }}>
+          <SelectTrigger className="rounded-sm h-8 text-xs w-52" data-testid={`${testPrefix}-preset`}>
+            <SelectValue placeholder="Pilih preset..." />
+          </SelectTrigger>
+          <SelectContent>{presets.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
+        </Select>
+        <Button size="sm" variant="outline" onClick={() => setItems([...items, { nama: "", jumlah: 0 }])} className="rounded-sm h-8 text-xs">
+          <PlusCircle size={14} weight="bold" className="mr-1.5" /> Manual
+        </Button>
+      </div>
+      {items.length === 0 ? (
+        <p className="text-xs text-slate-400 font-mono py-3 text-center border border-dashed border-slate-200 rounded-sm">Belum ada komponen</p>
+      ) : items.map((it, i) => (
+        <div key={i} className="grid grid-cols-12 gap-2">
+          <Input value={it.nama} onChange={e => { const a = [...items]; a[i].nama = e.target.value; setItems(a); }} placeholder="Nama" className="col-span-7 rounded-sm h-9 text-sm" />
+          <Input type="number" value={it.jumlah} onChange={e => { const a = [...items]; a[i].jumlah = parseFloat(e.target.value) || 0; setItems(a); }} className="col-span-4 rounded-sm h-9 font-mono text-right text-sm" />
+          <Button size="sm" variant="ghost" onClick={() => setItems(items.filter((_, idx) => idx !== i))} className="col-span-1 rounded-sm h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50">
+            <Trash size={14} weight="bold" />
+          </Button>
+        </div>
+      ))}
+      {items.length > 0 && (
+        <div className="flex justify-between pt-1 text-xs font-mono">
+          <span className="tracking-wider uppercase text-slate-500">Subtotal</span>
+          <span className={`tabular font-semibold ${color}`}>Rp {rupiah(total)}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function EmployeeTemplateDialog({ empId, empName, status, onDone }) {
+  const isTM = /PTTY/i.test(status || "");
+  const labelPokok = /PKWT|FREELANCE/i.test(status || "") ? "Tunjangan Pokok" : "Gaji Pokok";
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [tpl, setTpl] = useState({ gaji_pokok: 0, tunjangan_tetap: 0, transport_harian: 0, tarif_jam: 0, pendapatan_lain: [], potongan: [] });
+
+  useEffect(() => {
+    if (!open) return;
+    (async () => {
+      try {
+        const { data } = await api.get(`/employees/${empId}/template`);
+        setTpl({ gaji_pokok: data.gaji_pokok || 0, tunjangan_tetap: data.tunjangan_tetap || 0, transport_harian: data.transport_harian || 0, tarif_jam: data.tarif_jam || 0,
+          pendapatan_lain: data.pendapatan_lain || [], potongan: data.potongan || [] });
+      } catch { /* new */ }
+    })();
+  }, [open, empId]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api.put(`/employees/${empId}/template`, tpl);
+      toast.success("Template gaji tersimpan");
+      setOpen(false);
+      onDone?.();
+    } catch (e) { toast.error(e.response?.data?.detail || "Gagal simpan"); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button data-testid="template-btn" variant="outline" className="rounded-sm border-slate-200">
+          <Sliders size={16} weight="bold" className="mr-2" /> Template Gaji
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="rounded-sm max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="font-display flex items-center gap-2"><Sliders size={20} weight="bold" className="text-[#002FA7]" /> Template Gaji</DialogTitle>
+          <DialogDescription>Simpan template komponen gaji untuk <strong>{empName}</strong>. Template ini otomatis dipakai saat Generate Massal.</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">{isTM ? "Tarif Tatap Muka / Jam" : labelPokok}</Label>
+              {isTM
+                ? <Input data-testid="tpl-tarif-jam" type="number" value={tpl.tarif_jam} onChange={e => setTpl(t => ({ ...t, tarif_jam: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
+                : <Input data-testid="tpl-pokok" type="number" value={tpl.gaji_pokok} onChange={e => setTpl(t => ({ ...t, gaji_pokok: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />}
+            </div>
+            <div>
+              <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Tunjangan Tetap</Label>
+              <Input type="number" value={tpl.tunjangan_tetap} onChange={e => setTpl(t => ({ ...t, tunjangan_tetap: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
+            </div>
+          </div>
+
+          <div>
+            <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Tunjangan Transport / Hari</Label>
+            <Input data-testid="tpl-transport-harian" type="number" value={tpl.transport_harian} onChange={e => setTpl(t => ({ ...t, transport_harian: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
+            <p className="text-[10px] font-mono text-slate-400 mt-1">Dikalikan otomatis dengan hari kehadiran tiap bulan. Berlaku terus sampai diubah.</p>
+          </div>
+
+          <div>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#002FA7] mb-2 pb-1 border-b border-[#002FA7]">Pendapatan Lain</p>
+            <DynamicList items={tpl.pendapatan_lain} setItems={arr => setTpl(t => ({ ...t, pendapatan_lain: arr }))} presets={PRESET_PENDAPATAN} testPrefix="tpl-pend" color="text-slate-900" />
+          </div>
+
+          <div>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#DC2626] mb-2 pb-1 border-b border-[#DC2626]">Potongan</p>
+            <DynamicList items={tpl.potongan} setItems={arr => setTpl(t => ({ ...t, potongan: arr }))} presets={PRESET_POTONGAN} testPrefix="tpl-pot" color="text-[#DC2626]" />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} className="rounded-sm">Batal</Button>
+          <Button data-testid="save-tpl-btn" onClick={save} disabled={busy} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+            <FloppyDisk size={14} weight="bold" className="mr-2" /> {busy ? "Menyimpan..." : "Simpan Template"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

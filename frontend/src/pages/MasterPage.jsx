@@ -1,0 +1,277 @@
+import { useEffect, useRef, useState } from "react";
+import { api, BACKEND_URL } from "@/lib/api";
+import { useSettings, logoUrl } from "@/context/SettingsContext";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Plus, Trash, FloppyDisk, Buildings, Briefcase, ListPlus, Gear, Image as ImageIcon } from "@phosphor-icons/react";
+import { toast } from "sonner";
+
+export default function MasterPage() {
+  return (
+    <div className="p-8 lg:p-12 max-w-[1400px]">
+      <div className="mb-8">
+        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 007 — Konfigurasi</p>
+        <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Data Master</h1>
+        <p className="text-slate-600 mt-2">Kelola data referensi, kolom kustom pegawai, dan identitas institusi.</p>
+      </div>
+      <Tabs defaultValue="institution" className="w-full">
+        <TabsList className="bg-white rounded-sm border border-[#E4E4E7] p-1 h-auto flex-wrap">
+          <TabsTrigger value="institution" data-testid="tab-institution" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+            <Gear size={13} weight="bold" className="mr-1.5" /> Institusi
+          </TabsTrigger>
+          <TabsTrigger value="units" data-testid="tab-units" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+            <Buildings size={13} weight="bold" className="mr-1.5" /> Unit Kerja
+          </TabsTrigger>
+          <TabsTrigger value="jabatans" data-testid="tab-jabatans" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+            <Briefcase size={13} weight="bold" className="mr-1.5" /> Jabatan
+          </TabsTrigger>
+          <TabsTrigger value="fields" data-testid="tab-fields" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+            <ListPlus size={13} weight="bold" className="mr-1.5" /> Kolom Kustom
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="institution" className="mt-6"><InstitutionSettings /></TabsContent>
+        <TabsContent value="units" className="mt-6"><MasterCRUD kind="units" label="Unit Kerja" /></TabsContent>
+        <TabsContent value="jabatans" className="mt-6"><MasterCRUD kind="jabatans" label="Jabatan" /></TabsContent>
+        <TabsContent value="fields" className="mt-6"><CustomFieldsEditor /></TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+function InstitutionSettings() {
+  const { settings, refresh } = useSettings();
+  const [form, setForm] = useState(settings);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef(null);
+  const qrisRef = useRef(null);
+  useEffect(() => { setForm(settings); }, [settings]);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api.put("/settings", form);
+      toast.success("Pengaturan institusi disimpan");
+      refresh();
+    } catch { toast.error("Gagal menyimpan"); }
+    finally { setBusy(false); }
+  };
+  const uploadLogo = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append("file", f);
+    try {
+      const { data } = await api.post("/settings/logo", fd, { headers: { "Content-Type": "multipart/form-data" } });
+      toast.success("Logo diupload");
+      refresh();
+    } catch { toast.error("Gagal upload logo"); }
+  };
+  const uploadQris = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append("file", f);
+    try {
+      await api.post("/settings/qris", fd, { headers: { "Content-Type": "multipart/form-data" } });
+      toast.success("QR Code pengesahan diupload");
+      refresh();
+    } catch { toast.error("Gagal upload QR Code"); }
+  };
+  const removeQris = async () => {
+    try { await api.put("/settings", { qris_path: "" }); toast.success("QR Code dihapus"); refresh(); }
+    catch { toast.error("Gagal menghapus"); }
+  };
+  return (
+    <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+      <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Identitas Institusi</p>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+        <div>
+          <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Nama Institusi</Label>
+          <Input data-testid="inst-name" value={form.institution_name || ""} onChange={e => setForm({...form, institution_name: e.target.value})} className="rounded-sm" />
+        </div>
+        <div>
+          <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Subtitle</Label>
+          <Input value={form.institution_subtitle || ""} onChange={e => setForm({...form, institution_subtitle: e.target.value})} className="rounded-sm" placeholder="Guru & Pegawai" />
+        </div>
+      </div>
+      <div className="mb-6">
+        <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-2 block">Logo Institusi</Label>
+        <div className="flex items-center gap-4">
+          {settings.logo_path ? (
+            <img src={logoUrl(settings.logo_path)} alt="logo" className="h-16 w-16 rounded-sm border border-[#E4E4E7] object-contain bg-slate-50" />
+          ) : (
+            <div className="h-16 w-16 rounded-sm border border-dashed border-slate-300 flex items-center justify-center bg-slate-50">
+              <ImageIcon size={24} weight="thin" className="text-slate-400" />
+            </div>
+          )}
+          <div>
+            <input ref={fileRef} type="file" accept="image/*" onChange={uploadLogo} className="hidden" data-testid="logo-file" />
+            <Button variant="outline" onClick={() => fileRef.current?.click()} className="rounded-sm">
+              <ImageIcon size={14} weight="bold" className="mr-2" /> Upload Logo
+            </Button>
+            <p className="text-xs font-mono text-slate-500 mt-1.5">PNG/JPG/SVG, disarankan 512×512px</p>
+          </div>
+        </div>
+      </div>
+      <div className="mb-6">
+        <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-2 block">QR Code Pengesahan Slip Gaji</Label>
+        <div className="flex items-center gap-4">
+          {settings.qris_path ? (
+            <img src={logoUrl(settings.qris_path)} alt="qr code" className="h-16 w-16 rounded-sm border border-[#E4E4E7] object-contain bg-slate-50" data-testid="qris-preview" />
+          ) : (
+            <div className="h-16 w-16 rounded-sm border border-dashed border-slate-300 flex items-center justify-center bg-slate-50">
+              <ImageIcon size={24} weight="thin" className="text-slate-400" />
+            </div>
+          )}
+          <div>
+            <input ref={qrisRef} type="file" accept="image/*" onChange={uploadQris} className="hidden" data-testid="qris-file" />
+            <Button variant="outline" onClick={() => qrisRef.current?.click()} className="rounded-sm" data-testid="qris-upload-btn">
+              <ImageIcon size={14} weight="bold" className="mr-2" /> Upload QR Code
+            </Button>
+            {settings.qris_path && <Button variant="ghost" onClick={removeQris} data-testid="qris-remove-btn" className="rounded-sm ml-2 text-[#DC2626] hover:bg-red-50"><Trash size={14} weight="bold" className="mr-1.5" />Hapus</Button>}
+            <p className="text-xs font-mono text-slate-500 mt-1.5">Tampil di slip gaji sebagai tanda pengesahan</p>
+          </div>
+        </div>
+      </div>
+      <Button data-testid="save-settings" onClick={save} disabled={busy} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+        <FloppyDisk size={14} weight="bold" className="mr-2" /> {busy ? "Menyimpan..." : "Simpan Perubahan"}
+      </Button>
+    </Card>
+  );
+}
+
+function MasterCRUD({ kind, label }) {
+  const [items, setItems] = useState([]);
+  const [nama, setNama] = useState("");
+  const [ket, setKet] = useState("");
+  const load = async () => {
+    const { data } = await api.get(`/master/${kind}`);
+    setItems(data);
+  };
+  useEffect(() => { load(); }, [kind]);
+  const add = async () => {
+    if (!nama.trim()) return toast.error("Nama wajib diisi");
+    try {
+      await api.post(`/master/${kind}`, { nama, keterangan: ket });
+      toast.success(`${label} ditambahkan`);
+      setNama(""); setKet(""); load();
+    } catch (e) { toast.error(e.response?.data?.detail || "Gagal"); }
+  };
+  const del = async (id) => {
+    if (!window.confirm(`Hapus ${label.toLowerCase()} ini?`)) return;
+    try {
+      await api.delete(`/master/${kind}/${id}`);
+      toast.success("Dihapus");
+      load();
+    } catch { toast.error("Gagal menghapus"); }
+  };
+  return (
+    <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+      <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">{label}</p>
+      <div className="flex items-end gap-2 mb-6 pb-6 border-b border-slate-100">
+        <div className="flex-1">
+          <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Nama {label}</Label>
+          <Input data-testid={`${kind}-nama`} value={nama} onChange={e => setNama(e.target.value)} className="rounded-sm h-10" placeholder={`Contoh: ${kind === "units" ? "MIPA" : "Guru Matematika"}`} />
+        </div>
+        <div className="flex-1">
+          <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Keterangan</Label>
+          <Input value={ket} onChange={e => setKet(e.target.value)} className="rounded-sm h-10" placeholder="opsional" />
+        </div>
+        <Button data-testid={`${kind}-add`} onClick={add} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70] h-10">
+          <Plus size={14} weight="bold" className="mr-1.5" /> Tambah
+        </Button>
+      </div>
+      <div className="overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow className="border-[#E4E4E7] bg-slate-50/80 hover:bg-slate-50/80">
+              <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Nama</TableHead>
+              <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Keterangan</TableHead>
+              <TableHead className="w-16"></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.length === 0 ? (
+              <TableRow><TableCell colSpan={3} className="text-center py-8 text-slate-400 font-mono text-xs">Belum ada {label.toLowerCase()}. Tambahkan di form di atas.</TableCell></TableRow>
+            ) : items.map(it => (
+              <TableRow key={it.id} className="border-[#E4E4E7]">
+                <TableCell className="font-medium">{it.nama}</TableCell>
+                <TableCell className="text-sm text-slate-500">{it.keterangan || "-"}</TableCell>
+                <TableCell><Button variant="ghost" size="icon" onClick={() => del(it.id)} className="h-8 w-8 text-slate-400 hover:text-[#DC2626]"><Trash size={14} weight="bold" /></Button></TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </Card>
+  );
+}
+
+function CustomFieldsEditor() {
+  const { settings, refresh } = useSettings();
+  const [fields, setFields] = useState(settings.custom_employee_fields || []);
+  useEffect(() => { setFields(settings.custom_employee_fields || []); }, [settings]);
+  const add = () => setFields([...fields, { key: "", label: "", type: "text" }]);
+  const upd = (i, k, v) => setFields(fields.map((f, idx) => idx === i ? { ...f, [k]: v } : f));
+  const del = (i) => setFields(fields.filter((_, idx) => idx !== i));
+  const save = async () => {
+    const clean = fields.filter(f => f.key && f.label).map(f => ({
+      key: f.key.trim().toLowerCase().replace(/[^a-z0-9_]/g, "_"),
+      label: f.label.trim(),
+      type: f.type || "text",
+    }));
+    try {
+      await api.put("/settings", { custom_employee_fields: clean });
+      toast.success("Kolom kustom disimpan");
+      refresh();
+    } catch { toast.error("Gagal menyimpan"); }
+  };
+  return (
+    <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+      <div className="flex items-start justify-between mb-4">
+        <div>
+          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Kolom Kustom Pegawai</p>
+          <p className="text-xs text-slate-500 mt-1">Tambahkan kolom isian khusus yang akan muncul di form data pegawai.</p>
+        </div>
+        <Button variant="outline" onClick={add} className="rounded-sm" data-testid="add-field-btn"><Plus size={14} weight="bold" className="mr-1.5" /> Tambah Kolom</Button>
+      </div>
+      <div className="space-y-2 mb-4">
+        {fields.length === 0 && <p className="text-xs text-slate-400 font-mono py-6 text-center">Belum ada kolom kustom. Klik "Tambah Kolom".</p>}
+        {fields.map((f, i) => (
+          <div key={i} className="grid grid-cols-12 gap-2 items-end p-3 border border-slate-100 rounded-sm">
+            <div className="col-span-3">
+              <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Key (id)</Label>
+              <Input value={f.key} onChange={e => upd(i, "key", e.target.value)} className="rounded-sm h-9 font-mono text-sm" placeholder="nik_ktp" />
+            </div>
+            <div className="col-span-5">
+              <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Label Tampilan</Label>
+              <Input value={f.label} onChange={e => upd(i, "label", e.target.value)} className="rounded-sm h-9" placeholder="NIK KTP" />
+            </div>
+            <div className="col-span-3">
+              <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Tipe</Label>
+              <Select value={f.type || "text"} onValueChange={v => upd(i, "type", v)}>
+                <SelectTrigger className="rounded-sm h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="text">Teks</SelectItem>
+                  <SelectItem value="number">Angka</SelectItem>
+                  <SelectItem value="date">Tanggal</SelectItem>
+                  <SelectItem value="textarea">Teks Panjang</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="col-span-1">
+              <Button variant="ghost" size="icon" onClick={() => del(i)} className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"><Trash size={14} weight="bold" /></Button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <Button data-testid="save-fields" onClick={save} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+        <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Kolom Kustom
+      </Button>
+    </Card>
+  );
+}

@@ -1,0 +1,364 @@
+import { useEffect, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { api } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Card } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ArrowLeft, FloppyDisk, Plus, Trash, Calculator, PlusCircle } from "@phosphor-icons/react";
+import { toast } from "sonner";
+
+const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
+const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
+
+const PRESET_PENDAPATAN = [
+  "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
+  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas",
+  "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
+  "Tunjangan Hari Raya", "Tunjangan Keluarga",
+];
+const PRESET_POTONGAN = [
+  "BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
+  "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan",
+  "Potongan Absensi", "Zakat/Infak",
+];
+
+const emptyForm = {
+  pegawai_id: "", bulan: new Date().getMonth() + 1, tahun: new Date().getFullYear(),
+  gaji_pokok: 0, tunjangan_tetap: 0, transport_harian: 0, tarif_jam: 0,
+  pendapatan_lain: [], potongan: [],
+  catatan: "",
+};
+
+function Field({ label, children, required }) {
+  return (
+    <div>
+      <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">
+        {label} {required && <span className="text-[#DC2626]">*</span>}
+      </Label>
+      {children}
+    </div>
+  );
+}
+
+function ComponentSection({ title, items, setItems, presets, testPrefix, colorClass }) {
+  const [pick, setPick] = useState("");
+
+  const add = (name = "") => setItems([...items, { nama: name, jumlah: 0 }]);
+  const remove = (i) => setItems(items.filter((_, idx) => idx !== i));
+  const update = (i, k, v) => {
+    const arr = [...items];
+    arr[i] = { ...arr[i], [k]: k === "jumlah" ? (parseFloat(v) || 0) : v };
+    setItems(arr);
+  };
+
+  const total = items.reduce((s, it) => s + (parseFloat(it.jumlah) || 0), 0);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <p className={`text-[10px] font-mono tracking-[0.2em] uppercase ${colorClass}`}>{title}</p>
+        <div className="flex items-center gap-2">
+          <Select value={pick} onValueChange={(v) => { add(v); setPick(""); }}>
+            <SelectTrigger className="rounded-sm h-8 text-xs w-52" data-testid={`${testPrefix}-preset`}>
+              <SelectValue placeholder="Pilih dari preset..." />
+            </SelectTrigger>
+            <SelectContent>
+              {presets.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => add("")}
+            data-testid={`${testPrefix}-add`}
+            className="rounded-sm h-8 text-xs"
+          >
+            <PlusCircle size={14} weight="bold" className="mr-1.5" /> Tambah
+          </Button>
+        </div>
+      </div>
+
+      {items.length === 0 ? (
+        <p className="text-xs text-slate-400 font-mono py-4 text-center border border-dashed border-slate-200 rounded-sm">
+          Belum ada komponen. Tambah manual atau pilih preset di atas.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {items.map((it, i) => (
+            <div key={i} className="grid grid-cols-12 gap-2 items-center" data-testid={`${testPrefix}-row-${i}`}>
+              <Input
+                placeholder="Nama komponen"
+                value={it.nama}
+                onChange={e => update(i, "nama", e.target.value)}
+                className="col-span-7 rounded-sm h-9"
+                data-testid={`${testPrefix}-nama-${i}`}
+              />
+              <Input
+                type="number"
+                placeholder="0"
+                value={it.jumlah}
+                onChange={e => update(i, "jumlah", e.target.value)}
+                className="col-span-4 rounded-sm h-9 font-mono text-right"
+                data-testid={`${testPrefix}-jumlah-${i}`}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => remove(i)}
+                className="col-span-1 rounded-sm h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50"
+                data-testid={`${testPrefix}-remove-${i}`}
+              >
+                <Trash size={14} weight="bold" />
+              </Button>
+            </div>
+          ))}
+          <div className="flex justify-between pt-2 border-t border-slate-100 text-xs">
+            <span className="font-mono tracking-wider uppercase text-slate-500">Subtotal</span>
+            <span className="font-mono tabular font-semibold">Rp {rupiah(total)}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function GajiForm() {
+  const { id } = useParams();
+  const isEdit = !!id;
+  const navigate = useNavigate();
+  const [form, setForm] = useState(emptyForm);
+  const [pegawai, setPegawai] = useState([]);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const { data } = await api.get("/employees");
+      setPegawai(data);
+      if (isEdit) {
+        const { data: g } = await api.get(`/gaji/${id}`);
+        setForm({
+          ...emptyForm,
+          ...g,
+          pendapatan_lain: (g.pendapatan_lain || []).filter(k => !(k.nama || "").startsWith("Tunjangan Transport (")),
+          potongan: g.potongan || [],
+        });
+      }
+    })();
+  }, [id, isEdit]);
+
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const num = (k, v) => set(k, parseFloat(v) || 0);
+
+  const [info, setInfo] = useState({ label_pokok: "Gaji Pokok", hari_hadir: 0, jam_mengajar: 0 });
+  const lastPegawai = useRef("");
+  useEffect(() => {
+    if (!form.pegawai_id) return;
+    api.get("/gaji-prefill", { params: { pegawai_id: form.pegawai_id, bulan: form.bulan, tahun: form.tahun } }).then(({ data }) => {
+      setInfo(data);
+      if (!isEdit && lastPegawai.current !== form.pegawai_id) {
+        const t = data.template || {};
+        setForm(f => ({ ...f, gaji_pokok: t.gaji_pokok || 0, tunjangan_tetap: t.tunjangan_tetap || 0, transport_harian: t.transport_harian || 0,
+          tarif_jam: t.tarif_jam || 0, pendapatan_lain: t.pendapatan_lain || [], potongan: t.potongan || [] }));
+      }
+      lastPegawai.current = form.pegawai_id;
+    }).catch(() => {});
+  }, [form.pegawai_id, form.bulan, form.tahun, isEdit]);
+  const isTM = info.label_pokok === "Tunjangan Tatap Muka";
+  const pokokEff = isTM ? (info.jam_mengajar || 0) * (parseFloat(form.tarif_jam) || 0) : (parseFloat(form.gaji_pokok) || 0);
+  const transport = (info.hari_hadir || 0) * (parseFloat(form.transport_harian) || 0);
+
+  const totalPendapatan = pokokEff + transport +
+    (parseFloat(form.tunjangan_tetap) || 0) +
+    form.pendapatan_lain.reduce((s, it) => s + (parseFloat(it.jumlah) || 0), 0);
+  const totalPotongan = form.potongan.reduce((s, it) => s + (parseFloat(it.jumlah) || 0), 0);
+  const gajiBersih = totalPendapatan - totalPotongan;
+
+  const applyPph21 = async () => {
+    try {
+      const { data } = await api.post("/gaji/compute-pph21", {
+        gaji_pokok: pokokEff + transport,
+        tunjangan_tetap: form.tunjangan_tetap,
+      });
+      // Update existing PPh21 row or add
+      const idx = form.potongan.findIndex(p => (p.nama || "").toLowerCase() === "pph21");
+      const arr = [...form.potongan];
+      if (idx >= 0) arr[idx] = { ...arr[idx], jumlah: data.pph21_bulanan };
+      else arr.push({ nama: "PPh21", jumlah: data.pph21_bulanan });
+      set("potongan", arr);
+      toast.success(`PPh21 dihitung: Rp ${rupiah(data.pph21_bulanan)}/bln`);
+    } catch { toast.error("Gagal menghitung PPh21"); }
+  };
+
+  const submit = async () => {
+    if (!form.pegawai_id) { toast.error("Pilih pegawai"); return; }
+    // Filter out empty rows
+    const payload = {
+      ...form,
+      pendapatan_lain: form.pendapatan_lain.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
+      potongan: form.potongan.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
+    };
+    setSaving(true);
+    try {
+      if (isEdit) {
+        await api.put(`/gaji/${id}`, payload);
+        toast.success("Slip gaji diperbarui");
+        navigate(`/gaji/${id}`);
+      } else {
+        const { data } = await api.post("/gaji", payload);
+        toast.success("Slip gaji ditambahkan");
+        navigate(`/gaji/${data.id}`);
+      }
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal menyimpan");
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <div className="p-8 lg:p-12 max-w-[1200px]">
+      <div className="flex items-center justify-between mb-8 flex-wrap gap-4">
+        <div>
+          <Button variant="ghost" onClick={() => navigate(-1)} className="rounded-sm -ml-3 mb-2">
+            <ArrowLeft size={16} weight="bold" className="mr-2" /> Kembali
+          </Button>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-1">/ {isEdit ? "Edit" : "Input"} Gaji</p>
+          <h1 className="font-display text-4xl font-black tracking-tight">{isEdit ? "Edit Slip Gaji" : "Input Slip Gaji"}</h1>
+        </div>
+        <Button data-testid="save-gaji-btn" onClick={submit} disabled={saving} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70] h-11">
+          <FloppyDisk size={16} weight="bold" className="mr-2" /> {saving ? "Menyimpan..." : "Simpan"}
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <Card className="lg:col-span-2 rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 space-y-6">
+          {/* Periode */}
+          <div>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Periode & Pegawai</p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="md:col-span-3">
+                <Field label="Pegawai" required>
+                  <Select value={form.pegawai_id || undefined} onValueChange={v => set("pegawai_id", v)} disabled={isEdit}>
+                    <SelectTrigger data-testid="select-pegawai" className="rounded-sm"><SelectValue placeholder="Pilih pegawai" /></SelectTrigger>
+                    <SelectContent>
+                      {pegawai.map(p => <SelectItem key={p.id} value={p.id}>{p.nama} — {p.nip}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
+              <Field label="Bulan" required>
+                <Select value={String(form.bulan)} onValueChange={v => set("bulan", parseInt(v))}>
+                  <SelectTrigger className="rounded-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>{BULAN.map((b, i) => <SelectItem key={i} value={String(i+1)}>{b}</SelectItem>)}</SelectContent>
+                </Select>
+              </Field>
+              <Field label="Tahun" required>
+                <Input type="number" value={form.tahun} onChange={e => set("tahun", parseInt(e.target.value) || form.tahun)} className="rounded-sm font-mono" />
+              </Field>
+            </div>
+          </div>
+
+          {/* Komponen Tetap */}
+          <div className="pt-4 border-t border-slate-100">
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#002FA7] mb-4">Komponen Tetap (Pendapatan)</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {isTM ? (
+                <Field label={`Tarif Tatap Muka / Jam (× ${info.jam_mengajar || 0} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
+              ) : (
+                <Field label={info.label_pokok || "Gaji Pokok"}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
+              )}
+              <Field label="Tunjangan Tetap"><Input data-testid="input-tunjangan-tetap" type="number" value={form.tunjangan_tetap} onChange={e => num("tunjangan_tetap", e.target.value)} className="rounded-sm font-mono" /></Field>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+              <Field label={`Tunjangan Transport / Hari (× ${info.hari_hadir || 0} hari hadir)`}><Input data-testid="input-transport-harian" type="number" value={form.transport_harian} onChange={e => num("transport_harian", e.target.value)} className="rounded-sm font-mono" /></Field>
+              <Field label="Total Transport"><Input data-testid="transport-total" readOnly value={`Rp ${rupiah(transport)}`} className="rounded-sm font-mono bg-slate-50" /></Field>
+            </div>
+            <p className="text-[10px] font-mono text-slate-400 mt-2">Hari hadir{isTM ? " & jam mengajar" : ""} diisi Admin SDM di menu Presensi. Komponen ini menjadi dasar perhitungan PPh21.</p>
+          </div>
+
+          {/* Pendapatan Dinamis */}
+          <div className="pt-4 border-t border-slate-100">
+            <ComponentSection
+              title="Pendapatan Lain (Tidak Tetap)"
+              items={form.pendapatan_lain}
+              setItems={(arr) => set("pendapatan_lain", arr)}
+              presets={PRESET_PENDAPATAN}
+              testPrefix="pendapatan"
+              colorClass="text-[#002FA7]"
+            />
+          </div>
+
+          {/* Potongan Dinamis */}
+          <div className="pt-4 border-t border-slate-100">
+            <div className="flex items-center justify-between mb-3">
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#DC2626]">Potongan</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={applyPph21}
+                className="rounded-sm h-8 text-[10px] font-mono tracking-wider"
+                data-testid="apply-pph21-btn"
+              >
+                <Calculator size={12} weight="bold" className="mr-1.5" /> HITUNG PPh21 OTOMATIS
+              </Button>
+            </div>
+            <ComponentSection
+              title=""
+              items={form.potongan}
+              setItems={(arr) => set("potongan", arr)}
+              presets={PRESET_POTONGAN}
+              testPrefix="potongan"
+              colorClass="text-[#DC2626]"
+            />
+          </div>
+
+          {/* Catatan */}
+          <div className="pt-4 border-t border-slate-100">
+            <Field label="Catatan">
+              <Textarea value={form.catatan || ""} onChange={e => set("catatan", e.target.value)} className="rounded-sm" rows={2} />
+            </Field>
+          </div>
+        </Card>
+
+        {/* Summary Card */}
+        <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 h-fit lg:sticky lg:top-6">
+          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Ringkasan Real-time</p>
+          <div className="space-y-3">
+            <div className="flex justify-between text-sm">
+              <span className="text-slate-600">{info.label_pokok || "Gaji Pokok"}</span>
+              <span className="font-mono tabular text-slate-900" data-testid="pokok-preview">Rp {rupiah(pokokEff)}</span>
+            </div>
+            <div className="flex justify-between text-sm">
+              <span className="text-slate-600">Transport ({info.hari_hadir || 0} hari)</span>
+              <span className="font-mono tabular text-slate-900">Rp {rupiah(transport)}</span>
+            </div>
+            <div className="flex justify-between text-sm">
+              <span className="text-slate-600">Tunj. Tetap</span>
+              <span className="font-mono tabular text-slate-900">Rp {rupiah(form.tunjangan_tetap)}</span>
+            </div>
+            <div className="flex justify-between text-sm">
+              <span className="text-slate-600">Pendapatan Lain ({form.pendapatan_lain.length})</span>
+              <span className="font-mono tabular text-slate-900">Rp {rupiah(form.pendapatan_lain.reduce((s,i) => s + (parseFloat(i.jumlah)||0), 0))}</span>
+            </div>
+            <div className="flex justify-between text-sm pt-2 border-t border-slate-100">
+              <span className="font-semibold">Total Pendapatan</span>
+              <span className="font-mono tabular font-semibold text-slate-900">Rp {rupiah(totalPendapatan)}</span>
+            </div>
+            <div className="flex justify-between text-sm">
+              <span className="text-slate-600">Total Potongan ({form.potongan.length})</span>
+              <span className="font-mono tabular text-[#DC2626]">− Rp {rupiah(totalPotongan)}</span>
+            </div>
+            <div className="pt-3 border-t border-slate-200">
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Gaji Bersih</p>
+              <p className="font-display text-3xl font-black text-[#002FA7] tabular" data-testid="gaji-bersih-preview">Rp {rupiah(gajiBersih)}</p>
+            </div>
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}

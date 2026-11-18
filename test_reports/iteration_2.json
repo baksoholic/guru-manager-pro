@@ -1,0 +1,47 @@
+{
+  "summary": "Tested this round's features: the penilaian form visibility fix (kabid, admin, atasan, pegawai), penilaian and cuti delete/cancel permissions, the Fingerspot presensi CSV import in both formats with PIN/NIP/name matching, presensi role scoping, the new Hari Hadir and Terlambat columns in the Rekap Kehadiran export, and the mobile sidebar at 390px vs desktop at 1920px. Backend: 17/17 new pytest pass, and the iteration-1 regression suite passes 23/23. Frontend: every requested flow passed end to end in Playwright. No critical bugs found. There is one minor UX bug: institution settings are not reloaded after an SPA login.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "DELETE /api/presensi/{id}", "issue": "Returns 200 {ok:true} even when the id does not exist (no 404 check)."},
+      {"endpoint": "POST /api/presensi/import", "issue": "The jam_masuk query parameter is not validated. Lateness is a string comparison (masuk > jam_masuk), so a value like '7:30' (no leading zero) misclassifies every row. Fix: validate it against ^\\d{2}:\\d{2}$ or zero-pad it."},
+      {"endpoint": "POST /api/presensi/import", "issue": "The upsert replaces jam_masuk/jam_pulang for (pegawai, tanggal) instead of merging. Re-importing a partial export (e.g. only the afternoon scans) overwrites the earlier masuk time. Name matching needs an exact full-name match, and duplicate names silently map to the last employee."},
+      {"endpoint": "GET /api/presensi", "issue": "Viewer and keuangan roles get all presensi records; only pegawai is scoped. Confirm this is intended."},
+      {"endpoint": "GET /api/employees", "issue": "Already present before this round. It returns full employee documents (NIK, salary-related fields, etc.) to any logged-in user, including pegawai, because PenilaianPage and others call it. Consider a projection for non-HR roles."},
+      {"endpoint": "PUT /api/employees/{id}", "issue": "Only admin can edit employees (require_admin), so Kabid SDM can import presensi but cannot set pin_presensi. Confirm this is intended."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "SettingsContext", "issue": "Settings (/api/settings) load only once, on mount. Before login the call fails with 401, so after a password login without a page reload the sidebar and mobile header show the default 'HRMS Institusi' instead of 'YPI Tunas Harapan Ilahi' until a refresh. Fix: call refresh() when user changes or after login.", "selector": "[data-testid='sidebar']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "PenilaianPage mobile 390px", "issues": ["The aspek-nilai inputs (col-span-3) are too narrow, so the '1-10' placeholder is cut to '1-1'. Give them more columns on small screens."]},
+      {"screen": "PresensiPage mobile", "issues": ["The table scrolls horizontally inside its card, which is fine, but the Aksi (delete) column is off-screen by default."]},
+      {"screen": "Rekap Kehadiran xlsx", "issues": ["The title in A1 still says 'Rekap Kehadiran (Cuti & Izin Disetujui)' even though it now includes presensi data."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_delete_presensi_penilaian.py", "/app/backend/tests/test_demo_cuti_struktur_penilaian.py", "/app/test_reports/pytest/pytest_results_iter2.xml"],
+  "action_items": [
+    "Reload SettingsContext after login (user change) so the institution name and logo appear without a refresh",
+    "Return 404 from DELETE /api/presensi/{id} when the record is not found",
+    "Validate or zero-pad jam_masuk in POST /api/presensi/import",
+    "Optional: merge times on presensi re-import instead of overwriting",
+    "Optional: widen the aspek nilai inputs on mobile"
+  ],
+  "critical_code_review_comments": [
+    "Verified OK: delete_cuti allows own pending only for non-HR; delete_penilaian allows the creator (atasan_by == user_id) before selesai, plus admin/kabid; create_penilaian returns 403 for non-subordinates; scores outside 1-10 return 400",
+    "Verified OK: presensi import groups multiple scans per day (earliest = masuk, latest = pulang; a single scan leaves pulang empty), auto-detects ';' vs ',' delimiters, parses dd/mm/yyyy, matches by pin_presensi then NIP then name, reports unmatched rows and unparseable dates",
+    "server.py is 2280 lines; split it into routers (cuti, penilaian, presensi, reports)",
+    "The list_cuti kabid branch is still dead code ('pass')",
+    "The import reads the whole file into memory with no size limit; consider a max upload size"
+  ],
+  "updated_files": ["/app/backend/tests/test_delete_presensi_penilaian.py"],
+  "success_rate": {"backend": "100% (17/17 new, 23/23 regression)", "frontend": "100% of requested flows"},
+  "test_credentials": "/app/memory/test_credentials.md: all demo accounts with Demo#Hrms2026 worked",
+  "seed_data_creation": "None kept. All TEST cuti, penilaian and presensi records were deleted by id, and the DB is back to 0 cuti, 0 penilaian, 0 presensi. Dewi's pin_presensi was set to TESTPIN7/TEST9901 during tests and reverted to ''. Note: saving Dewi through the EmployeeForm UI re-saved her full record with unchanged values.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && python -m pytest tests/test_delete_presensi_penilaian.py tests/test_demo_cuti_struktur_penilaian.py -n 0 -p no:randomly (presensi tests depend on order). Presensi tests use year 2099 to avoid real data. Employee IDs: Dewi 900c1c1c-83a2-433d-a281-800e5e84d054, Doni 0d8b178b-7abd-4e0f-a481-e43ac8c000b4, Maya f8c42a72-371b-4fb6-82d1-a4fc5c5144a9, Ratna c3c5c610-6ca7-4e2f-8030-cfb9c3a70383. The server clock is Nov 2026. In Playwright, use 'import asyncio' and an async dialog accept handler for window.confirm."
+}

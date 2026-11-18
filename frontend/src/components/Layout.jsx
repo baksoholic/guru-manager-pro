@@ -1,0 +1,179 @@
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useAuth } from "@/context/AuthContext";
+import { useSettings, logoUrl } from "@/context/SettingsContext";
+import { api } from "@/lib/api";
+import AnnouncementBanner from "@/components/AnnouncementBanner";
+import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+
+const navItems = [
+  { to: "/dashboard", label: "Dashboard", icon: ChartPieSlice, testid: "nav-dashboard", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
+  { to: "/pegawai", label: "Data Pegawai", icon: Users, testid: "nav-pegawai", roles: ["admin", "viewer", "keuangan", "kabid_sdm", "kabid_keuangan"] },
+  { to: "/pegawai/me", label: "Profil Saya", icon: IdentificationCard, testid: "nav-profil-saya", roles: ["pegawai"] },
+  { to: "/gaji", label: "Data Gaji", icon: Money, testid: "nav-gaji", roles: ["keuangan", "kabid_sdm", "kabid_keuangan"], showPending: true },
+  { to: "/gaji", label: "Slip Gaji Saya", icon: Receipt, testid: "nav-slip-saya", roles: ["pegawai", "admin"] },
+  { to: "/cuti", label: "Cuti & Izin", icon: CalendarBlank, testid: "nav-cuti", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan"], cutiBadge: true },
+  { to: "/presensi", label: "Presensi", icon: Fingerprint, testid: "nav-presensi", roles: ["admin", "kabid_sdm"] },
+  { to: "/penilaian", label: "Penilaian", icon: Star, testid: "nav-penilaian", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan"], atasanOnly: ["keuangan", "kabid_keuangan"] },
+  { to: "/pengumuman", label: "Pengumuman", icon: Megaphone, testid: "nav-pengumuman", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
+  { to: "/rekap", label: "Rekap Gaji", icon: Files, testid: "nav-rekap", roles: ["keuangan", "kabid_sdm", "kabid_keuangan"] },
+  { to: "/analytics", label: "Analytics SDM", icon: ChartLine, testid: "nav-analytics", roles: ["kabid_sdm"] },
+  { to: "/pengguna", label: "Pengguna", icon: UserGear, testid: "nav-pengguna", roles: ["kabid_sdm"] },
+  { to: "/master", label: "Data Master", icon: Gear, testid: "nav-master", roles: ["kabid_sdm"] },
+];
+
+export default function Layout() {
+  const { user, logout } = useAuth();
+  const { settings, refresh: refreshSettings } = useSettings();
+
+  useEffect(() => {
+    if (user) { refreshSettings(); }
+  }, [user, refreshSettings]);
+  const navigate = useNavigate();
+  const [pendingCount, setPendingCount] = useState(0);
+  const [cutiCount, setCutiCount] = useState(0);
+  const [isAtasan, setIsAtasan] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    let mounted = true;
+    const load = async () => {
+      try {
+        const { data } = await api.get("/cuti/pending-count");
+        if (mounted) { setCutiCount(data.count || 0); setIsAtasan(!!data.is_atasan); }
+      } catch { /* ignore */ }
+    };
+    load();
+    const iv = setInterval(load, 30000);
+    window.addEventListener("cuti-changed", load);
+    return () => { mounted = false; clearInterval(iv); window.removeEventListener("cuti-changed", load); };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || !["kabid_keuangan", "kabid_sdm"].includes(user.role)) return;
+    let mounted = true;
+    const load = async () => {
+      try {
+        const { data } = await api.get("/gaji/pending-count");
+        if (mounted) setPendingCount(data.count || 0);
+      } catch { /* ignore */ }
+    };
+    load();
+    const iv = setInterval(load, 30000);
+    return () => { mounted = false; clearInterval(iv); };
+  }, [user]);
+
+  return (
+    <div className="min-h-screen flex bg-[#F4F4F5] grain">
+      {/* Sidebar */}
+      {open && <div data-testid="sidebar-overlay" className="fixed inset-0 bg-slate-900/40 z-30 lg:hidden" onClick={() => setOpen(false)} />}
+      <aside data-testid="sidebar" className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 bg-white border-r border-[#E4E4E7] flex flex-col overflow-y-auto transition-transform duration-200 lg:static lg:z-10 lg:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}>
+        <button data-testid="sidebar-close-btn" onClick={() => setOpen(false)} className="lg:hidden absolute top-4 right-3 p-1.5 text-slate-500"><X size={18} weight="bold" /></button>
+        <div className="p-6 pr-10 lg:pr-6 border-b border-[#E4E4E7]">
+          <div className="flex items-center gap-3">
+            {settings.logo_path ? (
+              <img src={logoUrl(settings.logo_path)} alt="logo" className="h-9 w-9 rounded-sm object-contain bg-white border border-[#E4E4E7]" />
+            ) : (
+              <div className="h-9 w-9 rounded-sm bg-[#002FA7] text-white flex items-center justify-center">
+                <Buildings size={20} weight="bold" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="font-display text-sm font-bold tracking-tight leading-tight truncate">{settings.institution_name}</div>
+              <div className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 truncate">{settings.institution_subtitle}</div>
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          <div className="px-3 py-2 text-[10px] font-mono tracking-[0.2em] uppercase text-slate-400">Menu</div>
+          {navItems.map((it) => {
+            if (!it.roles.includes(user?.role)) return null;
+            if (it.atasanOnly?.includes(user?.role) && !isAtasan) return null;
+            const Icon = it.icon;
+            const gajiBadge = it.showPending && ["kabid_keuangan", "kabid_sdm"].includes(user?.role) && pendingCount > 0;
+            const count = it.cutiBadge ? cutiCount : pendingCount;
+            const showBadge = gajiBadge || (it.cutiBadge && cutiCount > 0);
+            return (
+              <NavLink
+                key={it.to + it.label}
+                to={it.to === "/pegawai/me" ? `/pegawai/${user?.employee_id}` : it.to}
+                data-testid={it.testid}
+                onClick={() => setOpen(false)}
+                className={({ isActive }) =>
+                  `flex items-center gap-3 px-3 py-2.5 rounded-sm text-sm font-medium transition-colors ${
+                    isActive
+                      ? "bg-[#002FA7] text-white"
+                      : "text-slate-700 hover:bg-slate-100"
+                  }`
+                }
+              >
+                <Icon size={18} weight="bold" />
+                <span className="flex-1">{it.label}</span>
+                {showBadge && (
+                  <span
+                    data-testid={it.cutiBadge ? "cuti-pending-badge" : "pending-badge"}
+                    className="ml-auto min-w-[20px] h-5 px-1.5 rounded-sm bg-[#DC2626] text-white text-[10px] font-mono font-bold flex items-center justify-center"
+                  >
+                    {count > 99 ? "99+" : count}
+                  </span>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-[#E4E4E7]">
+          <div className="flex items-center gap-3 p-2">
+            <Avatar className="h-9 w-9 rounded-sm">
+              <AvatarImage src={user?.picture} alt={user?.name} />
+              <AvatarFallback className="rounded-sm bg-slate-200 text-slate-700 text-xs font-semibold">
+                {user?.name?.slice(0, 2).toUpperCase() || "U"}
+              </AvatarFallback>
+            </Avatar>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium truncate" data-testid="current-user-name">{user?.name}</div>
+              <div className="flex items-center gap-1">
+                <Badge
+                  data-testid="current-user-role"
+                  variant="outline"
+                  className={`rounded-sm text-[9px] font-mono tracking-wider uppercase px-1.5 py-0 h-4 ${
+                    user?.role === "admin" ? "border-[#002FA7] text-[#002FA7]" : "border-slate-300 text-slate-500"
+                  }`}
+                >
+                  {user?.role}
+                </Badge>
+              </div>
+            </div>
+          </div>
+          <Button
+            data-testid="logout-btn"
+            variant="outline"
+            onClick={logout}
+            className="w-full mt-2 h-9 rounded-sm border-slate-200 text-slate-700 hover:bg-slate-50 justify-start text-sm"
+          >
+            <SignOut size={16} weight="bold" className="mr-2" />
+            Keluar
+          </Button>
+        </div>
+      </aside>
+
+      {/* Main */}
+      <main className="flex-1 min-w-0 relative z-10">
+        <div className="lg:hidden sticky top-0 z-20 flex items-center gap-3 px-4 h-14 bg-white border-b border-[#E4E4E7]">
+          <button data-testid="sidebar-open-btn" onClick={() => setOpen(true)} className="p-1.5 -ml-1.5 text-slate-700"><List size={22} weight="bold" /></button>
+          <span className="font-display text-sm font-bold truncate flex-1">{settings.institution_name}</span>
+          {cutiCount > 0 && <span className="min-w-[20px] h-5 px-1.5 rounded-sm bg-[#DC2626] text-white text-[10px] font-mono font-bold flex items-center justify-center">{cutiCount}</span>}
+        </div>
+        <div className="px-4 sm:px-8 lg:px-12 pt-4 sm:pt-8">
+          <AnnouncementBanner />
+        </div>
+        <Outlet />
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,26 @@
+{
+  "summary": "Security fix verification (backend only). SEC-001: /api/files now returns 403 for APP_NAME/backups/* (pegawai, admin and kabid_sdm), 403 for non-prefixed keys, 401 with no auth or a bogus ?auth= token. A real backup (hrms-guru-pegawai/backups/backup-20260929-0203.xlsx) is denied, and 7 bypass variants (//, /./, %2e%2e, %2F, uppercase prefix, BACKUPS uppercase, settings/../) never returned the file bytes. No regression: kabid uploaded a logo and pegawai and kabid could both GET it with 200 image/png (cookie and ?auth= token); the original logo_path was restored. Auth: login 200 with an HttpOnly cookie, /auth/me 200. RBAC: kabid GET /users 200, admin 403, pegawai 403; /api/backups 403 for pegawai and 200 for admin and kabid. 11/11 tests passed. The cookie arrives as SameSite=None; Partitioned because the preview proxy rewrites it (CHIPS). The app code sets samesite='lax', so this was not counted as a failure.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/files/{path}", "issue": "Missing storage object returns 500 Internal Server Error. get_object's resp.raise_for_status() HTTPError is not handled. It should be mapped to 404. Example: hrms-guru-pegawai/settings/does-not-exist-xyz.png and hrms-guru-pegawai/BACKUPS/... (storage keys are case-sensitive, so this is not a leak)."},
+      {"endpoint": "GET /api/files/{path}", "issue": "The session lookup does not check expires_at, unlike current_user. An expired session_token can still read files. The fix is to reuse the same expiry check."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_iter7_sec001_file_access.py", "/app/test_reports/pytest/pytest_iter7.xml"],
+  "action_items": [
+    "In get_file, wrap get_object in try/except requests.HTTPError and return 404 for a storage 404 (instead of 500).",
+    "In get_file, enforce session expiry (expires_at) the same way current_user does."
+  ],
+  "critical_code_review_comments": [
+    "The prefix/backups deny check is correct: FastAPI decodes %2e/%2F before the check, so the encoded variants are caught.",
+    "Any authenticated user (including pegawai) can read any employee photo or settings object under the prefix. This is acceptable for now, but if sensitive per-employee documents are stored under the prefix later, they will need per-object authorization."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter7_sec001_file_access.py"],
+  "success_rate": {"backend": "100%", "frontend": "not tested"},
+  "seed_data_creation": "Uploaded one TEST logo object (settings/logo-*.png). settings.logo_path was restored to its original value. The orphan object is still in storage (there is no delete API).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with: pytest tests/test_iter7_sec001_file_access.py -n 0. APP_NAME=hrms-guru-pegawai. There is a real backup at hrms-guru-pegawai/backups/backup-20260929-0203.xlsx."
+}

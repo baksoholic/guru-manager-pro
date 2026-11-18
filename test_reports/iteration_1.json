@@ -1,0 +1,45 @@
+{
+  "summary": "Tested the demo password login (6 roles), the 2-step cuti approval (atasan langsung, then Kabid), the sidebar cuti-pending badge, the Rekap Kehadiran xlsx export, Struktur Organisasi (card and cycle check), and the penilaian radar coaching warning with can_tier2. Backend: 22/23 pytest passed. The one failure is a security issue: a pegawai can submit cuti on behalf of another employee. Frontend: all requested flows passed end to end via Playwright.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/cuti", "issue": "pegawai_id is taken from the request body (body.pegawai_id or user.employee_id) with no role check. Any logged-in user (pegawai or viewer) can submit cuti for any employee. Reproduced: Dewi submitted cuti with pegawai_id=Doni and got 200. Fix: when role is pegawai or viewer, force pegawai_id = user.employee_id; allow the override only for admin/kabid_sdm.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/cuti", "issue": "jumlah_hari comes from the client and is not checked against tanggal_mulai/tanggal_selesai. There is no check that selesai >= mulai. The quota check uses the current year, not the year of tanggal_mulai."},
+      {"endpoint": "GET /api/cuti", "issue": "The kabid_sdm branch has the comment 'Kabid sees all with status pending_kabid or beyond' but applies no filter. Viewer and keuangan also see all cuti records."},
+      {"endpoint": "POST /api/penilaian, PUT /api/penilaian/{id}/atasan-tidak-langsung", "issue": "Aspect scores are not range-checked on the backend (1-10 is enforced only in the UI). Aspect payloads are not validated with Pydantic."},
+      {"endpoint": "cuti/penilaian", "issue": "There are no DELETE endpoints for cuti or penilaian, so admins cannot remove wrong entries. Test cleanup had to be done directly in the DB."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "CutiPage form", "issue": "Jumlah Hari is not calculated from Tanggal Mulai/Selesai. Choosing 2026-06-08 to 2026-06-09 left it at 1 and the record was saved with 1 day.", "selector": "[data-testid='cuti-mulai'], [data-testid='cuti-selesai']", "priority": "MEDIUM"},
+      {"component": "Layout cuti badge", "issue": "After Kabid approved the cuti on /cuti, the sidebar cuti-pending-badge kept showing 1. It only refreshes on its 30s poll. It should refresh right after an approve or reject action.", "selector": "[data-testid='cuti-pending-badge']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "EmployeeDetail radar", "issues": ["The radius-axis tick numbers overlap the top aspect label ('Disiplin & Kehadiran')."]},
+      {"screen": "CutiPage", "issues": ["URL.revokeObjectURL runs right after a.click() in exportKehadiran, which can cancel the download in some browsers. Delay it with setTimeout. The download did work in Chromium."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_demo_cuti_struktur_penilaian.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "POST /api/cuti: ignore body.pegawai_id for non-admin/kabid roles (security)",
+    "CutiPage: calculate jumlah_hari from the dates (or on the server) and check that selesai >= mulai",
+    "Refresh the cuti pending badge right after an approve or reject action (e.g. with an event or context)",
+    "Backend: check that penilaian aspect scores are within 1-10"
+  ],
+  "critical_code_review_comments": [
+    "create_cuti trusts body.pegawai_id for every role: anyone can submit cuti for anyone else",
+    "server.py is 2150 lines; split it into routers (auth, employees, gaji, cuti, penilaian, reports)",
+    "The list_cuti kabid branch is dead code (only 'pass')",
+    "Verified OK: bcrypt hashes start with $2b$; the session cookie is httpOnly, secure, samesite=none; brute-force lockout is 5 attempts with a 15 min lock; the demo seed only inserts when missing and never resets existing passwords; cycle and self-atasan checks return 400"
+  ],
+  "updated_files": ["/app/backend/tests/test_demo_cuti_struktur_penilaian.py"],
+  "success_rate": {"backend": "96% (22/23)", "frontend": "100% of requested flows"},
+  "test_credentials": "/app/memory/test_credentials.md, all demo accounts use Demo#Hrms2026 and all worked",
+  "seed_data_creation": "None kept. The TEST cuti and penilaian records (backend tests and UI) were deleted by id. Siti's atasan_langsung was restored to ''. Demo passwords are unchanged.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with: cd /app/backend && python -m pytest tests/test_demo_cuti_struktur_penilaian.py -n 0. The test test_pegawai_cannot_submit_for_others is expected to fail until the security fix is done. Employee IDs: Dewi 900c1c1c-83a2-433d-a281-800e5e84d054, Siti 1e41ae0e-979f-4e12-a8e5-3f6631ebd763. Siti has no atasan, so Dewi's atasan tidak langsung is empty and only admin/kabid get can_tier2 for Dewi."
+}

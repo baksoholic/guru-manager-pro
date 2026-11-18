@@ -1,0 +1,111 @@
+{
+  "theme": "light",
+  "typography": {
+    "font_families": {
+      "heading": "Cabinet Grotesk",
+      "body": "IBM Plex Sans",
+      "mono": "IBM Plex Mono"
+    },
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl font-black tracking-tight",
+      "h2": "text-2xl sm:text-3xl font-bold tracking-tight",
+      "h3": "text-xl sm:text-2xl font-semibold tracking-tight",
+      "h4": "text-lg sm:text-xl font-medium",
+      "body_large": "text-base leading-relaxed",
+      "body_small": "text-sm leading-relaxed",
+      "label": "text-xs font-semibold tracking-[0.2em] uppercase"
+    },
+    "rules": [
+      "No 'Inter', 'Roboto', or 'Open Sans'. Use Cabinet Grotesk for impactful, structured headings and IBM Plex Sans for maximum legibility in dense data tables.",
+      "Never center-align form inputs, paragraphs, or dense data. Always left-align for scanability.",
+      "Use tabular numbers (font-variant-numeric: tabular-nums) for statistics and charts to keep digits aligned."
+    ]
+  },
+  "colors": {
+    "archetype": "ARCHETYPE 4: SWISS & HIGH-CONTRAST (Academic/Enterprise Variant)",
+    "palette": {
+      "background": "#F4F4F5",
+      "surface": "#FFFFFF",
+      "border": "#E4E4E7",
+      "primary": "#002FA7",
+      "primary_foreground": "#FFFFFF",
+      "secondary": "#F8F9FA",
+      "secondary_foreground": "#0F172A",
+      "text_main": "#0F172A",
+      "text_muted": "#64748B",
+      "accent_warning": "#D97706",
+      "accent_danger": "#DC2626",
+      "accent_success": "#16A34A"
+    },
+    "rules": [
+      "Use #002FA7 (International Klein Blue) sparingly as the primary CTA and active state indicator. It represents academic authority and trust.",
+      "Do NOT use soft gradients. Rely on solid colors and 1px crisp borders.",
+      "Background should be a cool off-white (#F4F4F5) to make the pure white (#FFFFFF) data cards pop.",
+      "Text should never be pure black; use #0F172A (Slate 900) for high contrast readability."
+    ]
+  },
+  "spacing_and_layout": {
+    "system": "High Density Grid (Bento Style)",
+    "rules": [
+      "Use a fixed, permanent left sidebar for main navigation (Dashboard, Data Pegawai, Pengaturan).",
+      "Use F-pattern hierarchy: Top row contains key statistical KPI cards (Total Pegawai, Distribusi Gender, Unit Kerja).",
+      "Padding within data cards must be generous (p-6) to let content breathe, despite dense data.",
+      "Grid gaps should be tight (gap-4 or gap-6) for dashboards.",
+      "Forms (Tambah/Edit Pegawai) should be divided into logical sections or use progressive disclosure (Tabs or Steppers) so the user is not overwhelmed."
+    ]
+  },
+  "components": {
+    "cards": {
+      "style": "Flat background, sharp 1px border (#E4E4E7), maximum 4px border-radius (rounded-sm or rounded-md). NO drop shadows by default.",
+      "hover_state": "Slight upward shift (-translate-y-[2px]) with a subtle shadow (shadow-md) for interactive cards."
+    },
+    "tables": {
+      "style": "Dense tabular layout. Sticky headers with a slight background tint (bg-gray-50/80 with backdrop-blur).",
+      "interactions": "Row hover states must have a subtle background change (hover:bg-gray-50). Actions (Edit/Detail/Hapus) should be placed in the right-most sticky column."
+    },
+    "tabs": {
+      "style": "Clean underline tabs for the Employee Detail Page (Data Pribadi, Keluarga, Pendidikan, Karir, Pelatihan). No pill shapes.",
+      "active_state": "2px solid border-bottom using the primary color (#002FA7)."
+    },
+    "buttons": {
+      "style": "Sharp corners (rounded-sm). Primary buttons use #002FA7. Secondary/Outline buttons use transparent bg with 1px border-gray-300.",
+      "rules": "Role-based UI: Ensure action buttons (Edit, Hapus) are conditionally hidden for Viewer roles."
+    },
+    "charts": {
+      "library": "Recharts or Shadcn Charts",
+      "types": "Bar Chart for Jabatan, Donut Chart for Gender, Pie/Bar for Unit Kerja."
+    }
+  },
+  "image_urls": {
+    "login_hero_background": {
+      "url": "https://images.unsplash.com/photo-1614595737766-4d7e1fd1406f?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA2MDV8MHwxfHNlYXJjaHwzfHxtb2Rlcm4lMjBzY2hvb2wlMjBidWlsZGluZyUyMGFyY2hpdGVjdHVyZXxlbnwwfHx8fDE3ODUxOTcwMjJ8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Modern white architectural building near trees. Use this as a split-screen or background image for the Google Login page to evoke an institutional, educational, and professional vibe.",
+      "placement": "Login Screen half-width or background with overlay"
+    }
+  },
+  "instructions_to_main_agent": [
+    "This is an enterprise HR/School admin dashboard in Indonesian language.",
+    "Implement Google Authentication on the login page.",
+    "The dashboard must display recharts for: Pegawai based on Jabatan, Unit Kerja, and Gender.",
+    "The Employee Detail view must use Tabs to separate: Data Pribadi, Data Keluarga, Riwayat Pendidikan, Riwayat Karir, Riwayat Pelatihan.",
+    "Include 'Cetak PDF' and 'Export Excel/CSV' action buttons at the top of the data tables and detail views.",
+    "Implement Role-Based Access Control (RBAC): Admin has full CRUD, Viewer cannot see 'Edit', 'Hapus', or 'Tambah' buttons.",
+    "Use Phosphor Icons (@phosphor-icons/react) for a dense, professional, technical look. Yarn add @phosphor-icons/react.",
+    "Use Shadcn UI components for complex interactions: Select, Dialog, Tabs, Table, DatePicker.",
+    "Ensure all interactive elements have data-testid attributes for testing."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "You tend to converge toward generic, 'on distribution' outputs. Avoid this: make creative, distinctive frontends that surprise and delight.",
+    "Dark colors look good when used independently without gradients. DO NOT use dark colors as gradients.",
+    "Don't make generic centered layouts, simplistic gradients, and uniform styling.",
+    "Create depth through layered design elements with z-index hierarchy.",
+    "Use glass-morphism effects with backdrop filters (12-24px blur) for sticky navs/headers.",
+    "You MUST NOT apply universal transition (e.g., transition: all). Add transitions for specific properties.",
+    "You MUST NOT center align the app container. Do not add .App { text-align: center; } in the css file.",
+    "Every interaction needs micro-animations - hover states, transitions, parallax effects, and entrance animations.",
+    "Subtle grain textures, custom selection states, and loading animations separate good from extraordinary.",
+    "Use 'sonner' for toast notifications, locate it in /app/src/components/ui/sonner.js if needed.",
+    "Prioritize using pre-existing components from src/components/ui when applicable.",
+    "NEVER use placeholder URLs (like via.placeholder.com). If images are missing, use styling/CSS to handle empty states elegantly."
+  ]
+}
