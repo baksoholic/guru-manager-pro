@@ -789,19 +789,35 @@ async def current_month_rekap(user: UserOut = Depends(current_user)):
 
 
 # ---------- Master Data: Institution Settings ----------
+DEFAULT_INSTITUTION_NAME = os.environ.get("INSTITUTION_NAME", "HRMS YPI Tunas Harapan Ilahi")
+DEFAULT_BRAND_COLOR = os.environ.get("BRAND_COLOR", "#047857")
+
 @api_router.get("/settings")
 async def get_settings(user: UserOut = Depends(current_user)):
     s = await db.settings.find_one({"_id": "app"}) or {}
     s.pop("_id", None)
     return {
-        "institution_name": s.get("institution_name", "HRMS Institusi"),
+        "institution_name": s.get("institution_name", DEFAULT_INSTITUTION_NAME),
         "institution_subtitle": s.get("institution_subtitle", "Guru & Pegawai"),
         "logo_path": s.get("logo_path", ""),
-        "brand_color": s.get("brand_color", "#002FA7"),
+        "brand_color": s.get("brand_color", DEFAULT_BRAND_COLOR),
+        "login_bg_path": s.get("login_bg_path", ""),
         "custom_employee_fields": s.get("custom_employee_fields", []),
         "aspek_penilaian": s.get("aspek_penilaian") or DEFAULT_ASPEK,
         "jam_masuk_jabatan": s.get("jam_masuk_jabatan") or {},
         "qris_path": s.get("qris_path", ""),
+    }
+
+
+@api_router.get("/settings/public")
+async def get_public_settings():
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    return {
+        "institution_name": s.get("institution_name", DEFAULT_INSTITUTION_NAME),
+        "institution_subtitle": s.get("institution_subtitle", "Guru & Pegawai"),
+        "logo_path": s.get("logo_path", ""),
+        "brand_color": s.get("brand_color", DEFAULT_BRAND_COLOR),
+        "login_bg_path": s.get("login_bg_path", ""),
     }
 
 
@@ -847,10 +863,30 @@ async def put_jam_masuk(body: dict, user: UserOut = Depends(require_approver)):
 
 @api_router.put("/settings")
 async def put_settings(body: dict, user: UserOut = Depends(require_superadmin)):
-    allowed = ["institution_name", "institution_subtitle", "logo_path", "brand_color", "custom_employee_fields", "qris_path"]
+    allowed = ["institution_name", "institution_subtitle", "logo_path", "brand_color", "login_bg_path", "custom_employee_fields", "qris_path"]
     update = {k: body[k] for k in allowed if k in body}
     await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
     return await get_settings(user)
+
+
+@api_router.post("/settings/login-bg")
+async def upload_login_bg(file: UploadFile = File(...), user: UserOut = Depends(require_superadmin)):
+    ext = (file.filename or "jpg").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else "jpg"
+    if ext not in ("jpg", "jpeg", "png", "webp"):
+        raise HTTPException(status_code=400, detail="Hanya format JPG, JPEG, PNG, atau WebP yang diperbolehkan")
+    path = f"{APP_NAME}/settings/login-bg-{uuid.uuid4().hex[:8]}.{ext}"
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Ukuran foto maksimal 10 MB")
+    result = put_object(path, data, file.content_type or f"image/{ext}")
+    await db.settings.update_one({"_id": "app"}, {"$set": {"login_bg_path": result["path"]}}, upsert=True)
+    return {"login_bg_path": result["path"]}
+
+
+@api_router.delete("/settings/login-bg")
+async def delete_login_bg(user: UserOut = Depends(require_superadmin)):
+    await db.settings.update_one({"_id": "app"}, {"$set": {"login_bg_path": ""}}, upsert=True)
+    return {"ok": True}
 
 
 @api_router.post("/settings/logo")
