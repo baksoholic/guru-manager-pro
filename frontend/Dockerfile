@@ -7,12 +7,13 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 
 # Install dependencies (using legacy peer deps for React 19 compatibility)
-RUN npm install --legacy-peer-deps && \
-    npm install ajv@8 ajv-keywords@5 --legacy-peer-deps --save-exact && \
-    (mkdir -p node_modules/ajv-keywords/node_modules && cp -r node_modules/ajv node_modules/ajv-keywords/node_modules/ || true)
+RUN npm install --legacy-peer-deps
 
 # Copy application source
 COPY . .
+
+# Fix AJV version 8 resolution for ajv-keywords (Webpack 5 requirement)
+RUN node fix-ajv.js
 
 # Build production bundle (relative API URLs)
 ENV REACT_APP_BACKEND_URL=""
