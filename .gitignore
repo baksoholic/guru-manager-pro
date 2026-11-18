@@ -81,6 +81,7 @@ memory/test_credentials.md
 # Uploads and storage
 uploads/
 backend/uploads/
+installers/
 
 # Mobile development
 android-sdk/
