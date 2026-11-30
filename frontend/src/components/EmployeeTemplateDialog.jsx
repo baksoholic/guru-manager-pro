@@ -92,7 +92,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
       </DialogTrigger>
       <DialogContent className="rounded-sm max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="font-display flex items-center gap-2"><Sliders size={20} weight="bold" className="text-[#002FA7]" /> Template Gaji</DialogTitle>
+          <DialogTitle className="font-display flex items-center gap-2"><Sliders size={20} weight="bold" className="text-[#047857]" /> Template Gaji</DialogTitle>
           <DialogDescription>Simpan template komponen gaji untuk <strong>{empName}</strong>. Template ini otomatis dipakai saat Generate Massal.</DialogDescription>
         </DialogHeader>
 
@@ -117,7 +117,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
           </div>
 
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#002FA7] mb-2 pb-1 border-b border-[#002FA7]">Pendapatan Lain</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-2 pb-1 border-b border-[#047857]">Pendapatan Lain</p>
             <DynamicList items={tpl.pendapatan_lain} setItems={arr => setTpl(t => ({ ...t, pendapatan_lain: arr }))} presets={PRESET_PENDAPATAN} testPrefix="tpl-pend" color="text-slate-900" />
           </div>
 
@@ -129,7 +129,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
 
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)} className="rounded-sm">Batal</Button>
-          <Button data-testid="save-tpl-btn" onClick={save} disabled={busy} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+          <Button data-testid="save-tpl-btn" onClick={save} disabled={busy} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
             <FloppyDisk size={14} weight="bold" className="mr-2" /> {busy ? "Menyimpan..." : "Simpan Template"}
           </Button>
         </DialogFooter>

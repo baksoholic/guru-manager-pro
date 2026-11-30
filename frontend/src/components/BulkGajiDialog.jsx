@@ -53,7 +53,7 @@ export default function BulkGajiDialog({ onDone }) {
       </DialogTrigger>
       <DialogContent className="rounded-sm max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-display flex items-center gap-2"><Lightning size={20} weight="bold" className="text-[#002FA7]" /> Generate Slip Massal</DialogTitle>
+          <DialogTitle className="font-display flex items-center gap-2"><Lightning size={20} weight="bold" className="text-[#047857]" /> Generate Slip Massal</DialogTitle>
           <DialogDescription>Buat slip gaji untuk semua pegawai sekaligus. Pegawai yang sudah punya slip di periode ini akan dilewati.</DialogDescription>
         </DialogHeader>
 
@@ -83,7 +83,7 @@ export default function BulkGajiDialog({ onDone }) {
             <label className="flex items-start gap-3 cursor-pointer">
               <Checkbox data-testid="auto-pph21-chk" checked={form.auto_pph21} onCheckedChange={v => setForm(f => ({ ...f, auto_pph21: !!v }))} className="mt-0.5 rounded-sm" />
               <span>
-                <p className="text-sm font-medium flex items-center gap-2">PPh21 Otomatis <Calculator size={14} weight="bold" className="text-[#002FA7]" /></p>
+                <p className="text-sm font-medium flex items-center gap-2">PPh21 Otomatis <Calculator size={14} weight="bold" className="text-[#047857]" /></p>
                 <p className="text-xs text-slate-500 mt-0.5">Progresif Indonesia (PTKP TK/0 Rp 54jt): 5% / 15% / 25% / 30% / 35%.</p>
               </span>
             </label>
@@ -111,7 +111,7 @@ export default function BulkGajiDialog({ onDone }) {
 
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)} className="rounded-sm">Batal</Button>
-          <Button data-testid="run-bulk-btn" onClick={submit} disabled={busy} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+          <Button data-testid="run-bulk-btn" onClick={submit} disabled={busy} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
             {busy ? "Memproses..." : "Generate Slip"}
           </Button>
         </DialogFooter>

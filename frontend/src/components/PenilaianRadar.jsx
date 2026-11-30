@@ -31,7 +31,7 @@ export default function PenilaianRadar({ empId }) {
         {data.available && data.rata_akhir > 0 && (
           <div className="text-right">
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Nilai Akhir</p>
-            <p className="font-display text-3xl font-black tabular text-[#002FA7]">{Number(data.rata_akhir).toFixed(2)}</p>
+            <p className="font-display text-3xl font-black tabular text-[#047857]">{Number(data.rata_akhir).toFixed(2)}</p>
           </div>
         )}
       </div>
@@ -57,7 +57,7 @@ export default function PenilaianRadar({ empId }) {
               <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} />
               <Legend iconType="square" wrapperStyle={{ fontSize: 11 }} />
               <Radar name={`Target Minimum (${data.target_min})`} dataKey="target" stroke="#DC2626" fill="none" strokeDasharray="5 4" strokeWidth={1.5} />
-              <Radar name="Atasan Langsung" dataKey="atasan" stroke="#002FA7" fill="#002FA7" fillOpacity={0.3} strokeWidth={2} />
+              <Radar name="Atasan Langsung" dataKey="atasan" stroke="#047857" fill="#047857" fillOpacity={0.3} strokeWidth={2} />
               <Radar name="Atasan Tidak Langsung" dataKey="atasan_tidak_langsung" stroke="#D97706" fill="#D97706" fillOpacity={0.25} strokeWidth={2} />
             </RadarChart>
           </ResponsiveContainer>

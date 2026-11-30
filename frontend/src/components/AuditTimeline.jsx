@@ -5,7 +5,7 @@ import { CheckCircle, PencilSimple, Plus, Trash, ArrowCounterClockwise, ClockClo
 const iconFor = (a) => {
   if (a === "approved") return { I: CheckCircle, c: "text-[#16A34A] bg-green-50 border-[#16A34A]" };
   if (a === "unapproved") return { I: ArrowCounterClockwise, c: "text-[#D97706] bg-amber-50 border-[#D97706]" };
-  if (a === "edited") return { I: PencilSimple, c: "text-[#002FA7] bg-blue-50 border-[#002FA7]" };
+  if (a === "edited") return { I: PencilSimple, c: "text-[#047857] bg-emerald-50 border-[#047857]" };
   if (a === "created") return { I: Plus, c: "text-slate-700 bg-slate-100 border-slate-300" };
   if (a === "deleted") return { I: Trash, c: "text-[#DC2626] bg-red-50 border-[#DC2626]" };
   return { I: ClockClockwise, c: "text-slate-500 bg-slate-50 border-slate-200" };

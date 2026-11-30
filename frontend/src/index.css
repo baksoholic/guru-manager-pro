@@ -8,7 +8,7 @@
   --bg: #F4F4F5;
   --surface: #FFFFFF;
   --border: #E4E4E7;
-  --primary: #002FA7;
+  --primary: #047857;
   --primary-fg: #FFFFFF;
   --text: #0F172A;
   --muted: #64748B;
@@ -31,7 +31,7 @@ body {
   font-feature-settings: "cv02", "cv03", "cv04";
 }
 
-::selection { background: #002FA7; color: #fff; }
+::selection { background: #047857; color: #fff; }
 
 .font-display { font-family: 'Space Grotesk', 'IBM Plex Sans', sans-serif; letter-spacing: -0.02em; }
 .font-mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
@@ -45,23 +45,23 @@ body {
     --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
-    --primary: 224 100% 33%;
+    --primary: 158 64% 28%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 240 5% 96%;
-    --secondary-foreground: 222 47% 11%;
+    --secondary: 152 40% 96%;
+    --secondary-foreground: 158 64% 20%;
     --muted: 240 5% 96%;
     --muted-foreground: 215 16% 47%;
-    --accent: 240 5% 96%;
-    --accent-foreground: 222 47% 11%;
+    --accent: 152 45% 94%;
+    --accent-foreground: 158 64% 20%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 98%;
     --border: 240 6% 90%;
     --input: 240 6% 90%;
-    --ring: 224 100% 33%;
+    --ring: 158 64% 28%;
     --radius: 0.25rem;
-    --chart-1: 224 100% 33%;
-    --chart-2: 173 58% 39%;
-    --chart-3: 27 87% 45%;
+    --chart-1: 158 64% 28%;
+    --chart-2: 142 71% 45%;
+    --chart-3: 173 58% 39%;
     --chart-4: 340 75% 45%;
     --chart-5: 262 60% 45%;
   }

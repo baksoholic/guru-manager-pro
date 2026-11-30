@@ -38,7 +38,7 @@ export default function PresensiCard({ empId }) {
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div>
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Kehadiran</p>
-          <h3 className="font-display text-xl font-bold flex items-center gap-2"><Fingerprint size={18} weight="bold" className="text-[#002FA7]" /> Riwayat Presensi</h3>
+          <h3 className="font-display text-xl font-bold flex items-center gap-2"><Fingerprint size={18} weight="bold" className="text-[#047857]" /> Riwayat Presensi</h3>
         </div>
         <Input data-testid="presensi-card-bulan" type="month" value={bulan} onChange={e => e.target.value && setBulan(e.target.value)} className="rounded-sm h-9 w-44 font-mono" />
       </div>
@@ -56,7 +56,7 @@ export default function PresensiCard({ empId }) {
             <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={28} />
             <Tooltip contentStyle={{ borderRadius: 2, fontSize: 12 }} />
             <Legend iconType="square" wrapperStyle={{ fontSize: 11 }} />
-            <Bar dataKey="Tepat Waktu" stackId="a" fill="#002FA7" />
+            <Bar dataKey="Tepat Waktu" stackId="a" fill="#047857" />
             <Bar dataKey="Terlambat" stackId="a" fill="#DC2626" />
           </BarChart>
         </ResponsiveContainer>

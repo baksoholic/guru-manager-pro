@@ -148,7 +148,7 @@ function ImportCard({ onDone }) {
       <div className="grid grid-cols-1 md:grid-cols-[1fr_160px_auto] gap-3 items-end">
         <div><Label className="text-xs mb-1.5 block">File .xlsx / .csv</Label><Input ref={ref} data-testid="presensi-file" type="file" accept=".xlsx,.csv,text/csv" className="rounded-sm h-10" /></div>
         <div><Label className="text-xs mb-1.5 block">Batas Masuk Default</Label><Input data-testid="presensi-jam-masuk" type="time" value={jam} onChange={e => setJam(e.target.value)} className="rounded-sm h-10 font-mono" /></div>
-        <Button data-testid="presensi-import-btn" onClick={upload} disabled={busy} className="rounded-sm h-10 bg-[#002FA7] hover:bg-[#001d70]"><UploadSimple size={14} weight="bold" className="mr-2" />{busy ? "Mengimport..." : "Import"}</Button>
+        <Button data-testid="presensi-import-btn" onClick={upload} disabled={busy} className="rounded-sm h-10 bg-[#047857] hover:bg-[#065F46]"><UploadSimple size={14} weight="bold" className="mr-2" />{busy ? "Mengimport..." : "Import"}</Button>
       </div>
       <p className="text-xs text-slate-500 mt-3">Format report scan Fingerspot: ID, Nama, Tanggal Absensi, Jam Absensi, Tipe Absensi. Kolom ID dicocokkan dengan PIN Presensi pegawai, lalu NIP, lalu nama.</p>
       {result && (
@@ -282,7 +282,7 @@ function PinPresensiCard() {
           <Button
             onClick={handleImport}
             disabled={importing}
-            className="rounded-sm h-10 bg-[#002FA7] hover:bg-[#001d70]"
+            className="rounded-sm h-10 bg-[#047857] hover:bg-[#065F46]"
             data-testid="pin-import-btn"
           >
             <UploadSimple size={14} weight="bold" className="mr-2" />
@@ -313,7 +313,7 @@ function PinPresensiCard() {
           variant="ghost"
           size="sm"
           onClick={() => setOpen(!open)}
-          className="text-xs text-[#002FA7] hover:bg-blue-50 font-medium p-0 h-auto"
+          className="text-xs text-[#047857] hover:bg-emerald-50 font-medium p-0 h-auto"
         >
           {open ? "▲ Sembunyikan Tabel Edit PIN Pegawai" : `▼ Lihat & Edit Cepat PIN Pegawai (${total})`}
         </Button>
@@ -457,7 +457,7 @@ function ManualCard({ onDone }) {
         <div><Label className="text-xs mb-1.5 block">Tanggal</Label><Input data-testid="manual-tanggal" type="date" value={f.tanggal} onChange={e => setF({ ...f, tanggal: e.target.value })} className="rounded-sm h-10 font-mono" /></div>
         <div><Label className="text-xs mb-1.5 block">Jam Masuk</Label><Input data-testid="manual-masuk" type="time" value={f.jam_masuk} onChange={e => setF({ ...f, jam_masuk: e.target.value })} className="rounded-sm h-10 font-mono" /></div>
         <div><Label className="text-xs mb-1.5 block">Jam Pulang</Label><Input data-testid="manual-pulang" type="time" value={f.jam_pulang} onChange={e => setF({ ...f, jam_pulang: e.target.value })} className="rounded-sm h-10 font-mono" /></div>
-        <Button data-testid="manual-save" onClick={save} className="rounded-sm h-10 bg-[#002FA7] hover:bg-[#001d70]"><Plus size={14} weight="bold" className="mr-2" />Simpan</Button>
+        <Button data-testid="manual-save" onClick={save} className="rounded-sm h-10 bg-[#047857] hover:bg-[#065F46]"><Plus size={14} weight="bold" className="mr-2" />Simpan</Button>
       </div>
     </Card>
   );
@@ -489,7 +489,7 @@ export default function PresensiPage() {
     <div className="p-4 sm:p-8 lg:p-12 max-w-[1400px]">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 012 — Presensi</p>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 012 — Presensi</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Presensi</h1>
         </div>
         <Input data-testid="presensi-bulan" type="month" value={bulan} onChange={e => e.target.value && setBulan(e.target.value)} className="rounded-sm h-10 w-44 font-mono bg-white" />
@@ -535,7 +535,7 @@ export default function PresensiPage() {
                       </>
                     ) : (
                       <>
-                        <Button size="sm" variant="ghost" onClick={() => setEdit({ id: p.id, jam_masuk: p.jam_masuk, jam_pulang: p.jam_pulang })} data-testid={`presensi-edit-${p.id}`} className="h-7 text-slate-500 hover:text-[#002FA7]"><PencilSimple size={12} weight="bold" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => setEdit({ id: p.id, jam_masuk: p.jam_masuk, jam_pulang: p.jam_pulang })} data-testid={`presensi-edit-${p.id}`} className="h-7 text-slate-500 hover:text-[#047857]"><PencilSimple size={12} weight="bold" /></Button>
                         <Button size="sm" variant="ghost" onClick={() => remove(p.id)} data-testid={`presensi-delete-${p.id}`} className="h-7 text-slate-500 hover:text-[#DC2626]"><Trash size={12} weight="bold" /></Button>
                       </>
                     )}

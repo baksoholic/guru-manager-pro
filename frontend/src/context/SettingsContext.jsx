@@ -4,10 +4,11 @@ import { api, BACKEND_URL } from "@/lib/api";
 const SettingsContext = createContext(null);
 
 const DEFAULT = {
-  institution_name: "HRMS Institusi",
+  institution_name: "HRMS YPI Tunas Harapan Ilahi",
   institution_subtitle: "Guru & Pegawai",
   logo_path: "",
-  brand_color: "#002FA7",
+  login_bg_path: "",
+  brand_color: "#047857",
   custom_employee_fields: [],
 };
 
@@ -18,7 +19,15 @@ export function SettingsProvider({ children }) {
     try {
       const { data } = await api.get("/settings");
       setSettings({ ...DEFAULT, ...data });
-    } catch { /* not authenticated yet */ }
+    } catch {
+      // If not authenticated, fetch public settings (name, logo, bg, color)
+      try {
+        const { data: pubData } = await api.get("/settings/public");
+        setSettings((prev) => ({ ...prev, ...pubData }));
+      } catch {
+        /* fallback to default */
+      }
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);

@@ -33,7 +33,7 @@ export default function AuthCallback() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#F4F4F5]">
       <div className="text-center">
-        <div className="inline-block h-2 w-24 bg-[#002FA7] mb-4 animate-pulse" />
+        <div className="inline-block h-2 w-24 bg-[#047857] mb-4 animate-pulse" />
         <p className="font-mono text-xs tracking-[0.3em] uppercase text-slate-500">Memverifikasi sesi...</p>
       </div>
     </div>

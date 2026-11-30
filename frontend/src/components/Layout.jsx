@@ -78,7 +78,7 @@ export default function Layout() {
             {settings.logo_path ? (
               <img src={logoUrl(settings.logo_path)} alt="logo" className="h-9 w-9 rounded-sm object-contain bg-white border border-[#E4E4E7]" />
             ) : (
-              <div className="h-9 w-9 rounded-sm bg-[#002FA7] text-white flex items-center justify-center">
+              <div className="h-9 w-9 rounded-sm bg-[#047857] text-white flex items-center justify-center">
                 <Buildings size={20} weight="bold" />
               </div>
             )}
@@ -107,8 +107,8 @@ export default function Layout() {
                 className={({ isActive }) =>
                   `flex items-center gap-3 px-3 py-2.5 rounded-sm text-sm font-medium transition-colors ${
                     isActive
-                      ? "bg-[#002FA7] text-white"
-                      : "text-slate-700 hover:bg-slate-100"
+                      ? "bg-[#047857] text-white shadow-sm"
+                      : "text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
                   }`
                 }
               >
@@ -142,7 +142,7 @@ export default function Layout() {
                   data-testid="current-user-role"
                   variant="outline"
                   className={`rounded-sm text-[9px] font-mono tracking-wider uppercase px-1.5 py-0 h-4 ${
-                    user?.role === "admin" ? "border-[#002FA7] text-[#002FA7]" : "border-slate-300 text-slate-500"
+                    user?.role === "admin" ? "border-[#047857] text-[#047857]" : "border-slate-300 text-slate-500"
                   }`}
                 >
                   {user?.role}

@@ -7,7 +7,7 @@ const iconFor = (l) => l === "warning" ? WarningCircle : l === "success" ? Check
 const styleFor = (l) => l === "warning"
   ? "bg-amber-50 border-[#D97706] text-[#78350F]"
   : l === "success" ? "bg-green-50 border-[#16A34A] text-[#14532D]"
-  : "bg-blue-50 border-[#002FA7] text-[#0F172A]";
+  : "bg-emerald-50 border-[#047857] text-[#0F172A]";
 
 export default function AnnouncementBanner() {
   const { user } = useAuth();

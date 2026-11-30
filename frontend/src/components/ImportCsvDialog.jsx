@@ -39,7 +39,7 @@ export default function ImportCsvDialog({ onDone }) {
       </DialogTrigger>
       <DialogContent className="rounded-sm max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-display flex items-center gap-2"><FileCsv size={20} weight="bold" className="text-[#002FA7]" /> Import Data Pegawai (CSV)</DialogTitle>
+          <DialogTitle className="font-display flex items-center gap-2"><FileCsv size={20} weight="bold" className="text-[#047857]" /> Import Data Pegawai (CSV)</DialogTitle>
           <DialogDescription>Upload file CSV pegawai. Kolom wajib: <span className="font-mono">nip, nama, gender (L/P), jabatan, unit</span>.</DialogDescription>
         </DialogHeader>
 
@@ -47,7 +47,7 @@ export default function ImportCsvDialog({ onDone }) {
           <a
             href={`${BACKEND_URL}/api/employees-csv-template`}
             target="_blank" rel="noreferrer"
-            className="flex items-center gap-2 text-sm text-[#002FA7] hover:underline"
+            className="flex items-center gap-2 text-sm text-[#047857] hover:underline"
             data-testid="download-template-link"
           >
             <DownloadSimple size={14} weight="bold" /> Unduh template CSV
@@ -62,7 +62,7 @@ export default function ImportCsvDialog({ onDone }) {
               onChange={e => setFileName(e.target.files?.[0]?.name || "")}
               data-testid="csv-file-input"
             />
-            <div className="rounded-sm border-2 border-dashed border-slate-300 hover:border-[#002FA7] hover:bg-slate-50 p-8 text-center transition-colors">
+            <div className="rounded-sm border-2 border-dashed border-slate-300 hover:border-[#047857] hover:bg-slate-50 p-8 text-center transition-colors">
               <FileCsv size={32} weight="duotone" className="mx-auto text-slate-400 mb-2" />
               <p className="text-sm font-medium">{fileName || "Klik untuk pilih file CSV"}</p>
               <p className="text-xs text-slate-500 mt-1">Max 5 MB, format UTF-8</p>
@@ -90,7 +90,7 @@ export default function ImportCsvDialog({ onDone }) {
 
         <DialogFooter>
           <Button variant="outline" onClick={closeAll} className="rounded-sm">Tutup</Button>
-          <Button data-testid="run-import-btn" onClick={submit} disabled={busy || !fileName} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+          <Button data-testid="run-import-btn" onClick={submit} disabled={busy || !fileName} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
             {busy ? "Mengimpor..." : "Import"}
           </Button>
         </DialogFooter>

@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import PegawaiDashboard from "@/components/PegawaiDashboard";
 
-const COLORS = ["#002FA7", "#0EA5E9", "#D97706", "#16A34A", "#DC2626", "#7C3AED", "#DB2777", "#0891B2"];
+const COLORS = ["#047857", "#0EA5E9", "#D97706", "#16A34A", "#DC2626", "#7C3AED", "#DB2777", "#0891B2"];
 
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 
@@ -54,7 +54,7 @@ function StaffDashboard() {
   if (loading || !stats) return <div className="p-10 font-mono text-sm text-slate-500">Memuat statistik...</div>;
 
   const kpis = [
-    { label: "Total Pegawai", value: stats.total, icon: Users, color: "text-[#002FA7]", testid: "kpi-total" },
+    { label: "Total Pegawai", value: stats.total, icon: Users, color: "text-[#047857]", testid: "kpi-total" },
     { label: "Laki-laki", value: stats.gender.find(g => g.name === "Laki-laki")?.value || 0, icon: GenderIntersex, color: "text-slate-700", testid: "kpi-male" },
     { label: "Perempuan", value: stats.gender.find(g => g.name === "Perempuan")?.value || 0, icon: GenderIntersex, color: "text-slate-700", testid: "kpi-female" },
     { label: "Unit Kerja", value: stats.unit.length, icon: Buildings, color: "text-slate-700", testid: "kpi-units" },
@@ -65,12 +65,12 @@ function StaffDashboard() {
       {/* Header */}
       <div className="flex items-start justify-between mb-10">
         <div>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 001 — Ringkasan</p>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 001 — Ringkasan</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Dashboard</h1>
           <p className="text-slate-600 mt-2">Selamat datang kembali, <span className="text-slate-900 font-medium">{user?.name?.split(" ")[0]}</span>. Berikut ringkasan data pegawai institusi.</p>
         </div>
         {["admin", "kabid_sdm"].includes(user?.role) && stats.total === 0 && (
-          <Button data-testid="seed-btn" onClick={seedData} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+          <Button data-testid="seed-btn" onClick={seedData} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
             <Sparkle size={16} weight="bold" className="mr-2" /> Muat Data Contoh
           </Button>
         )}
@@ -97,15 +97,15 @@ function StaffDashboard() {
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-8 card-hover" data-testid="rekap-widget">
           <div className="flex items-start justify-between mb-4">
             <div>
-              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#002FA7] mb-1">Ringkasan Gaji Bulan Berjalan</p>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-1">Ringkasan Gaji Bulan Berjalan</p>
               <h3 className="font-display text-2xl font-black">{rekap.nama_bulan} {rekap.tahun}</h3>
             </div>
-            <Link to="/rekap" className="text-xs font-mono tracking-wider uppercase text-[#002FA7] hover:underline">Lihat Rekap →</Link>
+            <Link to="/rekap" className="text-xs font-mono tracking-wider uppercase text-[#047857] hover:underline">Lihat Rekap →</Link>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-4 border-t border-slate-100">
             <div>
               <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Total Gaji Bersih</p>
-              <p className="font-display text-2xl font-black tabular text-[#002FA7]">Rp {rupiah(rekap.total_bersih)}</p>
+              <p className="font-display text-2xl font-black tabular text-[#047857]">Rp {rupiah(rekap.total_bersih)}</p>
             </div>
             <div>
               <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Pendapatan</p>
@@ -137,7 +137,7 @@ function StaffDashboard() {
                 <XAxis type="number" tick={{ fontSize: 11, fontFamily: 'IBM Plex Mono' }} stroke="#64748B" />
                 <YAxis type="category" dataKey="name" width={150} tick={{ fontSize: 11 }} stroke="#64748B" />
                 <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} />
-                <Bar dataKey="value" fill="#002FA7" radius={[0, 2, 2, 0]} />
+                <Bar dataKey="value" fill="#047857" radius={[0, 2, 2, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -152,7 +152,7 @@ function StaffDashboard() {
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie data={stats.gender} innerRadius={60} outerRadius={100} paddingAngle={2} dataKey="value" nameKey="name">
-                  {stats.gender.map((_, i) => <Cell key={i} fill={i === 0 ? "#002FA7" : "#D97706"} />)}
+                  {stats.gender.map((_, i) => <Cell key={i} fill={i === 0 ? "#047857" : "#D97706"} />)}
                 </Pie>
                 <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} />
                 <Legend iconType="square" wrapperStyle={{ fontSize: 12 }} />

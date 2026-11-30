@@ -113,7 +113,7 @@ export default function GajiDetail() {
             <Printer size={16} weight="bold" className="mr-2" /> Download PDF
           </Button>
           {isFinance && g.status !== "approved" && (
-            <Button onClick={() => navigate(`/gaji/${id}/edit`)} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+            <Button onClick={() => navigate(`/gaji/${id}/edit`)} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
               <PencilSimple size={16} weight="bold" className="mr-2" /> Edit
             </Button>
           )}
@@ -122,12 +122,12 @@ export default function GajiDetail() {
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-10">
         {/* Header */}
-        <div className="flex items-start justify-between border-b-2 border-[#002FA7] pb-6 mb-8">
+        <div className="flex items-start justify-between border-b-2 border-[#047857] pb-6 mb-8">
           <div className="flex items-center gap-3">
             {settings.logo_path ? (
               <img src={logoUrl(settings.logo_path)} alt="logo" className="h-12 w-12 rounded-sm object-contain bg-white border border-[#E4E4E7]" />
             ) : (
-              <div className="h-10 w-10 bg-[#002FA7] rounded-sm text-white flex items-center justify-center">
+              <div className="h-10 w-10 bg-[#047857] rounded-sm text-white flex items-center justify-center">
                 <Buildings size={20} weight="bold" />
               </div>
             )}
@@ -171,7 +171,7 @@ export default function GajiDetail() {
         {/* Breakdown */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-6">
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#002FA7] mb-3 pb-2 border-b border-[#002FA7]">Pendapatan</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-3 pb-2 border-b border-[#047857]">Pendapatan</p>
             <LineRow label={g.label_pokok === "Tunjangan Tatap Muka" ? `Tunjangan Tatap Muka (${g.jam_mengajar || 0} jam × Rp ${rupiah(g.tarif_jam)})` : (g.label_pokok || "Gaji Pokok")} value={g.gaji_pokok} />
             {(g.tunjangan_tetap || 0) > 0 && <LineRow label="Tunjangan Tetap" value={g.tunjangan_tetap} />}
             {pendapatan_lain.map((k, i) => (
@@ -194,7 +194,7 @@ export default function GajiDetail() {
         </div>
 
         {/* Net Salary */}
-        <div className="mt-8 p-6 bg-[#002FA7] text-white rounded-sm">
+        <div className="mt-8 p-6 bg-[#047857] text-white rounded-sm">
           <p className="text-[10px] font-mono tracking-[0.3em] uppercase opacity-70 mb-1">Gaji Bersih Diterima</p>
           <p className="font-display text-4xl font-black tabular" data-testid="slip-gaji-bersih">Rp {rupiah(g.gaji_bersih)}</p>
         </div>

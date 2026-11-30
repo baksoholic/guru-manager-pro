@@ -30,7 +30,7 @@ function RekapPenilaianCard() {
               <TableCell className="font-mono text-xs text-slate-400">{i + 1}</TableCell>
               <TableCell className="font-medium">{e.nama}<span className="block text-xs font-mono text-slate-500">{e.nip}</span></TableCell>
               <TableCell className="text-sm text-slate-600">{e.unit}</TableCell>
-              <TableCell className="text-right font-mono font-bold text-[#002FA7]">{e.rata_akhir != null ? e.rata_akhir.toFixed(2) : "—"}</TableCell>
+              <TableCell className="text-right font-mono font-bold text-[#047857]">{e.rata_akhir != null ? e.rata_akhir.toFixed(2) : "—"}</TableCell>
               <TableCell><Badge variant="outline" className={`rounded-sm text-[9px] font-mono uppercase ${e.status === "selesai" ? "border-[#16A34A] text-[#16A34A] bg-green-50" : e.status ? "border-[#D97706] text-[#D97706] bg-amber-50" : "border-slate-300 text-slate-400"}`}>{e.status === "selesai" ? "Selesai" : e.status ? "Menunggu Tier 2" : "Belum dinilai"}</Badge></TableCell>
             </TableRow>
           ))}
@@ -93,7 +93,7 @@ export default function PenilaianPage() {
   return (
     <div className="p-4 sm:p-8 lg:p-12 max-w-[1400px]">
       <div className="mb-8">
-        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 011 — Penilaian</p>
+        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 011 — Penilaian</p>
         <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Penilaian Pegawai</h1>
       </div>
 
@@ -108,7 +108,7 @@ export default function PenilaianPage() {
           ))}
           <div className="flex gap-2 mt-3">
             <Button variant="outline" size="sm" data-testid="master-aspek-add" onClick={() => setMaster([...master, ""])} className="rounded-sm border-dashed h-9"><Plus size={12} weight="bold" className="mr-1.5" /> Tambah Aspek</Button>
-            <Button size="sm" data-testid="master-aspek-save" onClick={saveMaster} className="rounded-sm h-9 bg-[#002FA7] hover:bg-[#001d70]"><FloppyDisk size={12} weight="bold" className="mr-1.5" /> Simpan Aspek</Button>
+            <Button size="sm" data-testid="master-aspek-save" onClick={saveMaster} className="rounded-sm h-9 bg-[#047857] hover:bg-[#065F46]"><FloppyDisk size={12} weight="bold" className="mr-1.5" /> Simpan Aspek</Button>
           </div>
         </Card>
       )}
@@ -135,8 +135,8 @@ export default function PenilaianPage() {
           ))}
           <div className="mb-3"><Label className="text-xs mb-1.5 block">Catatan</Label><Textarea rows={2} value={form.catatan} onChange={e => setForm({...form, catatan: e.target.value})} className="rounded-sm" /></div>
           <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-            <p className="text-sm">Rata-rata: <span className="font-mono font-bold text-lg text-[#002FA7]">{form.aspek.length ? (form.aspek.reduce((a, x) => a + (x.nilai || 0), 0) / form.aspek.length).toFixed(2) : "0.00"}</span></p>
-            <Button data-testid="p-submit" onClick={submit} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]"><FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Penilaian</Button>
+            <p className="text-sm">Rata-rata: <span className="font-mono font-bold text-lg text-[#047857]">{form.aspek.length ? (form.aspek.reduce((a, x) => a + (x.nilai || 0), 0) / form.aspek.length).toFixed(2) : "0.00"}</span></p>
+            <Button data-testid="p-submit" onClick={submit} className="rounded-sm bg-[#047857] hover:bg-[#065F46]"><FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Penilaian</Button>
           </div>
         </Card>
       )}
@@ -181,7 +181,7 @@ export default function PenilaianPage() {
                 <TableCell className="font-mono text-sm">{p.periode}</TableCell>
                 <TableCell className="text-right font-mono">{p.rata_atasan.toFixed(2)}</TableCell>
                 <TableCell className="text-right font-mono">{p.rata_atasan_tidak_langsung ? p.rata_atasan_tidak_langsung.toFixed(2) : "—"}</TableCell>
-                <TableCell className="text-right font-mono font-bold text-[#002FA7]">{p.rata_akhir.toFixed(2)}</TableCell>
+                <TableCell className="text-right font-mono font-bold text-[#047857]">{p.rata_akhir.toFixed(2)}</TableCell>
                 <TableCell><Badge variant="outline" className={`rounded-sm text-[9px] font-mono uppercase tracking-wider ${p.status === "selesai" ? "border-[#16A34A] text-[#16A34A] bg-green-50" : "border-[#D97706] text-[#D97706] bg-amber-50"}`}>{p.status === "selesai" ? "Selesai" : "Menunggu Tier 2"}</Badge></TableCell>
                 {(
                   <TableCell className="text-right whitespace-nowrap">

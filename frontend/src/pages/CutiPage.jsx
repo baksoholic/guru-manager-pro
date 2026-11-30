@@ -100,7 +100,7 @@ export default function CutiPage() {
     <div className="p-4 sm:p-8 lg:p-12 max-w-[1400px]">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 009 — Cuti & Izin</p>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 009 — Cuti & Izin</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Cuti & Izin</h1>
         </div>
         {canApproveKabid && (
@@ -129,7 +129,7 @@ export default function CutiPage() {
             <div><Label className="text-xs mb-1.5 block">Jumlah Hari</Label><Input data-testid="cuti-jumlah-hari" type="number" readOnly value={form.jumlah_hari} className="rounded-sm h-9 font-mono bg-slate-50" /></div>
           </div>
           <div className="mb-3"><Label className="text-xs mb-1.5 block">Alasan</Label><Textarea rows={2} data-testid="cuti-alasan" value={form.alasan} onChange={e => setForm({...form, alasan: e.target.value})} className="rounded-sm" /></div>
-          <Button data-testid="cuti-submit" onClick={submit} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]"><Plus size={14} weight="bold" className="mr-2" /> Ajukan</Button>
+          <Button data-testid="cuti-submit" onClick={submit} className="rounded-sm bg-[#047857] hover:bg-[#065F46]"><Plus size={14} weight="bold" className="mr-2" /> Ajukan</Button>
         </Card>
       )}
 

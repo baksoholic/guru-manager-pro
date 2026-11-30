@@ -83,7 +83,7 @@ export default function GajiList() {
     <div className="p-8 lg:p-12 max-w-[1600px]">
       <div className="flex items-start justify-between mb-8 flex-wrap gap-4">
         <div>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">
             / 004 — {isOwnView ? "Slip Gaji Saya" : "Manajemen"}
           </p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">
@@ -94,7 +94,7 @@ export default function GajiList() {
         {isFinance && (
           <div className="flex items-center gap-2">
             <BulkGajiDialog onDone={load} />
-            <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70] h-10">
+            <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
               <Plus size={16} weight="bold" className="mr-2" /> Input Gaji
             </Button>
           </div>
@@ -103,7 +103,7 @@ export default function GajiList() {
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
         {canApprove && selected.size > 0 && (
-          <div className="bg-[#002FA7] text-white p-3 flex items-center justify-between" data-testid="bulk-action-bar">
+          <div className="bg-[#047857] text-white p-3 flex items-center justify-between" data-testid="bulk-action-bar">
             <p className="text-sm font-mono">
               <span className="font-bold tabular">{selected.size}</span> slip dipilih
             </p>
@@ -181,7 +181,7 @@ export default function GajiList() {
                   )}
                   <TableCell className="text-right tabular text-sm">{rupiah(g.total_pendapatan)}</TableCell>
                   <TableCell className="text-right tabular text-sm text-[#DC2626]">−{rupiah(g.total_potongan)}</TableCell>
-                  <TableCell className="text-right tabular text-sm font-semibold text-[#002FA7]">{rupiah(g.gaji_bersih)}</TableCell>
+                  <TableCell className="text-right tabular text-sm font-semibold text-[#047857]">{rupiah(g.gaji_bersih)}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={`rounded-sm text-[9px] font-mono uppercase tracking-wider ${
                       g.status === "approved"

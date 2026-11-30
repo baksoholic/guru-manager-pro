@@ -19,11 +19,11 @@ export default function KuotaCutiCard({ empId }) {
       <div className="flex items-center justify-between mb-4">
         <div>
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Kuota Cuti {k.tahun}</p>
-          <h3 className="font-display text-xl font-bold flex items-center gap-2"><CalendarCheck size={18} weight="bold" className="text-[#002FA7]" /> Jatah Cuti Tahunan</h3>
+          <h3 className="font-display text-xl font-bold flex items-center gap-2"><CalendarCheck size={18} weight="bold" className="text-[#047857]" /> Jatah Cuti Tahunan</h3>
         </div>
         <div className="text-right">
           <p className="font-display text-3xl font-black tabular">
-            <span className={over ? "text-[#DC2626]" : "text-[#002FA7]"}>{k.sisa}</span>
+            <span className={over ? "text-[#DC2626]" : "text-[#047857]"}>{k.sisa}</span>
             <span className="text-slate-400 text-xl"> / {k.kuota}</span>
           </p>
           <p className="text-xs font-mono text-slate-500">hari tersisa</p>

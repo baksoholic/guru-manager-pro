@@ -8,7 +8,7 @@ import { toast } from "sonner";
 
 const ROLE_LABEL = { admin: "Admin", viewer: "Viewer", keuangan: "Keuangan", pegawai: "Pegawai", kabid_sdm: "Kabid SDM", kabid_keuangan: "Kabid Keuangan" };
 const ROLE_COLOR = {
-  admin: "border-[#002FA7] text-[#002FA7]",
+  admin: "border-[#047857] text-[#047857]",
   keuangan: "border-[#D97706] text-[#D97706]",
   pegawai: "border-[#16A34A] text-[#16A34A]",
   kabid_sdm: "border-[#7C3AED] text-[#7C3AED]",
@@ -37,7 +37,7 @@ export default function UsersPage() {
 
   return (
     <div className="p-8 lg:p-12 max-w-[1200px]">
-      <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 005 — Akses</p>
+      <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 005 — Akses</p>
       <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Kelola Pengguna</h1>
       <p className="text-slate-600 mt-2 mb-8">Atur role dan tautkan akun ke data pegawai (agar bisa mengajukan cuti dan bertindak sebagai atasan langsung).</p>
 

@@ -87,7 +87,7 @@ export default function EmployeeDetail() {
           </Button>
           {isFinance && <EmployeeTemplateDialog empId={emp.id} empName={emp.nama} status={emp.status_kepegawaian} />}
           {isAdmin && (
-            <Button data-testid="edit-btn" onClick={() => navigate(`/pegawai/${id}/edit`)} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+            <Button data-testid="edit-btn" onClick={() => navigate(`/pegawai/${id}/edit`)} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
               <PencilSimple size={16} weight="bold" className="mr-2" /> Edit
             </Button>
           )}
@@ -100,7 +100,7 @@ export default function EmployeeDetail() {
           <div className="relative">
             <Avatar className="h-28 w-28 rounded-sm">
               <AvatarImage src={photoUrl} alt={emp.nama} />
-              <AvatarFallback className="rounded-sm bg-[#002FA7] text-white font-display text-3xl font-black">
+              <AvatarFallback className="rounded-sm bg-[#047857] text-white font-display text-3xl font-black">
                 {emp.nama?.slice(0, 2).toUpperCase()}
               </AvatarFallback>
             </Avatar>
@@ -115,19 +115,19 @@ export default function EmployeeDetail() {
             )}
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-1">NIP {emp.nip}</p>
+            <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-1">NIP {emp.nip}</p>
             <h1 className="font-display text-4xl font-black tracking-tight" data-testid="emp-name">{emp.nama}</h1>
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <Badge className="rounded-sm bg-slate-900 hover:bg-slate-900 text-white text-[10px] font-mono uppercase tracking-wider">{emp.jabatan}</Badge>
               <Badge variant="outline" className="rounded-sm border-slate-300 text-slate-700 text-[10px] font-mono uppercase tracking-wider">{emp.unit}</Badge>
-              <Badge variant="outline" className={`rounded-sm text-[10px] font-mono uppercase tracking-wider ${emp.gender === "L" ? "border-[#002FA7] text-[#002FA7]" : "border-[#D97706] text-[#D97706]"}`}>
+              <Badge variant="outline" className={`rounded-sm text-[10px] font-mono uppercase tracking-wider ${emp.gender === "L" ? "border-[#047857] text-[#047857]" : "border-[#D97706] text-[#D97706]"}`}>
                 {emp.gender === "L" ? "Laki-laki" : "Perempuan"}
               </Badge>
               {emp.status_kepegawaian && (
                 <Badge variant="outline" className="rounded-sm border-slate-300 text-slate-700 text-[10px] font-mono uppercase tracking-wider">{emp.status_kepegawaian}</Badge>
               )}
               {emp.pin_presensi && (
-                <Badge variant="outline" className="rounded-sm border-blue-200 bg-blue-50 text-[#002FA7] text-[10px] font-mono">
+                <Badge variant="outline" className="rounded-sm border-emerald-200 bg-emerald-50 text-[#047857] text-[10px] font-mono">
                   PIN Presensi: {emp.pin_presensi}
                 </Badge>
               )}
@@ -149,7 +149,7 @@ export default function EmployeeDetail() {
             const Ic = t.icon;
             return (
               <TabsTrigger key={t.v} value={t.v} data-testid={`tab-${t.v}`}
-                className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#002FA7] data-[state=active]:text-[#002FA7] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium">
+                className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium">
                 <Ic size={16} weight="bold" className="mr-2" /> {t.label}
               </TabsTrigger>
             );
@@ -173,7 +173,7 @@ export default function EmployeeDetail() {
               <DataRow label="Status Kepegawaian" value={emp.status_kepegawaian} />
               <DataRow label="PIN Presensi (Fingerspot)" value={<span className="font-mono font-semibold text-slate-800">{emp.pin_presensi || "Belum diatur"}</span>} />
               <DataRow label="Tanggal Masuk" value={emp.tanggal_masuk} />
-              <DataRow label="Masa Kerja" value={<span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#002FA7]"><Calendar size={13} weight="bold" /> {masaKerja(emp.tanggal_masuk)}</span>} />
+              <DataRow label="Masa Kerja" value={<span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#047857]"><Calendar size={13} weight="bold" /> {masaKerja(emp.tanggal_masuk)}</span>} />
               {settings.custom_employee_fields?.map(f => (
                 <DataRow key={f.key} label={f.label} value={emp.custom_fields?.[f.key] || "-"} />
               ))}
@@ -203,7 +203,7 @@ export default function EmployeeDetail() {
             {emp.pendidikan?.length ? emp.pendidikan.map((p, i) => (
               <div key={i} className="py-4 border-b border-slate-100 last:border-0">
                 <div className="flex items-baseline gap-3 mb-1">
-                  <Badge className="rounded-sm bg-[#002FA7] hover:bg-[#002FA7] text-[10px] font-mono">{p.jenjang}</Badge>
+                  <Badge className="rounded-sm bg-[#047857] hover:bg-[#047857] text-[10px] font-mono">{p.jenjang}</Badge>
                   <p className="font-display text-lg font-bold">{p.nama_institusi}</p>
                 </div>
                 <p className="text-sm text-slate-600">{p.jurusan}</p>

@@ -225,10 +225,10 @@ export default function GajiForm() {
           <Button variant="ghost" onClick={() => navigate(-1)} className="rounded-sm -ml-3 mb-2">
             <ArrowLeft size={16} weight="bold" className="mr-2" /> Kembali
           </Button>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-1">/ {isEdit ? "Edit" : "Input"} Gaji</p>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-1">/ {isEdit ? "Edit" : "Input"} Gaji</p>
           <h1 className="font-display text-4xl font-black tracking-tight">{isEdit ? "Edit Slip Gaji" : "Input Slip Gaji"}</h1>
         </div>
-        <Button data-testid="save-gaji-btn" onClick={submit} disabled={saving} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70] h-11">
+        <Button data-testid="save-gaji-btn" onClick={submit} disabled={saving} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-11">
           <FloppyDisk size={16} weight="bold" className="mr-2" /> {saving ? "Menyimpan..." : "Simpan"}
         </Button>
       </div>
@@ -263,7 +263,7 @@ export default function GajiForm() {
 
           {/* Komponen Tetap */}
           <div className="pt-4 border-t border-slate-100">
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#002FA7] mb-4">Komponen Tetap (Pendapatan)</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">Komponen Tetap (Pendapatan)</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {isTM ? (
                 <Field label={`Tarif Tatap Muka / Jam (× ${info.jam_mengajar || 0} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
@@ -287,7 +287,7 @@ export default function GajiForm() {
               setItems={(arr) => set("pendapatan_lain", arr)}
               presets={PRESET_PENDAPATAN}
               testPrefix="pendapatan"
-              colorClass="text-[#002FA7]"
+              colorClass="text-[#047857]"
             />
           </div>
 
@@ -354,7 +354,7 @@ export default function GajiForm() {
             </div>
             <div className="pt-3 border-t border-slate-200">
               <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Gaji Bersih</p>
-              <p className="font-display text-3xl font-black text-[#002FA7] tabular" data-testid="gaji-bersih-preview">Rp {rupiah(gajiBersih)}</p>
+              <p className="font-display text-3xl font-black text-[#047857] tabular" data-testid="gaji-bersih-preview">Rp {rupiah(gajiBersih)}</p>
             </div>
           </div>
         </Card>

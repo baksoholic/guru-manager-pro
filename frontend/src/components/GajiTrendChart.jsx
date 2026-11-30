@@ -56,7 +56,7 @@ export default function GajiTrendChart({ empId }) {
               />
               <Bar dataKey="total_pendapatan" fill="#0EA5E9" name="Pendapatan" radius={[2, 2, 0, 0]} />
               <Bar dataKey="total_potongan" fill="#DC2626" name="Potongan" radius={[2, 2, 0, 0]} />
-              <Line type="monotone" dataKey="gaji_bersih" stroke="#002FA7" strokeWidth={2.5} dot={{ fill: "#002FA7", r: 3 }} name="Gaji Bersih" />
+              <Line type="monotone" dataKey="gaji_bersih" stroke="#047857" strokeWidth={2.5} dot={{ fill: "#047857", r: 3 }} name="Gaji Bersih" />
             </ComposedChart>
           </ResponsiveContainer>
         </div>

@@ -15,13 +15,13 @@ export default function AnalyticsPage() {
   return (
     <div className="p-8 lg:p-12 max-w-[1600px]">
       <div className="mb-8">
-        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 010 — Analytics SDM</p>
+        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 010 — Analytics SDM</p>
         <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Analytics SDM</h1>
         <p className="text-slate-600 mt-2">Analisis strategis ketenagakerjaan institusi.</p>
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 card-hover">
-          <div className="flex items-start justify-between mb-4"><p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Total Pegawai</p><TrendUp size={18} weight="bold" className="text-[#002FA7]" /></div>
+          <div className="flex items-start justify-between mb-4"><p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Total Pegawai</p><TrendUp size={18} weight="bold" className="text-[#047857]" /></div>
           <p className="font-display text-4xl font-black tabular">{data.total_pegawai}</p>
         </Card>
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 card-hover">
@@ -44,7 +44,7 @@ export default function AnalyticsPage() {
               <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} />
               <Legend iconType="square" wrapperStyle={{ fontSize: 12 }} />
               <Bar dataKey="hires" name="Rekrut Baru" fill="#16A34A" radius={[2,2,0,0]} />
-              <Line dataKey="total" name="Kumulatif" stroke="#002FA7" strokeWidth={2.5} dot={{ r: 4 }} />
+              <Line dataKey="total" name="Kumulatif" stroke="#047857" strokeWidth={2.5} dot={{ r: 4 }} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
@@ -58,7 +58,7 @@ export default function AnalyticsPage() {
               <XAxis dataKey="bucket" tick={{ fontSize: 11, fontFamily: "IBM Plex Mono" }} stroke="#64748B" />
               <YAxis tick={{ fontSize: 11, fontFamily: "IBM Plex Mono" }} stroke="#64748B" allowDecimals={false} />
               <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} />
-              <Bar dataKey="count" fill="#002FA7" radius={[2,2,0,0]} />
+              <Bar dataKey="count" fill="#047857" radius={[2,2,0,0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>

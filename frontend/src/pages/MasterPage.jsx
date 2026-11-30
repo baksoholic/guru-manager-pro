@@ -15,22 +15,22 @@ export default function MasterPage() {
   return (
     <div className="p-8 lg:p-12 max-w-[1400px]">
       <div className="mb-8">
-        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 007 — Konfigurasi</p>
+        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 007 — Konfigurasi</p>
         <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Data Master</h1>
         <p className="text-slate-600 mt-2">Kelola data referensi, kolom kustom pegawai, dan identitas institusi.</p>
       </div>
       <Tabs defaultValue="institution" className="w-full">
         <TabsList className="bg-white rounded-sm border border-[#E4E4E7] p-1 h-auto flex-wrap">
-          <TabsTrigger value="institution" data-testid="tab-institution" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+          <TabsTrigger value="institution" data-testid="tab-institution" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#047857] data-[state=active]:text-white">
             <Gear size={13} weight="bold" className="mr-1.5" /> Institusi
           </TabsTrigger>
-          <TabsTrigger value="units" data-testid="tab-units" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+          <TabsTrigger value="units" data-testid="tab-units" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#047857] data-[state=active]:text-white">
             <Buildings size={13} weight="bold" className="mr-1.5" /> Unit Kerja
           </TabsTrigger>
-          <TabsTrigger value="jabatans" data-testid="tab-jabatans" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+          <TabsTrigger value="jabatans" data-testid="tab-jabatans" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#047857] data-[state=active]:text-white">
             <Briefcase size={13} weight="bold" className="mr-1.5" /> Jabatan
           </TabsTrigger>
-          <TabsTrigger value="fields" data-testid="tab-fields" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#002FA7] data-[state=active]:text-white">
+          <TabsTrigger value="fields" data-testid="tab-fields" className="rounded-sm text-xs font-mono tracking-wider uppercase data-[state=active]:bg-[#047857] data-[state=active]:text-white">
             <ListPlus size={13} weight="bold" className="mr-1.5" /> Kolom Kustom
           </TabsTrigger>
         </TabsList>
@@ -49,6 +49,9 @@ function InstitutionSettings() {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
   const qrisRef = useRef(null);
+  const bgRef = useRef(null);
+  const [uploadingBg, setUploadingBg] = useState(false);
+
   useEffect(() => { setForm(settings); }, [settings]);
   const save = async () => {
     setBusy(true);
@@ -84,6 +87,33 @@ function InstitutionSettings() {
   const removeQris = async () => {
     try { await api.put("/settings", { qris_path: "" }); toast.success("QR Code dihapus"); refresh(); }
     catch { toast.error("Gagal menghapus"); }
+  };
+  const uploadBg = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append("file", f);
+    setUploadingBg(true);
+    try {
+      await api.post("/settings/login-bg", fd, { headers: { "Content-Type": "multipart/form-data" } });
+      toast.success("Foto background login berhasil diperbarui");
+      refresh();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal upload background");
+    } finally {
+      setUploadingBg(false);
+      if (bgRef.current) bgRef.current.value = "";
+    }
+  };
+  const removeBg = async () => {
+    if (!window.confirm("Kembalikan foto background login ke default sistem?")) return;
+    try {
+      await api.delete("/settings/login-bg");
+      toast.success("Background login dikembalikan ke default");
+      refresh();
+    } catch {
+      toast.error("Gagal mereset background");
+    }
   };
   return (
     <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
@@ -137,7 +167,120 @@ function InstitutionSettings() {
           </div>
         </div>
       </div>
-      <Button data-testid="save-settings" onClick={save} disabled={busy} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+
+      {/* Foto Background Depan Aplikasi (Halaman Login) */}
+      <div className="mb-8 p-5 rounded-sm border border-emerald-200/80 bg-emerald-50/20">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <Label className="text-sm font-semibold text-emerald-950 flex items-center gap-2">
+              <ImageIcon size={18} weight="bold" className="text-emerald-700" />
+              Foto Background Halaman Login
+            </Label>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Ganti latar belakang layar login dengan foto gedung, sekolah, atau suasana kampus institusi.
+            </p>
+          </div>
+          {settings.login_bg_path ? (
+            <span className="px-2.5 py-1 text-[11px] font-mono uppercase rounded-full bg-emerald-100 text-emerald-800 font-semibold border border-emerald-200">
+              Kustom Aktif
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 text-[11px] font-mono uppercase rounded-full bg-slate-100 text-slate-600 font-medium border border-slate-200">
+              Default Sistem
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-col lg:flex-row gap-5 items-start mt-4">
+          {/* Preview Card */}
+          <div className="relative w-full lg:w-72 h-40 rounded-sm overflow-hidden border border-slate-200 bg-slate-100 shadow-xs flex-shrink-0">
+            {settings.login_bg_path ? (
+              <img
+                src={logoUrl(settings.login_bg_path)}
+                alt="Login Background Preview"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div className="w-full h-full relative">
+                <img
+                  src="https://images.unsplash.com/photo-1580582932707-520aed937b7b?auto=format&fit=crop&w=800&q=80"
+                  alt="Default Login Background"
+                  className="w-full h-full object-cover opacity-80"
+                />
+                <div className="absolute inset-0 bg-emerald-950/40 flex items-center justify-center">
+                  <span className="text-[11px] font-mono text-white px-2.5 py-1 rounded bg-black/60 backdrop-blur-xs">
+                    Default Sistem
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Action & Guidance */}
+          <div className="flex-1 space-y-3 w-full">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={bgRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={uploadBg}
+                className="hidden"
+                data-testid="bg-file-input"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => bgRef.current?.click()}
+                disabled={uploadingBg}
+                className="rounded-sm border-emerald-700 text-emerald-800 hover:bg-emerald-50"
+              >
+                <ImageIcon size={14} weight="bold" className="mr-2 text-emerald-700" />
+                {uploadingBg ? "Mengunggah..." : settings.login_bg_path ? "Ganti Foto Background" : "Upload Foto Background"}
+              </Button>
+
+              {settings.login_bg_path && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={removeBg}
+                  className="rounded-sm text-[#DC2626] hover:bg-red-50 hover:text-red-700"
+                >
+                  <Trash size={14} weight="bold" className="mr-1.5" /> Reset ke Default
+                </Button>
+              )}
+            </div>
+
+            {/* Keterangan Ukuran Foto Ideal */}
+            <div className="p-3.5 bg-white rounded-sm border border-emerald-200/90 text-slate-700 space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
+                <p className="font-mono text-xs font-bold uppercase tracking-wider text-emerald-900">
+                  Keterangan & Spesifikasi Ukuran Foto Ideal
+                </p>
+              </div>
+              <ul className="text-xs space-y-1.5 text-slate-600 pl-4 list-disc leading-relaxed">
+                <li>
+                  <strong className="text-slate-800">Resolusi Ideal:</strong> <strong>1920 × 1080 piksel</strong> (Rasio 16:9 Full HD) atau <strong>2560 × 1440 piksel</strong> (2K Widescreen).
+                </li>
+                <li>
+                  <strong className="text-slate-800">Orientasi:</strong> <strong>Landscape (Mendatar)</strong>. Sangat disarankan tidak memakai foto vertikal/potret agar tidak terpotong saat dibuka di monitor komputer / laptop.
+                </li>
+                <li>
+                  <strong className="text-slate-800">Format File:</strong> JPG, JPEG, PNG, atau WebP.
+                </li>
+                <li>
+                  <strong className="text-slate-800">Ukuran File:</strong> Maksimal 10 MB (Direkomendasikan berkisar antara <strong>500 KB – 2 MB</strong> untuk pemuatan halaman cepat).
+                </li>
+                <li>
+                  <strong className="text-slate-800">Catatan Visual:</strong> Foto akan otomatis dilapisi filter gradasi hijau modern <em>(Emerald Overlay)</em> di halaman login sehingga teks dan formulir login tetap terbaca jelas dan elegan.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <Button data-testid="save-settings" onClick={save} disabled={busy} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
         <FloppyDisk size={14} weight="bold" className="mr-2" /> {busy ? "Menyimpan..." : "Simpan Perubahan"}
       </Button>
     </Card>
@@ -181,7 +324,7 @@ function MasterCRUD({ kind, label }) {
           <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Keterangan</Label>
           <Input value={ket} onChange={e => setKet(e.target.value)} className="rounded-sm h-10" placeholder="opsional" />
         </div>
-        <Button data-testid={`${kind}-add`} onClick={add} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70] h-10">
+        <Button data-testid={`${kind}-add`} onClick={add} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
           <Plus size={14} weight="bold" className="mr-1.5" /> Tambah
         </Button>
       </div>
@@ -269,7 +412,7 @@ function CustomFieldsEditor() {
           </div>
         ))}
       </div>
-      <Button data-testid="save-fields" onClick={save} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+      <Button data-testid="save-fields" onClick={save} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
         <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Kolom Kustom
       </Button>
     </Card>

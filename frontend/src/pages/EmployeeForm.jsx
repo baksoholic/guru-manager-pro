@@ -101,10 +101,10 @@ export default function EmployeeForm() {
           <Button variant="ghost" onClick={() => navigate(-1)} className="rounded-sm -ml-3 mb-2">
             <ArrowLeft size={16} weight="bold" className="mr-2" /> Kembali
           </Button>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-1">/ {isEdit ? "Edit" : "Tambah"} Pegawai</p>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-1">/ {isEdit ? "Edit" : "Tambah"} Pegawai</p>
           <h1 className="font-display text-4xl font-black tracking-tight">{isEdit ? "Edit Pegawai" : "Pegawai Baru"}</h1>
         </div>
-        <Button data-testid="save-btn" onClick={submit} disabled={saving} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70] h-11">
+        <Button data-testid="save-btn" onClick={submit} disabled={saving} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-11">
           <FloppyDisk size={16} weight="bold" className="mr-2" /> {saving ? "Menyimpan..." : "Simpan"}
         </Button>
       </div>
@@ -113,7 +113,7 @@ export default function EmployeeForm() {
         <TabsList className="w-full justify-start bg-transparent border-b border-[#E4E4E7] rounded-none h-auto p-0 gap-0">
           {[["pribadi","Data Pribadi"],["keluarga","Keluarga"],["pendidikan","Pendidikan"],["karir","Karir"],["pelatihan","Pelatihan"]].map(([v,l]) => (
             <TabsTrigger key={v} value={v} data-testid={`form-tab-${v}`}
-              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#002FA7] data-[state=active]:text-[#002FA7] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm">
+              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm">
               {l}
             </TabsTrigger>
           ))}
@@ -223,7 +223,7 @@ export default function EmployeeForm() {
             {form.tanggal_masuk && (
               <div className="mt-4 pt-4 border-t border-slate-100">
                 <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Masa Kerja (otomatis)</p>
-                <p className="font-mono font-semibold text-[#002FA7]" data-testid="masa-kerja-preview">{masaKerja(form.tanggal_masuk)}</p>
+                <p className="font-mono font-semibold text-[#047857]" data-testid="masa-kerja-preview">{masaKerja(form.tanggal_masuk)}</p>
               </div>
             )}
           </Card>

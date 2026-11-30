@@ -35,7 +35,7 @@ export default function AnnouncementsPage() {
   return (
     <div className="p-8 lg:p-12 max-w-[1200px]">
       <div className="mb-8">
-        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 008 — Komunikasi</p>
+        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 008 — Komunikasi</p>
         <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Pengumuman</h1>
       </div>
       {isAdmin && (
@@ -61,7 +61,7 @@ export default function AnnouncementsPage() {
                 <Label htmlFor="send_email" className="text-sm cursor-pointer">Kirim juga via email ke semua pegawai</Label>
               </div>
             </div>
-            <Button data-testid="ann-submit" onClick={submit} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70]">
+            <Button data-testid="ann-submit" onClick={submit} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
               <PaperPlaneTilt size={14} weight="bold" className="mr-2" /> Publish
             </Button>
           </div>

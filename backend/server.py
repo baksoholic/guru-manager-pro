@@ -1331,14 +1331,14 @@ async def _send_slip_email(emp: dict, gaji: dict):
     html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;background:#F4F4F5">
 <tr><td style="padding:24px">
   <table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7">
-    <tr><td style="padding:24px;border-bottom:2px solid #002FA7">
+    <tr><td style="padding:24px;border-bottom:2px solid #047857">
       <p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Slip Gaji</p>
       <h1 style="margin:4px 0 0;font-size:24px;color:#0F172A">{escape(BULAN_ID[gaji['bulan']-1])} {gaji['tahun']}</h1>
     </td></tr>
     <tr><td style="padding:24px">
       <p style="margin:0 0 8px;color:#0F172A">Halo <strong>{escape(emp.get('nama',''))}</strong>,</p>
       <p style="margin:0 0 20px;color:#334155;line-height:1.6">Berikut rincian slip gaji Anda untuk periode <strong>{escape(BULAN_ID[gaji['bulan']-1])} {gaji['tahun']}</strong>:</p>
-      <p style="margin:16px 0 6px;font-size:11px;letter-spacing:2px;color:#002FA7;text-transform:uppercase;border-bottom:1px solid #002FA7;padding-bottom:4px">Pendapatan</p>
+      <p style="margin:16px 0 6px;font-size:11px;letter-spacing:2px;color:#047857;text-transform:uppercase;border-bottom:1px solid #047857;padding-bottom:4px">Pendapatan</p>
       <table role="presentation" width="100%" style="border-collapse:collapse">{rows_pendapatan}
         <tr><td style="padding:10px 0;border-top:1px solid #0F172A;font-weight:700">Total Pendapatan</td><td style="padding:10px 0;border-top:1px solid #0F172A;text-align:right;font-weight:700">{_rupiah(gaji['total_pendapatan'])}</td></tr>
       </table>
@@ -1346,7 +1346,7 @@ async def _send_slip_email(emp: dict, gaji: dict):
       <table role="presentation" width="100%" style="border-collapse:collapse">{rows_potongan}
         <tr><td style="padding:10px 0;border-top:1px solid #0F172A;font-weight:700">Total Potongan</td><td style="padding:10px 0;border-top:1px solid #0F172A;text-align:right;font-weight:700;color:#DC2626">− {_rupiah(gaji['total_potongan'])}</td></tr>
       </table>
-      <table role="presentation" width="100%" style="background:#002FA7;color:#fff;margin-top:24px">
+      <table role="presentation" width="100%" style="background:#047857;color:#fff;margin-top:24px">
         <tr><td style="padding:20px">
           <p style="margin:0;font-size:11px;letter-spacing:2px;opacity:0.75;text-transform:uppercase">Gaji Bersih Diterima</p>
           <p style="margin:4px 0 0;font-size:28px;font-weight:800">{_rupiah(gaji['gaji_bersih'])}</p>
@@ -1618,14 +1618,14 @@ async def _notify_kabid_pending_batch(bulan: int, tahun: int, created: int, back
     html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#F4F4F5">
 <tr><td style="padding:24px">
   <table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7">
-    <tr><td style="padding:24px;border-bottom:2px solid #002FA7">
+    <tr><td style="padding:24px;border-bottom:2px solid #047857">
       <p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Notifikasi Approval</p>
       <h1 style="margin:4px 0 0;font-size:22px;color:#0F172A">Slip Gaji Menunggu Persetujuan</h1>
     </td></tr>
     <tr><td style="padding:24px">
       <p style="margin:0 0 12px;color:#0F172A">Halo Kabid Keuangan,</p>
       <p style="margin:0 0 16px;color:#334155;line-height:1.6">Bagian Keuangan telah men-generate <strong>{created} slip gaji</strong> untuk periode <strong>{escape(BULAN_ID[bulan-1])} {tahun}</strong>. Silakan login ke aplikasi {escape(EMAIL_FROM_NAME)} untuk memeriksa dan menyetujui.</p>
-      <table role="presentation" width="100%" style="background:#002FA7;color:#fff">
+      <table role="presentation" width="100%" style="background:#047857;color:#fff">
         <tr><td style="padding:16px">
           <p style="margin:0;font-size:11px;letter-spacing:2px;opacity:0.75;text-transform:uppercase">Slip Menunggu</p>
           <p style="margin:4px 0 0;font-size:24px;font-weight:800">{created}</p>
@@ -1844,6 +1844,25 @@ async def startup():
     await db.login_attempts.create_index("identifier")
     await seed_initial_admin()
     await seed_demo_accounts()
+    app_st = await db.settings.find_one({"_id": "app"})
+    if not app_st:
+        await db.settings.insert_one({
+            "_id": "app",
+            "institution_name": DEFAULT_INSTITUTION_NAME,
+            "institution_subtitle": "Guru & Pegawai",
+            "brand_color": DEFAULT_BRAND_COLOR,
+            "logo_path": "",
+            "login_bg_path": "",
+            "custom_employee_fields": [],
+            "aspek_penilaian": DEFAULT_ASPEK,
+            "jam_masuk_jabatan": {},
+            "qris_path": "",
+        })
+    elif app_st.get("institution_name") == "HRMS Institusi" or app_st.get("brand_color") == "#002FA7":
+        await db.settings.update_one({"_id": "app"}, {"$set": {
+            "institution_name": DEFAULT_INSTITUTION_NAME,
+            "brand_color": DEFAULT_BRAND_COLOR,
+        }})
 
 
 @app.on_event("shutdown")
@@ -1885,7 +1904,7 @@ async def create_announcement(body: dict, background: BackgroundTasks, user: Use
     doc.pop("_id", None)
     if doc["send_email"] and EMAIL_KEY:
         emps = await db.employees.find({"email": {"$ne": ""}}, {"_id": 0, "nama": 1, "email": 1}).to_list(2000)
-        html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;background:#F4F4F5"><tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7"><tr><td style="padding:24px;border-bottom:2px solid #002FA7"><p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Pengumuman {escape(EMAIL_FROM_NAME)}</p><h1 style="margin:8px 0 0;font-size:22px;color:#0F172A">{escape(title)}</h1></td></tr><tr><td style="padding:24px;color:#334155;line-height:1.7;white-space:pre-wrap">{escape(message)}</td></tr><tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Dari {escape(user.name)}. Login ke aplikasi untuk detail.</td></tr></table></td></tr></table>'''
+        html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;background:#F4F4F5"><tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7"><tr><td style="padding:24px;border-bottom:2px solid #047857"><p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Pengumuman {escape(EMAIL_FROM_NAME)}</p><h1 style="margin:8px 0 0;font-size:22px;color:#0F172A">{escape(title)}</h1></td></tr><tr><td style="padding:24px;color:#334155;line-height:1.7;white-space:pre-wrap">{escape(message)}</td></tr><tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Dari {escape(user.name)}. Login ke aplikasi untuk detail.</td></tr></table></td></tr></table>'''
         for emp in emps:
             background.add_task(send_email, to=emp["email"], subject=f"[Pengumuman] {title}", html=html)
     return doc
@@ -2032,7 +2051,7 @@ async def _notify_cuti(action: str, cuti: dict, emp: dict):
     subject = titles.get(action, "Update Cuti")
     import asyncio as _a
     for (to_email, to_name, role) in recipients:
-        html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#F4F4F5"><tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7"><tr><td style="padding:24px;border-bottom:2px solid #002FA7"><p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Update Cuti</p><h1 style="margin:4px 0 0;font-size:20px;color:#0F172A">{escape(subject)}</h1></td></tr><tr><td style="padding:24px;color:#334155;line-height:1.7"><p style="margin:0 0 12px">Halo <strong>{escape(to_name)}</strong>,</p><table role="presentation" width="100%" style="border-collapse:collapse"><tr><td style="padding:6px 0;color:#64748B">Pegawai</td><td style="padding:6px 0">{escape(emp.get('nama',''))}</td></tr><tr><td style="padding:6px 0;color:#64748B">Jenis</td><td style="padding:6px 0">{escape(cuti['jenis'])}</td></tr><tr><td style="padding:6px 0;color:#64748B">Periode</td><td style="padding:6px 0">{escape(cuti['tanggal_mulai'])} s/d {escape(cuti['tanggal_selesai'])} ({cuti['jumlah_hari']} hari)</td></tr><tr><td style="padding:6px 0;color:#64748B;vertical-align:top">Alasan</td><td style="padding:6px 0">{escape(cuti.get('alasan',''))}</td></tr></table><p style="margin:16px 0 0;color:#64748B;font-size:13px">Login ke aplikasi untuk {role=="pegawai" and "melihat status" or "memproses"} pengajuan ini.</p></td></tr><tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Email otomatis dari {escape(EMAIL_FROM_NAME)}.</td></tr></table></td></tr></table>'''
+        html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#F4F4F5"><tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7"><tr><td style="padding:24px;border-bottom:2px solid #047857"><p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Update Cuti</p><h1 style="margin:4px 0 0;font-size:20px;color:#0F172A">{escape(subject)}</h1></td></tr><tr><td style="padding:24px;color:#334155;line-height:1.7"><p style="margin:0 0 12px">Halo <strong>{escape(to_name)}</strong>,</p><table role="presentation" width="100%" style="border-collapse:collapse"><tr><td style="padding:6px 0;color:#64748B">Pegawai</td><td style="padding:6px 0">{escape(emp.get('nama',''))}</td></tr><tr><td style="padding:6px 0;color:#64748B">Jenis</td><td style="padding:6px 0">{escape(cuti['jenis'])}</td></tr><tr><td style="padding:6px 0;color:#64748B">Periode</td><td style="padding:6px 0">{escape(cuti['tanggal_mulai'])} s/d {escape(cuti['tanggal_selesai'])} ({cuti['jumlah_hari']} hari)</td></tr><tr><td style="padding:6px 0;color:#64748B;vertical-align:top">Alasan</td><td style="padding:6px 0">{escape(cuti.get('alasan',''))}</td></tr></table><p style="margin:16px 0 0;color:#64748B;font-size:13px">Login ke aplikasi untuk {role=="pegawai" and "melihat status" or "memproses"} pengajuan ini.</p></td></tr><tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Email otomatis dari {escape(EMAIL_FROM_NAME)}.</td></tr></table></td></tr></table>'''
         try: await send_email(to=to_email, subject=subject, html=html)
         except Exception as e: logger.warning(f"notify failed: {e}")
 
@@ -2138,7 +2157,7 @@ async def export_kehadiran(tahun: Optional[int] = None, user: UserOut = Depends(
     ws.append(headers)
     for c in ws[2]:
         c.font = Font(bold=True, color="FFFFFF")
-        c.fill = PatternFill("solid", fgColor="002FA7")
+        c.fill = PatternFill("solid", fgColor="047857")
     for i, e in enumerate(emps, 1):
         row = agg.get(e["id"], {})
         kuota = int(e.get("kuota_cuti_tahunan", 12) or 12)
@@ -2462,7 +2481,7 @@ async def download_pin_template(user: UserOut = Depends(require_admin)):
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(row=1, column=col_idx)
         cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill(start_color="002FA7", end_color="002FA7", fill_type="solid")
+        cell.fill = PatternFill(start_color="047857", end_color="047857", fill_type="solid")
 
     emps = await db.employees.find({}, {
         "_id": 0, "id": 1, "nip": 1, "nama": 1, "jabatan": 1, "unit": 1, "pin_presensi": 1
@@ -2694,7 +2713,7 @@ async def lateness_export(bulan: str, user: UserOut = Depends(require_approver))
     ws.append(["#", "Unit", "Hadir", "Terlambat", "% Telat", "Total Menit", "Jumlah Pegawai"])
     for c in ws[4]:
         c.font = Font(bold=True, color="FFFFFF")
-        c.fill = PatternFill("solid", fgColor="002FA7")
+        c.fill = PatternFill("solid", fgColor="047857")
     for i, u in enumerate(rec["per_unit"], 1):
         ws.append([i, u["unit"], u["hadir"], u["terlambat"], u["persen_terlambat"], u["menit_terlambat"], u["jumlah_pegawai"]])
     ws.append([])
@@ -2910,7 +2929,7 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     W, H = A4
-    c.setFillColor(colors.HexColor("#002FA7"))
+    c.setFillColor(colors.HexColor("#047857"))
     c.rect(0, H - 15*mm, W, 15*mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
     c.setFont("Helvetica-Bold", 16)
@@ -2940,7 +2959,7 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     rows.append(["TOTAL PENDAPATAN", f"Rp {int(gaji['total_pendapatan']):,}".replace(",", ".")])
     t = Table(rows, colWidths=[110*mm, 60*mm])
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0,0),(-1,0), colors.HexColor("#002FA7")),
+        ("BACKGROUND", (0,0),(-1,0), colors.HexColor("#047857")),
         ("TEXTCOLOR", (0,0),(-1,0), colors.white),
         ("FONTNAME", (0,0),(-1,0), "Helvetica-Bold"),
         ("FONTNAME", (0,-1),(-1,-1), "Helvetica-Bold"),
@@ -2972,7 +2991,7 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     t2.wrapOn(c, W, H); t2.drawOn(c, 20*mm, y - len(rows2)*6*mm)
     y = y - len(rows2)*6*mm - 12*mm
     # Gaji Bersih
-    c.setFillColor(colors.HexColor("#002FA7"))
+    c.setFillColor(colors.HexColor("#047857"))
     c.rect(20*mm, y - 15*mm, 170*mm, 15*mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
     c.setFont("Helvetica", 8); c.drawString(24*mm, y - 5*mm, "GAJI BERSIH DITERIMA")

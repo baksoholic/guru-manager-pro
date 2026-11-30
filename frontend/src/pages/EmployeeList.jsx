@@ -87,7 +87,7 @@ export default function EmployeeList() {
     <div className="p-8 lg:p-12 max-w-[1600px]">
       <div className="flex items-start justify-between mb-8 flex-wrap gap-4">
         <div>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 002 — Direktori</p>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 002 — Direktori</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Data Pegawai</h1>
           <p className="text-slate-600 mt-2 tabular"><span className="font-mono text-sm">{filtered.length}</span> dari <span className="font-mono text-sm">{items.length}</span> pegawai</p>
         </div>
@@ -109,7 +109,7 @@ export default function EmployeeList() {
           </DropdownMenu>
           {isAdmin && <ImportCsvDialog onDone={load} />}
           {isAdmin && (
-            <Button data-testid="add-employee-btn" onClick={() => navigate("/pegawai/baru")} className="rounded-sm bg-[#002FA7] hover:bg-[#001d70] h-10">
+            <Button data-testid="add-employee-btn" onClick={() => navigate("/pegawai/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
               <Plus size={16} weight="bold" className="mr-2" /> Tambah Pegawai
             </Button>
           )}
@@ -117,9 +117,9 @@ export default function EmployeeList() {
       </div>
 
       {isAdmin && selected.size > 0 && (
-        <div data-testid="bulk-status-bar" className="flex flex-wrap items-center gap-3 mb-4 p-3 rounded-sm bg-[#002FA7] text-white">
+        <div data-testid="bulk-status-bar" className="flex flex-wrap items-center gap-3 mb-4 p-3 rounded-sm bg-[#047857] text-white">
           <span className="text-sm font-medium" data-testid="bulk-selected-count">{selected.size} pegawai dipilih</span>
-          <span className="text-xs text-blue-200">Ubah status kepegawaian ke:</span>
+          <span className="text-xs text-emerald-100">Ubah status kepegawaian ke:</span>
           <Select value={bulkStatus} onValueChange={setBulkStatus}>
             <SelectTrigger data-testid="bulk-status-select" className="rounded-sm h-9 w-40 bg-white text-slate-900"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -128,7 +128,7 @@ export default function EmployeeList() {
               ))}
             </SelectContent>
           </Select>
-          <Button data-testid="bulk-status-apply" onClick={applyBulk} disabled={applying} className="rounded-sm h-9 bg-white text-[#002FA7] hover:bg-slate-100">
+          <Button data-testid="bulk-status-apply" onClick={applyBulk} disabled={applying} className="rounded-sm h-9 bg-white text-[#047857] hover:bg-slate-100">
             {applying ? "Menerapkan..." : "Terapkan"}
           </Button>
           <Button variant="ghost" onClick={() => setSelected(new Set())} className="rounded-sm h-9 text-white hover:bg-white/10">Batal</Button>
@@ -155,7 +155,7 @@ export default function EmployeeList() {
               <TableRow className="border-[#E4E4E7] bg-slate-50/80 hover:bg-slate-50/80">
                 {isAdmin && (
                   <TableHead className="w-10">
-                    <Checkbox data-testid="select-all" checked={filtered.length > 0 && selected.size === filtered.length} onCheckedChange={toggleAll} className="border-slate-400 data-[state=checked]:bg-[#002FA7] data-[state=checked]:border-[#002FA7]" />
+                    <Checkbox data-testid="select-all" checked={filtered.length > 0 && selected.size === filtered.length} onCheckedChange={toggleAll} className="border-slate-400 data-[state=checked]:bg-[#047857] data-[state=checked]:border-[#047857]" />
                   </TableHead>
                 )}
                 <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 w-16">#</TableHead>
@@ -178,16 +178,16 @@ export default function EmployeeList() {
                 <TableRow key={e.id} data-testid={`row-${e.nip}`} className="border-[#E4E4E7] hover:bg-slate-50">
                   {isAdmin && (
                     <TableCell>
-                      <Checkbox data-testid={`select-${e.nip}`} checked={selected.has(e.id)} onCheckedChange={() => toggle(e.id)} className="border-slate-400 data-[state=checked]:bg-[#002FA7] data-[state=checked]:border-[#002FA7]" />
+                      <Checkbox data-testid={`select-${e.nip}`} checked={selected.has(e.id)} onCheckedChange={() => toggle(e.id)} className="border-slate-400 data-[state=checked]:bg-[#047857] data-[state=checked]:border-[#047857]" />
                     </TableCell>
                   )}
                   <TableCell className="font-mono text-xs text-slate-400 tabular">{String(i + 1).padStart(2, "0")}</TableCell>
                   <TableCell className="font-mono text-xs tabular">{e.nip}</TableCell>
-                  <TableCell><Link to={`/pegawai/${e.id}`} className="font-medium text-slate-900 hover:text-[#002FA7]">{e.nama}</Link></TableCell>
+                  <TableCell><Link to={`/pegawai/${e.id}`} className="font-medium text-slate-900 hover:text-[#047857]">{e.nama}</Link></TableCell>
                   <TableCell className="text-sm">{e.jabatan}</TableCell>
                   <TableCell className="text-sm text-slate-600">{e.unit}</TableCell>
                   <TableCell>
-                    <Badge variant="outline" className={`rounded-sm text-[10px] font-mono uppercase ${e.gender === "L" ? "border-[#002FA7] text-[#002FA7]" : "border-[#D97706] text-[#D97706]"}`}>
+                    <Badge variant="outline" className={`rounded-sm text-[10px] font-mono uppercase ${e.gender === "L" ? "border-[#047857] text-[#047857]" : "border-[#D97706] text-[#D97706]"}`}>
                       {e.gender === "L" ? "Laki-laki" : "Perempuan"}
                     </Badge>
                   </TableCell>

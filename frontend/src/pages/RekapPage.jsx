@@ -52,7 +52,7 @@ export default function RekapPage() {
   if (!data) return <div className="p-10 font-mono text-sm text-slate-500">Memuat rekap...</div>;
 
   const kpis = [
-    { label: "Total Gaji Bersih", value: `Rp ${rupiah(data.total.bersih)}`, icon: Money, color: "text-[#002FA7]" },
+    { label: "Total Gaji Bersih", value: `Rp ${rupiah(data.total.bersih)}`, icon: Money, color: "text-[#047857]" },
     { label: "Total Pendapatan", value: `Rp ${rupiah(data.total.pendapatan)}`, icon: ArrowDown, color: "text-slate-700" },
     { label: "Total Potongan", value: `Rp ${rupiah(data.total.potongan)}`, icon: ArrowDown, color: "text-[#DC2626]" },
     { label: "Slip Disetujui", value: `${data.total.approved} / ${data.total.count}`, icon: CheckCircle, color: "text-[#16A34A]" },
@@ -64,7 +64,7 @@ export default function RekapPage() {
     <div className="p-8 lg:p-12 max-w-[1600px]">
       <div className="flex items-start justify-between mb-8 flex-wrap gap-4">
         <div>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#002FA7] mb-2">/ 006 — Laporan</p>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 006 — Laporan</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Rekap Gaji {tahun}</h1>
           <p className="text-slate-600 mt-2">Ringkasan penggajian institusi untuk laporan Yayasan</p>
         </div>
@@ -73,7 +73,7 @@ export default function RekapPage() {
             <SelectTrigger className="w-28 rounded-sm h-10" data-testid="rekap-year"><SelectValue /></SelectTrigger>
             <SelectContent>{years.map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}</SelectContent>
           </Select>
-          <Button data-testid="export-excel-btn" onClick={exportExcel} variant="outline" className="rounded-sm border-[#002FA7] text-[#002FA7] hover:bg-blue-50 h-10">
+          <Button data-testid="export-excel-btn" onClick={exportExcel} variant="outline" className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10">
             <FileXls size={16} weight="bold" className="mr-2" /> Export Excel
           </Button>
         </div>
@@ -137,7 +137,7 @@ export default function RekapPage() {
               <XAxis dataKey="nama_bulan" tick={{ fontSize: 11, fontFamily: "IBM Plex Mono" }} stroke="#64748B" />
               <YAxis tick={{ fontSize: 10, fontFamily: "IBM Plex Mono" }} stroke="#64748B" tickFormatter={rupiahCompact} width={60} />
               <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} formatter={v => `Rp ${rupiah(v)}`} />
-              <Bar dataKey="total_bersih" fill="#002FA7" name="Gaji Bersih" radius={[2, 2, 0, 0]} />
+              <Bar dataKey="total_bersih" fill="#047857" name="Gaji Bersih" radius={[2, 2, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -168,7 +168,7 @@ export default function RekapPage() {
                   <TableCell className="text-right tabular font-mono text-[#16A34A]">{m.approved}</TableCell>
                   <TableCell className="text-right tabular font-mono text-sm">Rp {rupiah(m.total_pendapatan)}</TableCell>
                   <TableCell className="text-right tabular font-mono text-sm text-[#DC2626]">− Rp {rupiah(m.total_potongan)}</TableCell>
-                  <TableCell className="text-right tabular font-mono font-semibold text-[#002FA7]">Rp {rupiah(m.total_bersih)}</TableCell>
+                  <TableCell className="text-right tabular font-mono font-semibold text-[#047857]">Rp {rupiah(m.total_bersih)}</TableCell>
                 </TableRow>
               ))}
               {data.per_bulan.every(m => m.count === 0) && (
@@ -199,7 +199,7 @@ export default function RekapPage() {
                   <TableRow key={u.unit} className="border-[#E4E4E7] hover:bg-slate-50">
                     <TableCell className="font-medium">{u.unit}</TableCell>
                     <TableCell className="text-right tabular font-mono">{u.count}</TableCell>
-                    <TableCell className="text-right tabular font-mono font-semibold text-[#002FA7]">Rp {rupiah(u.total_bersih)}</TableCell>
+                    <TableCell className="text-right tabular font-mono font-semibold text-[#047857]">Rp {rupiah(u.total_bersih)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -224,7 +224,7 @@ export default function RekapPage() {
                   <TableRow key={j.jabatan} className="border-[#E4E4E7] hover:bg-slate-50">
                     <TableCell className="font-medium">{j.jabatan}</TableCell>
                     <TableCell className="text-right tabular font-mono">{j.count}</TableCell>
-                    <TableCell className="text-right tabular font-mono font-semibold text-[#002FA7]">Rp {rupiah(j.total_bersih)}</TableCell>
+                    <TableCell className="text-right tabular font-mono font-semibold text-[#047857]">Rp {rupiah(j.total_bersih)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
