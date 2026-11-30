@@ -280,6 +280,10 @@ class EmployeeBase(BaseModel):
     penilai_tier2: Optional[str] = ""  # evaluator Tier 2 (ditentukan Kabid SDM); kosong = atasan tidak langsung
     kuota_cuti_tahunan: int = 12  # jatah cuti tahunan dalam hari
     pin_presensi: Optional[str] = ""
+    status_aktif: Optional[str] = "aktif"  # "aktif" | "resign"
+    tanggal_resign: Optional[str] = ""
+    alasan_resign: Optional[str] = ""
+    keterangan_resign: Optional[str] = ""
     keluarga: List[FamilyMember] = []
     pendidikan: List[Education] = []
     karir: List[Career] = []
@@ -577,10 +581,87 @@ async def seed_demo_accounts():
 
 
 # ---------- Users (admin management) ----------
+class UserCreate(BaseModel):
+    name: str
+    email: str
+    password: str
+    role: Literal["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] = "viewer"
+    employee_id: Optional[str] = ""
+
+
 @api_router.get("/users")
 async def list_users(user: UserOut = Depends(require_superadmin)):
-    users = await db.users.find({}, {"_id": 0}).to_list(1000)
+    users = await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
     return users
+
+
+@api_router.post("/users")
+async def create_user(body: UserCreate, user: UserOut = Depends(require_superadmin)):
+    clean_email = body.email.strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(status_code=400, detail="Format email tidak valid")
+    if len(body.password.strip()) < 6:
+        raise HTTPException(status_code=400, detail="Kata sandi minimal 6 karakter")
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="Nama lengkap pengguna wajib diisi")
+
+    existing = await db.users.find_one({"email": clean_email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Pengguna dengan email ini sudah terdaftar")
+
+    if body.employee_id:
+        emp = await db.employees.find_one({"id": body.employee_id}, {"_id": 0, "id": 1})
+        if not emp:
+            raise HTTPException(status_code=400, detail="Data pegawai yang ditautkan tidak ditemukan")
+
+    user_id = f"user_{uuid.uuid4().hex[:12]}"
+    pwd_hash = bcrypt.hashpw(body.password.strip().encode(), bcrypt.gensalt()).decode()
+    new_user = {
+        "user_id": user_id,
+        "email": clean_email,
+        "name": body.name.strip(),
+        "picture": "",
+        "role": body.role,
+        "employee_id": body.employee_id or "",
+        "password_hash": pwd_hash,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(new_user)
+    new_user.pop("password_hash", None)
+    new_user.pop("_id", None)
+    return new_user
+
+
+@api_router.delete("/users/{user_id}")
+async def delete_user(user_id: str, user: UserOut = Depends(require_superadmin)):
+    if user.user_id == user_id:
+        raise HTTPException(status_code=400, detail="Anda tidak dapat menghapus akun Anda sendiri yang sedang aktif")
+
+    target = await db.users.find_one({"user_id": user_id})
+    if not target:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+
+    if target.get("email") == ADMIN_EMAIL.strip().lower():
+        raise HTTPException(status_code=400, detail="Akun administrator utama sistem tidak dapat dihapus")
+
+    await db.users.delete_one({"user_id": user_id})
+    await db.user_sessions.delete_many({"user_id": user_id})
+    return {"ok": True, "user_id": user_id}
+
+
+@api_router.patch("/users/{user_id}/password")
+async def reset_user_password(user_id: str, body: dict, user: UserOut = Depends(require_superadmin)):
+    new_pwd = (body.get("password") or "").strip()
+    if len(new_pwd) < 6:
+        raise HTTPException(status_code=400, detail="Kata sandi baru minimal 6 karakter")
+
+    target = await db.users.find_one({"user_id": user_id})
+    if not target:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+
+    pwd_hash = bcrypt.hashpw(new_pwd.encode(), bcrypt.gensalt()).decode()
+    await db.users.update_one({"user_id": user_id}, {"$set": {"password_hash": pwd_hash}})
+    return {"ok": True}
 
 
 @api_router.patch("/users/{user_id}/role")
@@ -594,22 +675,42 @@ async def update_role(user_id: str, body: dict, user: UserOut = Depends(require_
 
 
 # ---------- Employees ----------
+class ResignRequest(BaseModel):
+    tanggal_resign: str
+    alasan_resign: str
+    keterangan_resign: Optional[str] = ""
+
+
 @api_router.get("/employees")
-async def list_employees(user: UserOut = Depends(current_user)):
+async def list_employees(user: UserOut = Depends(current_user), status_aktif: Optional[str] = Query(None)):
+    q = {}
+    if status_aktif:
+        if status_aktif == "aktif":
+            q["$or"] = [{"status_aktif": "aktif"}, {"status_aktif": {"$exists": False}}, {"status_aktif": ""}]
+        elif status_aktif == "resign":
+            q["status_aktif"] = "resign"
+
     if user.role == "pegawai":
         own = await db.employees.find({"id": user.employee_id or "-"}, {"_id": 0}).to_list(1)
-        subs = await db.employees.find({"atasan_langsung": user.employee_id or "-"},
-            {"_id": 0, "id": 1, "nama": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1}).sort("nama", 1).to_list(500)
+        subs = await db.employees.find({"atasan_langsung": user.employee_id or "-", **q},
+            {"_id": 0, "id": 1, "nama": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1, "status_aktif": 1, "status_kepegawaian": 1}).sort("nama", 1).to_list(500)
         for d in own:
             d.pop("gaji_template", None)
+            if not d.get("status_aktif"):
+                d["status_aktif"] = "aktif"
+        for d in subs:
+            if not d.get("status_aktif"):
+                d["status_aktif"] = "aktif"
         return own + subs
-    docs = await db.employees.find({}, {"_id": 0}).sort("nama", 1).to_list(2000)
-    if user.role not in GAJI_ROLES:
-        for d in docs:
+
+    docs = await db.employees.find(q, {"_id": 0}).sort("nama", 1).to_list(2000)
+    for d in docs:
+        if not d.get("status_aktif"):
+            d["status_aktif"] = "aktif"
+        if user.role not in GAJI_ROLES:
             d.pop("gaji_template", None)
-    if user.role == "viewer":
-        # Projection for viewer: hide sensitive financial and personal family data
-        for d in docs:
+        if user.role == "viewer":
+            # Projection for viewer: hide sensitive financial and personal family data
             d.pop("keluarga", None)
             d.pop("gaji_template", None)
     return docs
@@ -626,12 +727,56 @@ async def get_employee(emp_id: str, user: UserOut = Depends(current_user)):
     doc = await db.employees.find_one({"id": emp_id}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Not found")
+    if not doc.get("status_aktif"):
+        doc["status_aktif"] = "aktif"
     if user.role not in GAJI_ROLES:
         doc.pop("gaji_template", None)
     if user.role == "viewer":
         doc.pop("keluarga", None)
         doc.pop("gaji_template", None)
     return doc
+
+
+@api_router.post("/employees/{emp_id}/resign")
+async def resign_employee(emp_id: str, body: ResignRequest, user: UserOut = Depends(require_admin)):
+    emp = await db.employees.find_one({"id": emp_id})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
+    if not body.tanggal_resign.strip():
+        raise HTTPException(status_code=400, detail="Tanggal efektif resign wajib diisi")
+    if not body.alasan_resign.strip():
+        raise HTTPException(status_code=400, detail="Alasan resign wajib dipilih/diisi")
+
+    await db.employees.update_one(
+        {"id": emp_id},
+        {"$set": {
+            "status_aktif": "resign",
+            "tanggal_resign": body.tanggal_resign.strip(),
+            "alasan_resign": body.alasan_resign.strip(),
+            "keterangan_resign": (body.keterangan_resign or "").strip(),
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }}
+    )
+    return {"ok": True, "id": emp_id, "status_aktif": "resign"}
+
+
+@api_router.post("/employees/{emp_id}/activate")
+async def activate_employee(emp_id: str, user: UserOut = Depends(require_admin)):
+    emp = await db.employees.find_one({"id": emp_id})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
+
+    await db.employees.update_one(
+        {"id": emp_id},
+        {"$set": {
+            "status_aktif": "aktif",
+            "tanggal_resign": "",
+            "alasan_resign": "",
+            "keterangan_resign": "",
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }}
+    )
+    return {"ok": True, "id": emp_id, "status_aktif": "aktif"}
 
 
 @api_router.post("/employees")
@@ -760,6 +905,8 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
         by_status[s] = by_status.get(s, 0) + 1
     return {
         "total": total,
+        "total_aktif": sum(1 for d in docs if d.get("status_aktif") != "resign"),
+        "total_resign": sum(1 for d in docs if d.get("status_aktif") == "resign"),
         "gender": [{"name": "Laki-laki", "value": by_gender.get("L", 0)},
                    {"name": "Perempuan", "value": by_gender.get("P", 0)}],
         "jabatan": [{"name": k, "value": v} for k, v in sorted(by_jabatan.items(), key=lambda x: -x[1])],
@@ -1526,6 +1673,9 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
     emps = await db.employees.find({}, {"_id": 0}).to_list(5000)
     created, skipped = 0, 0
     for emp in emps:
+        if emp.get("status_aktif") == "resign":
+            skipped += 1
+            continue
         exists = await db.gaji.find_one({"pegawai_id": emp["id"], "bulan": bulan, "tahun": tahun})
         if exists:
             skipped += 1

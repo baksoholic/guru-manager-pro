@@ -27,6 +27,7 @@ export default function EmployeeList() {
   const navigate = useNavigate();
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [toDelete, setToDelete] = useState(null);
   const [selected, setSelected] = useState(new Set());
@@ -43,15 +44,22 @@ export default function EmployeeList() {
   useEffect(() => { load(); }, []);
 
   const filtered = useMemo(() => {
+    let list = items;
+    if (statusFilter === "aktif") {
+      list = list.filter(e => e.status_aktif !== "resign");
+    } else if (statusFilter === "resign") {
+      list = list.filter(e => e.status_aktif === "resign");
+    }
     const s = q.toLowerCase().trim();
-    if (!s) return items;
-    return items.filter(e =>
+    if (!s) return list;
+    return list.filter(e =>
       e.nama?.toLowerCase().includes(s) ||
       e.nip?.toLowerCase().includes(s) ||
       e.jabatan?.toLowerCase().includes(s) ||
-      e.unit?.toLowerCase().includes(s)
+      e.unit?.toLowerCase().includes(s) ||
+      e.alasan_resign?.toLowerCase().includes(s)
     );
-  }, [items, q]);
+  }, [items, q, statusFilter]);
 
   const doDelete = async () => {
     if (!toDelete) return;
@@ -136,16 +144,42 @@ export default function EmployeeList() {
       )}
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
-        <div className="p-4 border-b border-[#E4E4E7]">
-          <div className="relative max-w-md">
+        <div className="p-4 border-b border-[#E4E4E7] flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="relative max-w-md w-full">
             <MagnifyingGlass size={16} weight="bold" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <Input
               data-testid="search-input"
-              placeholder="Cari nama, NIP, jabatan, atau unit..."
+              placeholder="Cari nama, NIP, jabatan, unit, atau alasan..."
               value={q}
               onChange={(e) => setQ(e.target.value)}
               className="pl-9 rounded-sm border-slate-200"
             />
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Button
+              variant={statusFilter === "all" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setStatusFilter("all")}
+              className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "all" ? "bg-[#047857] hover:bg-[#065F46] text-white" : ""}`}
+            >
+              Semua ({items.length})
+            </Button>
+            <Button
+              variant={statusFilter === "aktif" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setStatusFilter("aktif")}
+              className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "aktif" ? "bg-[#047857] hover:bg-[#065F46] text-white" : ""}`}
+            >
+              Aktif ({items.filter(e => e.status_aktif !== "resign").length})
+            </Button>
+            <Button
+              variant={statusFilter === "resign" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setStatusFilter("resign")}
+              className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "resign" ? "bg-amber-600 hover:bg-amber-700 text-white" : "border-amber-200 text-amber-800 hover:bg-amber-50"}`}
+            >
+              Resign ({items.filter(e => e.status_aktif === "resign").length})
+            </Button>
           </div>
         </div>
 
@@ -191,7 +225,20 @@ export default function EmployeeList() {
                       {e.gender === "L" ? "Laki-laki" : "Perempuan"}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-xs text-slate-600 font-mono">{e.status_kepegawaian || "-"}</TableCell>
+                  <TableCell className="text-xs">
+                    <div className="flex flex-col gap-1 items-start">
+                      {e.status_aktif === "resign" ? (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-100 text-amber-800 border border-amber-200" title={`Resign: ${e.alasan_resign || "-"}`}>
+                          ● Resign
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          ● Aktif
+                        </span>
+                      )}
+                      <span className="text-[11px] font-mono text-slate-500">{e.status_kepegawaian || "—"}</span>
+                    </div>
+                  </TableCell>
                   <TableCell className="text-xs text-slate-600 font-mono">{e.pin_presensi || "—"}</TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">

@@ -1,95 +1,492 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Plus, Trash, Key, MagnifyingGlass, UserPlus, ShieldCheck } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
-const ROLE_LABEL = { admin: "Admin", viewer: "Viewer", keuangan: "Keuangan", pegawai: "Pegawai", kabid_sdm: "Kabid SDM", kabid_keuangan: "Kabid Keuangan" };
+const ROLE_LABEL = {
+  admin: "Admin",
+  viewer: "Viewer",
+  keuangan: "Keuangan",
+  pegawai: "Pegawai",
+  kabid_sdm: "Kabid SDM",
+  kabid_keuangan: "Kabid Keuangan",
+};
+
 const ROLE_COLOR = {
-  admin: "border-[#047857] text-[#047857]",
-  keuangan: "border-[#D97706] text-[#D97706]",
-  pegawai: "border-[#16A34A] text-[#16A34A]",
-  kabid_sdm: "border-[#7C3AED] text-[#7C3AED]",
-  kabid_keuangan: "border-[#DB2777] text-[#DB2777]",
-  viewer: "border-slate-300 text-slate-500",
+  admin: "border-[#047857] text-[#047857] bg-emerald-50/50",
+  keuangan: "border-[#D97706] text-[#D97706] bg-amber-50/50",
+  pegawai: "border-[#16A34A] text-[#16A34A] bg-green-50/50",
+  kabid_sdm: "border-[#7C3AED] text-[#7C3AED] bg-purple-50/50",
+  kabid_keuangan: "border-[#DB2777] text-[#DB2777] bg-pink-50/50",
+  viewer: "border-slate-300 text-slate-500 bg-slate-50/50",
+};
+
+const INITIAL_NEW_USER = {
+  name: "",
+  email: "",
+  password: "",
+  role: "pegawai",
+  employee_id: "",
 };
 
 export default function UsersPage() {
+  const { user: currentUser } = useAuth();
   const [users, setUsers] = useState([]);
   const [pegawai, setPegawai] = useState([]);
-  const [linkPick, setLinkPick] = useState({}); // {user_id: employee_id}
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+
+  // Dialog Tambah Pengguna
+  const [openCreate, setOpenCreate] = useState(false);
+  const [newUser, setNewUser] = useState(INITIAL_NEW_USER);
+  const [busyCreate, setBusyCreate] = useState(false);
+
+  // Dialog Reset Password
+  const [openReset, setOpenReset] = useState(false);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [busyReset, setBusyReset] = useState(false);
 
   const load = async () => {
-    const [{ data: u }, { data: e }] = await Promise.all([api.get("/users"), api.get("/employees")]);
-    setUsers(u); setPegawai(e);
+    try {
+      const [{ data: u }, { data: e }] = await Promise.all([api.get("/users"), api.get("/employees")]);
+      setUsers(u);
+      setPegawai(e);
+    } catch {
+      toast.error("Gagal memuat data pengguna");
+    }
   };
-  useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    load();
+  }, []);
 
   const changeRole = async (user_id, role, employee_id = "") => {
     try {
       await api.patch(`/users/${user_id}/role`, { role, employee_id });
-      toast.success("Role diperbarui");
+      toast.success("Role & tautan berhasil diperbarui");
       load();
-    } catch { toast.error("Gagal memperbarui role"); }
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal memperbarui role");
+    }
   };
 
-  return (
-    <div className="p-8 lg:p-12 max-w-[1200px]">
-      <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 005 — Akses</p>
-      <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Kelola Pengguna</h1>
-      <p className="text-slate-600 mt-2 mb-8">Atur role dan tautkan akun ke data pegawai (agar bisa mengajukan cuti dan bertindak sebagai atasan langsung).</p>
+  const handleCreateUser = async (e) => {
+    e.preventDefault();
+    if (!newUser.name.trim()) return toast.error("Nama lengkap wajib diisi");
+    if (!newUser.email.trim()) return toast.error("Email wajib diisi");
+    if (!newUser.password || newUser.password.length < 6) return toast.error("Kata sandi minimal 6 karakter");
 
-      <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white divide-y divide-slate-100">
-        {users.map(u => (
-          <div key={u.user_id} data-testid={`user-${u.email}`} className="p-4 flex items-center gap-4 flex-wrap">
-            <Avatar className="h-11 w-11 rounded-sm">
-              <AvatarImage src={u.picture} alt={u.name} />
-              <AvatarFallback className="rounded-sm bg-slate-200 text-slate-700 font-semibold">{u.name?.slice(0,2).toUpperCase() || "U"}</AvatarFallback>
-            </Avatar>
-            <div className="flex-1 min-w-0">
-              <p className="font-medium">{u.name}</p>
-              <p className="text-xs font-mono text-slate-500">{u.email}</p>
-              {u.employee_id && (
-                <p className="text-[10px] font-mono text-[#16A34A] mt-0.5">
-                  ↳ {pegawai.find(p => p.id === u.employee_id)?.nama || "—"}
-                </p>
-              )}
-            </div>
-            <Badge variant="outline" className={`rounded-sm text-[10px] font-mono uppercase tracking-wider ${ROLE_COLOR[u.role]}`}>{ROLE_LABEL[u.role]}</Badge>
-            <Select
-              value={u.role}
-              onValueChange={(v) => {
-                if (v === "pegawai") {
-                  const emp = pegawai.find(p => p.email === u.email);
-                  changeRole(u.user_id, v, emp?.id || linkPick[u.user_id] || "");
-                } else {
-                  changeRole(u.user_id, v, u.employee_id || "");
-                }
-              }}
-            >
-              <SelectTrigger data-testid={`role-select-${u.email}`} className="rounded-sm w-40 h-9"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="admin">Admin</SelectItem>
-                <SelectItem value="kabid_sdm">Kabid SDM</SelectItem>
-                <SelectItem value="keuangan">Admin Keuangan</SelectItem>
-                <SelectItem value="kabid_keuangan">Kabid Keuangan</SelectItem>
-                <SelectItem value="pegawai">Pegawai</SelectItem>
-                <SelectItem value="viewer">Viewer</SelectItem>
-              </SelectContent>
-            </Select>
-            {u.role !== "viewer" && (
-              <Select value={u.employee_id || undefined} onValueChange={(v) => changeRole(u.user_id, u.role, v)}>
-                <SelectTrigger data-testid={`link-select-${u.email}`} className="rounded-sm w-56 h-9"><SelectValue placeholder="Tautkan ke pegawai..." /></SelectTrigger>
-                <SelectContent>
-                  {pegawai.map(p => <SelectItem key={p.id} value={p.id}>{p.nama} — {p.nip}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            )}
+    setBusyCreate(true);
+    try {
+      await api.post("/users", newUser);
+      toast.success(`Pengguna ${newUser.name} berhasil ditambahkan`);
+      setNewUser(INITIAL_NEW_USER);
+      setOpenCreate(false);
+      load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal menambahkan pengguna");
+    } finally {
+      setBusyCreate(false);
+    }
+  };
+
+  const handleDeleteUser = async (u) => {
+    if (u.user_id === currentUser?.user_id) {
+      return toast.error("Anda tidak dapat menghapus akun Anda sendiri");
+    }
+    const ok = window.confirm(`Apakah Anda yakin ingin menghapus pengguna "${u.name}" (${u.email})? Tindakan ini tidak dapat dibatalkan.`);
+    if (!ok) return;
+
+    try {
+      await api.delete(`/users/${u.user_id}`);
+      toast.success(`Pengguna ${u.name} berhasil dihapus`);
+      load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal menghapus pengguna");
+    }
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    if (!newPassword || newPassword.length < 6) {
+      return toast.error("Kata sandi baru minimal 6 karakter");
+    }
+    setBusyReset(true);
+    try {
+      await api.patch(`/users/${resetTarget.user_id}/password`, { password: newPassword });
+      toast.success(`Kata sandi untuk ${resetTarget.name} berhasil diubah`);
+      setOpenReset(false);
+      setNewPassword("");
+      setResetTarget(null);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal mereset kata sandi");
+    } finally {
+      setBusyReset(false);
+    }
+  };
+
+  const filteredUsers = users.filter((u) => {
+    const q = search.toLowerCase();
+    const matchQuery = (u.name || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q);
+    const matchRole = roleFilter === "all" || u.role === roleFilter;
+    return matchQuery && matchRole;
+  });
+
+  return (
+    <div className="p-8 lg:p-12 max-w-[1280px]">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 005 — Akses</p>
+          <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Kelola Pengguna</h1>
+          <p className="text-slate-600 mt-2">
+            Tambah pengguna baru, atur hak akses/role, tautkan ke data pegawai, atau hapus akun pengguna.
+          </p>
+        </div>
+        <Button
+          onClick={() => {
+            setNewUser(INITIAL_NEW_USER);
+            setOpenCreate(true);
+          }}
+          className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white self-start sm:self-auto h-10 px-4"
+          data-testid="add-user-btn"
+        >
+          <UserPlus size={16} weight="bold" className="mr-2" /> Tambah Pengguna
+        </Button>
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-col sm:flex-row items-center gap-3 mb-6">
+        <div className="relative flex-1 w-full">
+          <MagnifyingGlass size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari nama atau email pengguna..."
+            className="pl-9 h-10 rounded-sm border-[#E4E4E7]"
+          />
+        </div>
+        <div className="w-full sm:w-48">
+          <Select value={roleFilter} onValueChange={setRoleFilter}>
+            <SelectTrigger className="h-10 rounded-sm">
+              <SelectValue placeholder="Semua Role" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Semua Role ({users.length})</SelectItem>
+              <SelectItem value="admin">Admin</SelectItem>
+              <SelectItem value="kabid_sdm">Kabid SDM</SelectItem>
+              <SelectItem value="keuangan">Keuangan</SelectItem>
+              <SelectItem value="kabid_keuangan">Kabid Keuangan</SelectItem>
+              <SelectItem value="pegawai">Pegawai</SelectItem>
+              <SelectItem value="viewer">Viewer</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      {/* List Card */}
+      <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white divide-y divide-slate-100 overflow-hidden">
+        {filteredUsers.length === 0 ? (
+          <div className="py-12 text-center text-slate-400 font-mono text-xs">
+            Tidak ada data pengguna yang cocok dengan pencarian.
           </div>
-        ))}
+        ) : (
+          filteredUsers.map((u) => {
+            const isMe = u.user_id === currentUser?.user_id;
+            const linkedEmp = pegawai.find((p) => p.id === u.employee_id);
+
+            return (
+              <div
+                key={u.user_id}
+                data-testid={`user-${u.email}`}
+                className="p-4 flex items-center gap-4 flex-wrap hover:bg-slate-50/50 transition-colors"
+              >
+                <Avatar className="h-11 w-11 rounded-sm border border-slate-200">
+                  <AvatarImage src={u.picture} alt={u.name} />
+                  <AvatarFallback className="rounded-sm bg-emerald-50 text-[#047857] font-bold text-sm">
+                    {u.name?.slice(0, 2).toUpperCase() || "U"}
+                  </AvatarFallback>
+                </Avatar>
+
+                <div className="flex-1 min-w-[200px]">
+                  <div className="flex items-center gap-2">
+                    <p className="font-semibold text-slate-900">{u.name}</p>
+                    {isMe && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-100 text-[#047857] font-medium">
+                        Anda
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs font-mono text-slate-500">{u.email}</p>
+                  {u.employee_id && (
+                    <p className="text-[11px] font-mono text-emerald-700 mt-0.5 flex items-center gap-1">
+                      <span>↳ Pegawai:</span>
+                      <strong>{linkedEmp?.nama || "ID: " + u.employee_id}</strong>
+                      {linkedEmp?.nip && <span className="text-slate-400">({linkedEmp.nip})</span>}
+                    </p>
+                  )}
+                </div>
+
+                <Badge
+                  variant="outline"
+                  className={`rounded-sm text-[10px] font-mono uppercase tracking-wider px-2.5 py-0.5 ${ROLE_COLOR[u.role]}`}
+                >
+                  {ROLE_LABEL[u.role] || u.role}
+                </Badge>
+
+                {/* Role Selector */}
+                <div className="w-40">
+                  <Select
+                    value={u.role}
+                    onValueChange={(v) => {
+                      if (v === "pegawai") {
+                        const emp = pegawai.find((p) => p.email?.toLowerCase() === u.email?.toLowerCase());
+                        changeRole(u.user_id, v, emp?.id || u.employee_id || "");
+                      } else {
+                        changeRole(u.user_id, v, u.employee_id || "");
+                      }
+                    }}
+                  >
+                    <SelectTrigger data-testid={`role-select-${u.email}`} className="rounded-sm h-9">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="admin">Admin</SelectItem>
+                      <SelectItem value="kabid_sdm">Kabid SDM</SelectItem>
+                      <SelectItem value="keuangan">Admin Keuangan</SelectItem>
+                      <SelectItem value="kabid_keuangan">Kabid Keuangan</SelectItem>
+                      <SelectItem value="pegawai">Pegawai</SelectItem>
+                      <SelectItem value="viewer">Viewer</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Link to Employee Selector */}
+                <div className="w-56">
+                  {u.role !== "viewer" ? (
+                    <Select
+                      value={u.employee_id || "none"}
+                      onValueChange={(v) => changeRole(u.user_id, u.role, v === "none" ? "" : v)}
+                    >
+                      <SelectTrigger data-testid={`link-select-${u.email}`} className="rounded-sm h-9">
+                        <SelectValue placeholder="Tautkan ke pegawai..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">-- Tanpa Tautan --</SelectItem>
+                        {pegawai.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.nama} ({p.nip})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <div className="h-9 flex items-center px-3 text-xs text-slate-400 italic">
+                      Viewer (tanpa tautan)
+                    </div>
+                  )}
+                </div>
+
+                {/* Action Buttons: Reset Password & Delete */}
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => {
+                      setResetTarget(u);
+                      setNewPassword("");
+                      setOpenReset(true);
+                    }}
+                    title="Ganti / Reset Kata Sandi"
+                    className="h-9 w-9 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
+                  >
+                    <Key size={16} weight="bold" />
+                  </Button>
+
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    disabled={isMe}
+                    onClick={() => handleDeleteUser(u)}
+                    title={isMe ? "Tidak dapat menghapus akun sendiri" : "Hapus Pengguna"}
+                    className="h-9 w-9 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-sm disabled:opacity-30"
+                  >
+                    <Trash size={16} weight="bold" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })
+        )}
       </Card>
+
+      {/* Dialog Tambah Pengguna */}
+      <Dialog open={openCreate} onOpenChange={setOpenCreate}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+              <UserPlus size={20} weight="bold" className="text-[#047857]" />
+              Tambah Pengguna Baru
+            </DialogTitle>
+          </DialogHeader>
+
+          <form onSubmit={handleCreateUser} className="space-y-4 py-2">
+            <div>
+              <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                Nama Lengkap *
+              </Label>
+              <Input
+                required
+                value={newUser.name}
+                onChange={(e) => setNewUser({ ...newUser, name: e.target.value })}
+                placeholder="Contoh: Ahmad Fauzi, S.Pd."
+                className="rounded-sm"
+              />
+            </div>
+
+            <div>
+              <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                Email Pengguna *
+              </Label>
+              <Input
+                required
+                type="email"
+                value={newUser.email}
+                onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+                placeholder="nama@tunas-harapan.sch.id"
+                className="rounded-sm"
+              />
+            </div>
+
+            <div>
+              <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                Kata Sandi Awal *
+              </Label>
+              <Input
+                required
+                type="password"
+                value={newUser.password}
+                onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                placeholder="Minimal 6 karakter"
+                className="rounded-sm"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Pengguna dapat login dengan email dan kata sandi ini.</p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                  Role Akses
+                </Label>
+                <Select
+                  value={newUser.role}
+                  onValueChange={(v) => {
+                    const emp = v === "pegawai" ? pegawai.find((p) => p.email?.toLowerCase() === newUser.email?.toLowerCase()) : null;
+                    setNewUser({ ...newUser, role: v, employee_id: emp?.id || newUser.employee_id });
+                  }}
+                >
+                  <SelectTrigger className="rounded-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="admin">Admin</SelectItem>
+                    <SelectItem value="kabid_sdm">Kabid SDM</SelectItem>
+                    <SelectItem value="keuangan">Admin Keuangan</SelectItem>
+                    <SelectItem value="kabid_keuangan">Kabid Keuangan</SelectItem>
+                    <SelectItem value="pegawai">Pegawai</SelectItem>
+                    <SelectItem value="viewer">Viewer</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                  Tautkan Pegawai
+                </Label>
+                <Select
+                  value={newUser.employee_id || "none"}
+                  onValueChange={(v) => setNewUser({ ...newUser, employee_id: v === "none" ? "" : v })}
+                >
+                  <SelectTrigger className="rounded-sm">
+                    <SelectValue placeholder="Pilih Pegawai" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">-- Tanpa Tautan --</SelectItem>
+                    {pegawai.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.nama}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <DialogFooter className="pt-4 border-t border-slate-100 flex gap-2">
+              <Button type="button" variant="outline" onClick={() => setOpenCreate(false)} className="rounded-sm">
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                disabled={busyCreate}
+                className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white"
+              >
+                {busyCreate ? "Menyimpan..." : "Simpan Pengguna"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Reset Password */}
+      <Dialog open={openReset} onOpenChange={setOpenReset}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <Key size={18} weight="bold" className="text-[#047857]" />
+              Ubah Kata Sandi
+            </DialogTitle>
+          </DialogHeader>
+
+          <form onSubmit={handleResetPassword} className="space-y-4 py-2">
+            <div>
+              <p className="text-xs text-slate-600 mb-2">
+                Atur kata sandi baru untuk <strong>{resetTarget?.name}</strong> ({resetTarget?.email}):
+              </p>
+              <Input
+                required
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Kata sandi baru (min 6 karakter)"
+                className="rounded-sm"
+              />
+            </div>
+
+            <DialogFooter className="pt-3 border-t border-slate-100 flex gap-2">
+              <Button type="button" variant="outline" onClick={() => setOpenReset(false)} className="rounded-sm">
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                disabled={busyReset}
+                className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white"
+              >
+                {busyReset ? "Menyimpan..." : "Perbarui Kata Sandi"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

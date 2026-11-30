@@ -17,6 +17,7 @@ const empty = {
   nip: "", nama: "", gender: "L", tempat_lahir: "", tanggal_lahir: "", agama: "",
   alamat: "", no_hp: "", email: "", status_pernikahan: "Belum Menikah",
   jabatan: "", unit: "", status_kepegawaian: "PTY", tanggal_masuk: "",
+  status_aktif: "aktif", tanggal_resign: "", alasan_resign: "", keterangan_resign: "",
   atasan_langsung: "", penilai_tier2: "", kuota_cuti_tahunan: 12,
   keluarga: [], pendidikan: [], karir: [], pelatihan: [], custom_fields: {},
 };
@@ -174,6 +175,43 @@ export default function EmployeeForm() {
                 </Select>
               </Field>
               <Field label="Tanggal Masuk"><Input type="date" value={form.tanggal_masuk} onChange={e => set("tanggal_masuk", e.target.value)} className="rounded-sm" /></Field>
+              <Field label="Status Keaktifan">
+                <Select value={form.status_aktif || "aktif"} onValueChange={v => set("status_aktif", v)}>
+                  <SelectTrigger className="rounded-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="aktif">Aktif Bekerja</SelectItem>
+                    <SelectItem value="resign">Resign / Nonaktif</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              {form.status_aktif === "resign" && (
+                <>
+                  <Field label="Tanggal Resign">
+                    <Input type="date" value={form.tanggal_resign || ""} onChange={e => set("tanggal_resign", e.target.value)} className="rounded-sm border-amber-300 bg-amber-50/20" />
+                  </Field>
+                  <Field label="Alasan Resign">
+                    <Select value={form.alasan_resign || undefined} onValueChange={v => set("alasan_resign", v)}>
+                      <SelectTrigger className="rounded-sm border-amber-300"><SelectValue placeholder="Pilih alasan resign" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Mengundurkan Diri Sendiri">Mengundurkan Diri Sendiri</SelectItem>
+                        <SelectItem value="Mendapat Pekerjaan di Tempat Lain">Mendapat Pekerjaan di Tempat Lain</SelectItem>
+                        <SelectItem value="Pindah Domisili / Mengikuti Keluarga">Pindah Domisili / Mengikuti Keluarga</SelectItem>
+                        <SelectItem value="Melanjutkan Pendidikan / Studi">Melanjutkan Pendidikan / Studi</SelectItem>
+                        <SelectItem value="Pensiun / Usia Lanjut">Pensiun / Usia Lanjut</SelectItem>
+                        <SelectItem value="Faktor Kesehatan / Medis">Faktor Kesehatan / Medis</SelectItem>
+                        <SelectItem value="Masa Kontrak Kerja Berakhir">Masa Kontrak Kerja Berakhir</SelectItem>
+                        <SelectItem value="Wiraswasta / Usaha Mandiri">Wiraswasta / Usaha Mandiri</SelectItem>
+                        <SelectItem value="Lainnya">Lainnya</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <div className="md:col-span-2">
+                    <Field label="Keterangan / Catatan Resign">
+                      <Input value={form.keterangan_resign || ""} onChange={e => set("keterangan_resign", e.target.value)} className="rounded-sm border-amber-300" placeholder="Keterangan tambahan alasan pengunduran diri..." />
+                    </Field>
+                  </div>
+                </>
+              )}
               <Field label="Atasan Langsung">
                 <Select value={form.atasan_langsung || "none"} onValueChange={v => set("atasan_langsung", v === "none" ? "" : v)}>
                   <SelectTrigger className="rounded-sm" data-testid="input-atasan"><SelectValue placeholder="Pilih atasan" /></SelectTrigger>
@@ -254,26 +292,44 @@ export default function EmployeeForm() {
         <TabsContent value="pendidikan" className="mt-6 space-y-4">
           {form.pendidikan.map((p, i) => (
             <Card key={i} className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-4">
-              <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
-                <Field label="Jenjang">
-                  <Select value={p.jenjang || undefined} onValueChange={v => setArr("pendidikan", i, "jenjang", v)}>
-                    <SelectTrigger className="rounded-sm"><SelectValue placeholder="Pilih" /></SelectTrigger>
-                    <SelectContent>{["SD","SMP","SMA","D3","S1","S2","S3"].map(j => <SelectItem key={j} value={j}>{j}</SelectItem>)}</SelectContent>
-                  </Select>
-                </Field>
-                <div className="md:col-span-2"><Field label="Institusi"><Input value={p.nama_institusi} onChange={e => setArr("pendidikan", i, "nama_institusi", e.target.value)} className="rounded-sm" /></Field></div>
-                <Field label="Jurusan"><Input value={p.jurusan || ""} onChange={e => setArr("pendidikan", i, "jurusan", e.target.value)} className="rounded-sm" /></Field>
-                <Field label="Tahun"><Input placeholder="2010-2014" value={`${p.tahun_masuk || ""}${p.tahun_lulus ? "-" + p.tahun_lulus : ""}`}
-                  onChange={e => {
-                    const parts = e.target.value.split("-");
-                    setArr("pendidikan", i, "tahun_masuk", parts[0] || "");
-                    setArr("pendidikan", i, "tahun_lulus", parts[1] || "");
-                  }} className="rounded-sm font-mono" /></Field>
-                <Button variant="outline" onClick={() => delArr("pendidikan", i)} className="rounded-sm border-red-200 text-[#DC2626] hover:bg-red-50"><Trash size={14} weight="bold" /></Button>
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-2">
+                  <Field label="Jenjang">
+                    <Select value={p.jenjang || undefined} onValueChange={v => setArr("pendidikan", i, "jenjang", v)}>
+                      <SelectTrigger className="rounded-sm"><SelectValue placeholder="Pilih" /></SelectTrigger>
+                      <SelectContent>{["SD","SMP","SMA","D3","S1","S2","S3"].map(j => <SelectItem key={j} value={j}>{j}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+                <div className="md:col-span-3">
+                  <Field label="Institusi / Kampus">
+                    <Input value={p.nama_institusi} onChange={e => setArr("pendidikan", i, "nama_institusi", e.target.value)} className="rounded-sm" placeholder="Nama Sekolah/Univ" />
+                  </Field>
+                </div>
+                <div className="md:col-span-2">
+                  <Field label="Jurusan">
+                    <Input value={p.jurusan || ""} onChange={e => setArr("pendidikan", i, "jurusan", e.target.value)} className="rounded-sm" placeholder="Program Studi" />
+                  </Field>
+                </div>
+                <div className="md:col-span-2">
+                  <Field label="Awal Masuk">
+                    <Input placeholder="Contoh: 2018" value={p.tahun_masuk || ""} onChange={e => setArr("pendidikan", i, "tahun_masuk", e.target.value)} className="rounded-sm font-mono text-xs" />
+                  </Field>
+                </div>
+                <div className="md:col-span-2">
+                  <Field label="Akhir / Lulus">
+                    <Input placeholder="Contoh: 2022" value={p.tahun_lulus || ""} onChange={e => setArr("pendidikan", i, "tahun_lulus", e.target.value)} className="rounded-sm font-mono text-xs" />
+                  </Field>
+                </div>
+                <div className="md:col-span-1">
+                  <Button variant="outline" onClick={() => delArr("pendidikan", i)} className="rounded-sm border-red-200 text-[#DC2626] hover:bg-red-50 w-full">
+                    <Trash size={14} weight="bold" />
+                  </Button>
+                </div>
               </div>
             </Card>
           ))}
-          <Button variant="outline" onClick={() => addArr("pendidikan", { jenjang: "S1", nama_institusi: "" })} className="rounded-sm border-dashed w-full h-11">
+          <Button variant="outline" onClick={() => addArr("pendidikan", { jenjang: "S1", nama_institusi: "", jurusan: "", tahun_masuk: "", tahun_lulus: "" })} className="rounded-sm border-dashed w-full h-11">
             <Plus size={16} weight="bold" className="mr-2" /> Tambah Riwayat Pendidikan
           </Button>
         </TabsContent>
@@ -281,18 +337,41 @@ export default function EmployeeForm() {
         <TabsContent value="karir" className="mt-6 space-y-4">
           {form.karir.map((k, i) => (
             <Card key={i} className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-4">
-              <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
-                <div className="md:col-span-2"><Field label="Jabatan"><Input value={k.jabatan} onChange={e => setArr("karir", i, "jabatan", e.target.value)} className="rounded-sm" /></Field></div>
-                <div className="md:col-span-2"><Field label="Instansi"><Input value={k.instansi} onChange={e => setArr("karir", i, "instansi", e.target.value)} className="rounded-sm" /></Field></div>
-                <Field label="Periode"><Input placeholder="2015-Sekarang" value={`${k.tahun_mulai || ""}${k.tahun_selesai ? "-" + k.tahun_selesai : ""}`}
-                  onChange={e => { const p = e.target.value.split("-"); setArr("karir", i, "tahun_mulai", p[0] || ""); setArr("karir", i, "tahun_selesai", p[1] || ""); }}
-                  className="rounded-sm font-mono" /></Field>
-                <Button variant="outline" onClick={() => delArr("karir", i)} className="rounded-sm border-red-200 text-[#DC2626] hover:bg-red-50"><Trash size={14} weight="bold" /></Button>
-                <div className="md:col-span-6"><Field label="Deskripsi"><Textarea rows={2} value={k.deskripsi || ""} onChange={e => setArr("karir", i, "deskripsi", e.target.value)} className="rounded-sm" /></Field></div>
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-3">
+                  <Field label="Jabatan / Posisi">
+                    <Input value={k.jabatan} onChange={e => setArr("karir", i, "jabatan", e.target.value)} className="rounded-sm" placeholder="Nama Posisi/Jabatan" />
+                  </Field>
+                </div>
+                <div className="md:col-span-3">
+                  <Field label="Instansi / Lembaga">
+                    <Input value={k.instansi} onChange={e => setArr("karir", i, "instansi", e.target.value)} className="rounded-sm" placeholder="Nama Instansi/Perusahaan" />
+                  </Field>
+                </div>
+                <div className="md:col-span-2">
+                  <Field label="Awal Mulai">
+                    <Input placeholder="Contoh: 2019" value={k.tahun_mulai || ""} onChange={e => setArr("karir", i, "tahun_mulai", e.target.value)} className="rounded-sm font-mono text-xs" />
+                  </Field>
+                </div>
+                <div className="md:col-span-3">
+                  <Field label="Akhir / Selesai">
+                    <Input placeholder="2023 / Sekarang" value={k.tahun_selesai || ""} onChange={e => setArr("karir", i, "tahun_selesai", e.target.value)} className="rounded-sm font-mono text-xs" />
+                  </Field>
+                </div>
+                <div className="md:col-span-1">
+                  <Button variant="outline" onClick={() => delArr("karir", i)} className="rounded-sm border-red-200 text-[#DC2626] hover:bg-red-50 w-full">
+                    <Trash size={14} weight="bold" />
+                  </Button>
+                </div>
+                <div className="md:col-span-12">
+                  <Field label="Deskripsi Pekerjaan & Tanggung Jawab">
+                    <Textarea rows={2} value={k.deskripsi || ""} onChange={e => setArr("karir", i, "deskripsi", e.target.value)} className="rounded-sm" placeholder="Uraian tugas atau tanggung jawab..." />
+                  </Field>
+                </div>
               </div>
             </Card>
           ))}
-          <Button variant="outline" onClick={() => addArr("karir", { jabatan: "", instansi: "" })} className="rounded-sm border-dashed w-full h-11">
+          <Button variant="outline" onClick={() => addArr("karir", { jabatan: "", instansi: "", tahun_mulai: "", tahun_selesai: "", deskripsi: "" })} className="rounded-sm border-dashed w-full h-11">
             <Plus size={16} weight="bold" className="mr-2" /> Tambah Riwayat Karir
           </Button>
         </TabsContent>
