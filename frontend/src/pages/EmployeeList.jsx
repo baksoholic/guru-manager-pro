@@ -131,7 +131,7 @@ export default function EmployeeList() {
           <Select value={bulkStatus} onValueChange={setBulkStatus}>
             <SelectTrigger data-testid="bulk-status-select" className="rounded-sm h-9 w-40 bg-white text-slate-900"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {[["PTY", "PTY"], ["PTTY", "PTTY"], ["PKWT", "PKWT"], ["Freelance", "Freelance"]].map(([v, l]) => (
+              {[["PTY", "PTY"], ["PTTY", "PTTY"], ["PKWT", "PKWT"], ["CAPEG", "CAPEG"], ["Freelance", "Freelance"]].map(([v, l]) => (
                 <SelectItem key={v} value={v}>{l}</SelectItem>
               ))}
             </SelectContent>

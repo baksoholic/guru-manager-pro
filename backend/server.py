@@ -835,13 +835,13 @@ async def delete_employee(emp_id: str, user: UserOut = Depends(require_admin)):
 
 @api_router.post("/employees/bulk-status")
 async def bulk_update_status(body: dict, user: UserOut = Depends(require_admin)):
-    """Change employment status for many employees at once (PTY/PTTY/PKWT/Freelance)."""
+    """Change employment status for many employees at once (PTY/PTTY/PKWT/CAPEG/Freelance)."""
     ids = body.get("ids") or []
     status = (body.get("status_kepegawaian") or "").strip()
     if not ids:
         raise HTTPException(status_code=400, detail="Tidak ada pegawai dipilih")
     if status not in STATUS_CODES:
-        raise HTTPException(status_code=400, detail="Status harus salah satu: PTY, PTTY, PKWT, Freelance")
+        raise HTTPException(status_code=400, detail="Status harus salah satu: PTY, PTTY, PKWT, CAPEG, Freelance")
     res = await db.employees.update_many(
         {"id": {"$in": ids}},
         {"$set": {"status_kepegawaian": status, "updated_at": datetime.now(timezone.utc).isoformat()}})
@@ -979,13 +979,13 @@ async def get_public_settings():
 
 
 DEFAULT_ASPEK = ["Disiplin & Kehadiran", "Kualitas Kerja", "Tanggung Jawab", "Kerjasama Tim", "Inisiatif & Kreativitas"]
-STATUS_CODES = ["PTY", "PTTY", "PKWT", "Freelance"]
+STATUS_CODES = ["PTY", "PTTY", "PKWT", "CAPEG", "Freelance"]
 TATAP_MUKA = "Tunjangan Tatap Muka"
 
 
 def _status_code(status: str) -> str:
     s = (status or "").upper()
-    for c in ("PTTY", "PTY", "PKWT", "FREELANCE"):
+    for c in ("PTTY", "PTY", "PKWT", "CAPEG", "FREELANCE"):
         if c in s:
             return "Freelance" if c == "FREELANCE" else c
     return ""

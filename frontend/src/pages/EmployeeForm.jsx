@@ -171,7 +171,7 @@ export default function EmployeeForm() {
               <Field label="Status Kepegawaian">
                 <Select value={form.status_kepegawaian || undefined} onValueChange={v => set("status_kepegawaian", v)}>
                   <SelectTrigger data-testid="input-status-kepegawaian" className="rounded-sm"><SelectValue placeholder={form.status_kepegawaian || "Pilih status"} /></SelectTrigger>
-                  <SelectContent>{[["PTY","Pegawai Tetap Yayasan (PTY)"],["PTTY","Pegawai Tidak Tetap Yayasan (PTTY)"],["PKWT","PKWT"],["Freelance","Freelance"]].map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+                  <SelectContent>{[["PTY","Pegawai Tetap Yayasan (PTY)"],["PTTY","Pegawai Tidak Tetap Yayasan (PTTY)"],["PKWT","PKWT"],["CAPEG","Calon Pegawai (CAPEG)"],["Freelance","Freelance"]].map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
                 </Select>
               </Field>
               <Field label="Tanggal Masuk"><Input type="date" value={form.tanggal_masuk} onChange={e => set("tanggal_masuk", e.target.value)} className="rounded-sm" /></Field>
