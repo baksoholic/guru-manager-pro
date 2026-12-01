@@ -48,6 +48,7 @@ AUTH_SESSION_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/sess
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', 'admin@hrms.local')
 ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'Admin@123')
 ADMIN_NAME = os.environ.get('ADMIN_NAME', 'Administrator')
+FINGERSPOT_API_KEY = os.environ.get('FINGERSPOT_API_KEY', '').strip()
 
 storage_key = None
 logger = logging.getLogger(__name__)
@@ -2022,10 +2023,31 @@ async def startup():
             "institution_name": DEFAULT_INSTITUTION_NAME,
             "brand_color": DEFAULT_BRAND_COLOR,
         }})
+    await db.fingerspot_logs.create_index([("pin", 1), ("attlog", 1), ("cloud_id", 1)], unique=True)
+    await db.fingerspot_logs.create_index([("tanggal", -1)])
+    if FINGERSPOT_API_KEY and not (app_st or {}).get("fingerspot_api_key"):
+        try:
+            info = await _fingerspot_check_apikey(FINGERSPOT_API_KEY)
+            await db.settings.update_one({"_id": "app"}, {"$set": {
+                "fingerspot_api_key": FINGERSPOT_API_KEY,
+                "fingerspot_enabled": True,
+                "fingerspot_auto_ack": True,
+                "fingerspot_sync_interval": 60,
+                "fingerspot_device_port": info["device_port"],
+                "fingerspot_company_id": info["company_id"],
+                "fingerspot_company_name": info["company_name"],
+                "fingerspot_due_date": info["due_date"],
+            }}, upsert=True)
+        except Exception as ex:
+            logger.warning(f"Fingerspot API Key init failed: {ex}")
+    global _fingerspot_bg_task
+    _fingerspot_bg_task = asyncio.create_task(_fingerspot_sync_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown():
+    if _fingerspot_bg_task and not _fingerspot_bg_task.done():
+        _fingerspot_bg_task.cancel()
     client.close()
 
 
@@ -2506,6 +2528,37 @@ def _jam(v: str) -> str:
     return f"{int(m.group(1)):02d}:{m.group(2)}" if m and int(m.group(1)) < 24 and int(m.group(2)) < 60 else ""
 
 
+async def _apply_presensi_groups(groups: dict, batas, jabatan_of: dict, sumber: str = "fingerspot", extra_of: Optional[dict] = None) -> int:
+    """Merge grouped scan logs into db.presensi while preserving earliest Masuk and latest Pulang."""
+    now = datetime.now(timezone.utc).isoformat()
+    for (emp_id, tgl), g in groups.items():
+        old = await db.presensi.find_one({"pegawai_id": emp_id, "tanggal": tgl}, {"_id": 0}) or {}
+        if old.get("jam_masuk"): g["in"].append(old["jam_masuk"])
+        if old.get("jam_pulang"): g["out"].append(old["jam_pulang"])
+        masuk = min(g["in"]) if g["in"] else (min(g["any"]) if g["any"] else "")
+        outs = g["out"] or [t for t in g["any"] if t != masuk]
+        pulang = max(outs) if outs else ""
+        b = batas(jabatan_of.get(emp_id))
+        update_doc = {
+            "jam_masuk": masuk,
+            "jam_pulang": pulang,
+            "terlambat": bool(masuk) and masuk > b,
+            "batas_masuk": b,
+            "sumber": sumber,
+            "imported_at": now,
+        }
+        if extra_of and (emp_id, tgl) in extra_of:
+            for k, v in extra_of[(emp_id, tgl)].items():
+                if v:
+                    update_doc[k] = v
+        await db.presensi.update_one(
+            {"pegawai_id": emp_id, "tanggal": tgl},
+            {"$set": update_doc, "$setOnInsert": {"id": str(uuid.uuid4())}},
+            upsert=True,
+        )
+    return len(groups)
+
+
 @api_router.post("/presensi/import")
 async def import_presensi(file: UploadFile = File(...), jam_masuk: str = Query("07:30"),
                           user: UserOut = Depends(require_approver)):
@@ -2556,20 +2609,8 @@ async def import_presensi(file: UploadFile = File(...), jam_masuk: str = Query("
                 if v: found[kk].append(v)
         g = groups.setdefault((emp_id, tgl), {"in": [], "out": [], "any": []})
         for kk in found: g[kk] += found[kk]
-    now = datetime.now(timezone.utc).isoformat()
-    for (emp_id, tgl), g in groups.items():
-        old = await db.presensi.find_one({"pegawai_id": emp_id, "tanggal": tgl}, {"_id": 0}) or {}
-        if old.get("jam_masuk"): g["in"].append(old["jam_masuk"])
-        if old.get("jam_pulang"): g["out"].append(old["jam_pulang"])
-        masuk = min(g["in"]) if g["in"] else (min(g["any"]) if g["any"] else "")
-        outs = g["out"] or [t for t in g["any"] if t != masuk]
-        pulang = max(outs) if outs else ""
-        b = batas(jabatan_of.get(emp_id))
-        await db.presensi.update_one({"pegawai_id": emp_id, "tanggal": tgl}, {
-            "$set": {"jam_masuk": masuk, "jam_pulang": pulang, "terlambat": bool(masuk) and masuk > b,
-                     "batas_masuk": b, "sumber": "fingerspot", "imported_at": now},
-            "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
-    return {"imported": len(groups), "unmatched": sorted(unmatched)[:50], "unmatched_count": len(unmatched), "errors": errors[:50]}
+    imported = await _apply_presensi_groups(groups, batas, jabatan_of, sumber="fingerspot")
+    return {"imported": imported, "unmatched": sorted(unmatched)[:50], "unmatched_count": len(unmatched), "errors": errors[:50]}
 
 
 # ==================== PIN PRESENSI MANAGEMENT (FINGERSPOT) ====================
@@ -2595,7 +2636,8 @@ async def update_employee_pin(emp_id: str, body: dict, user: UserOut = Depends(r
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
-    return {"ok": True, "id": emp_id, "pin_presensi": pin}
+    reproc = await _reprocess_fingerspot_logs()
+    return {"ok": True, "id": emp_id, "pin_presensi": pin, "processed_days": reproc["processed_days"]}
 
 
 @api_router.post("/employees/bulk-pin")
@@ -2625,7 +2667,8 @@ async def bulk_update_pins(body: dict, user: UserOut = Depends(require_admin)):
         )
         if res.modified_count > 0:
             updated += 1
-    return {"ok": True, "updated": updated}
+    reproc = await _reprocess_fingerspot_logs()
+    return {"ok": True, "updated": updated, "processed_days": reproc["processed_days"]}
 
 
 @api_router.get("/employees/pin-template")
@@ -2721,9 +2764,11 @@ async def import_pin_file(file: UploadFile = File(...), user: UserOut = Depends(
         if res.modified_count > 0:
             updated += 1
 
+    reproc = await _reprocess_fingerspot_logs()
     return {
         "ok": True,
         "updated": updated,
+        "processed_days": reproc["processed_days"],
         "unmatched": sorted(set(unmatched))[:50],
         "unmatched_count": len(unmatched)
     }
@@ -2812,6 +2857,326 @@ async def delete_presensi(pid: str, user: UserOut = Depends(require_approver)):
     if not res.deleted_count:
         raise HTTPException(status_code=404, detail="Tidak ditemukan")
     return {"ok": True}
+
+
+# ==================== FINGERSPOT.IO PUSH SERVER (HEADLESS) ====================
+_fingerspot_sync_lock = asyncio.Lock()
+_fingerspot_bg_task: Optional[asyncio.Task] = None
+_FPS_HEADERS = {"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"}
+_FPS_VERIFY_LABELS = {1: "Sidik Jari", 2: "Password", 3: "Kartu", 4: "Wajah", 5: "App / GPS"}
+_FPS_SCAN_LABELS = {0: "Masuk", 1: "Pulang", 2: "Istirahat Keluar", 3: "Istirahat Masuk", 4: "Lembur Masuk", 5: "Lembur Pulang"}
+
+
+async def _fingerspot_check_apikey(apikey: str) -> dict:
+    clean_key = (apikey or "").strip()
+    if not clean_key:
+        raise HTTPException(status_code=400, detail="API Key Fingerspot.io wajib diisi")
+    url = f"https://fingerspot.io/customer/check_apikey_fps?apikey={clean_key}"
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as hc:
+            r = await hc.get(url, headers=_FPS_HEADERS)
+        data = r.json()
+    except Exception as ex:
+        raise HTTPException(status_code=502, detail=f"Gagal menghubungi server Fingerspot.io: {ex}")
+    if not data.get("success"):
+        raise HTTPException(status_code=400, detail=data.get("message") or "API Key Fingerspot.io tidak valid")
+    info = data.get("data") or {}
+    return {
+        "company_id": info.get("company_id"),
+        "company_name": info.get("company_name") or "",
+        "device_port": int(info.get("device_port") or 8010),
+        "due_date": info.get("due_date") or "",
+        "limit_push_server": int(info.get("limit_push_server") or 0),
+        "limit_push_server_gps": int(info.get("limit_push_server_gps") or 0),
+    }
+
+
+async def _fingerspot_ack(apikey: str, device_port: int, quee_id) -> bool:
+    if not quee_id:
+        return False
+    for port in dict.fromkeys([int(device_port or 8010), 8015]):
+        url = f"http://fdevice.com:{port}/cronjob/fps_response?apikey={apikey}&quee_id={quee_id}"
+        try:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as hc:
+                r = await hc.get(url, headers=_FPS_HEADERS)
+            if r.status_code == 200:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) -> dict:
+    """Match all fingerspot_logs against employee PIN/NIP and upsert into db.presensi."""
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    jam_default = _jam(jam_masuk_default or st.get("fingerspot_jam_masuk_default") or "07:30") or "07:30"
+    emps = await db.employees.find(
+        {}, {"_id": 0, "id": 1, "nip": 1, "nama": 1, "pin_presensi": 1, "jabatan": 1}
+    ).to_list(5000)
+    by_pin = {str(e["pin_presensi"]).strip(): e["id"] for e in emps if e.get("pin_presensi")}
+    by_nip = {str(e["nip"]).strip(): e["id"] for e in emps if e.get("nip")}
+    jabatan_of = {e["id"]: e.get("jabatan") for e in emps}
+    batas = await _batas_fn(jam_default)
+
+    logs = await db.fingerspot_logs.find({}, {"_id": 0}).sort("attlog", 1).to_list(20000)
+    groups: dict = {}
+    extra_of: dict = {}
+    unmatched_pins = set()
+    matched_count = 0
+
+    for lg in logs:
+        pin = str(lg.get("pin") or "").strip()
+        emp_id = by_pin.get(pin) or by_nip.get(pin)
+        if not emp_id:
+            if lg.get("matched") is not False:
+                await db.fingerspot_logs.update_one(
+                    {"pin": lg.get("pin"), "attlog": lg.get("attlog"), "cloud_id": lg.get("cloud_id")},
+                    {"$set": {"matched": False, "pegawai_id": ""}}
+                )
+            if pin:
+                unmatched_pins.add(pin)
+            continue
+
+        matched_count += 1
+        if lg.get("pegawai_id") != emp_id or not lg.get("matched"):
+            await db.fingerspot_logs.update_one(
+                {"pin": lg.get("pin"), "attlog": lg.get("attlog"), "cloud_id": lg.get("cloud_id")},
+                {"$set": {"matched": True, "pegawai_id": emp_id}}
+            )
+
+        tgl = lg.get("tanggal")
+        jam = lg.get("jam")
+        if not tgl or not jam:
+            continue
+
+        try:
+            sc = int(lg.get("status_scan")) if lg.get("status_scan") is not None else -1
+        except (TypeError, ValueError):
+            sc = -1
+        kind = "in" if sc in (0, 3, 4) else ("out" if sc in (1, 2, 5) else "any")
+
+        g = groups.setdefault((emp_id, tgl), {"in": [], "out": [], "any": []})
+        g[kind].append(jam)
+
+        ex = extra_of.setdefault((emp_id, tgl), {})
+        if lg.get("cloud_id"):
+            ex["device_id"] = lg["cloud_id"]
+        if lg.get("address"):
+            ex["lokasi"] = lg["address"]
+
+    processed_days = await _apply_presensi_groups(groups, batas, jabatan_of, sumber="fingerspot_push", extra_of=extra_of)
+    return {
+        "total_logs": len(logs),
+        "matched_logs": matched_count,
+        "processed_days": processed_days,
+        "unmatched_pins": sorted(unmatched_pins)[:50],
+        "unmatched_count": len(unmatched_pins),
+    }
+
+
+async def _fingerspot_sync_once() -> dict:
+    """Pull queued scan logs from Fingerspot Push Server HTTP endpoint, store safely, ack, and process."""
+    async with _fingerspot_sync_lock:
+        st = await db.settings.find_one({"_id": "app"}) or {}
+        apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
+        if not apikey:
+            return {"ok": False, "message": "API Key Fingerspot.io belum dikonfigurasi"}
+
+        device_port = int(st.get("fingerspot_device_port") or 0)
+        if not device_port:
+            info = await _fingerspot_check_apikey(apikey)
+            device_port = info["device_port"]
+            await db.settings.update_one({"_id": "app"}, {"$set": {
+                "fingerspot_device_port": device_port,
+                "fingerspot_company_id": info["company_id"],
+                "fingerspot_company_name": info["company_name"],
+            }}, upsert=True)
+
+        url = f"http://fdevice.com:{device_port}/cronjob/fps?apikey={apikey}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        try:
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as hc:
+                r = await hc.get(url, headers=_FPS_HEADERS)
+            payload = r.json()
+        except Exception as ex:
+            msg = f"Gagal tarik data dari fdevice.com:{device_port} — {ex}"
+            await db.settings.update_one({"_id": "app"}, {"$set": {
+                "fingerspot_last_sync_at": now_iso,
+                "fingerspot_last_sync_status": "error",
+                "fingerspot_last_sync_message": msg,
+            }}, upsert=True)
+            return {"ok": False, "message": msg}
+
+        if not payload.get("success"):
+            msg = payload.get("message") or "Respon Fingerspot.io gagal"
+            await db.settings.update_one({"_id": "app"}, {"$set": {
+                "fingerspot_last_sync_at": now_iso,
+                "fingerspot_last_sync_status": "error",
+                "fingerspot_last_sync_message": msg,
+            }}, upsert=True)
+            return {"ok": False, "message": msg}
+
+        attlog = payload.get("attlog") or []
+        raw_qids = payload.get("quee_id")
+        if isinstance(raw_qids, list):
+            qids = raw_qids
+        elif raw_qids is not None:
+            qids = [raw_qids] * len(attlog)
+        else:
+            qids = [None] * len(attlog)
+
+        auto_ack = st.get("fingerspot_auto_ack", True)
+        fetched = 0
+        acked = 0
+
+        for idx, item in enumerate(attlog):
+            pin = str(item.get("pin") or "").strip()
+            attlog_str = str(item.get("attlog") or "").strip()
+            cloud_id = str(item.get("cloud_id") or "").strip()
+            dt = _parse_dt(attlog_str, _DT_FORMATS)
+            if not pin or not dt:
+                continue
+
+            doc_key = {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id}
+            qid = qids[idx] if idx < len(qids) else None
+            await db.fingerspot_logs.update_one(
+                doc_key,
+                {
+                    "$set": {
+                        "tanggal": dt.date().isoformat(),
+                        "jam": dt.strftime("%H:%M"),
+                        "verify": item.get("verify"),
+                        "status_scan": item.get("status_scan"),
+                        "latitude": str(item.get("latitude") or ""),
+                        "longitude": str(item.get("longitude") or ""),
+                        "address": str(item.get("address") or ""),
+                        "quee_id": qid,
+                        "synced_at": now_iso,
+                    },
+                    "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
+                },
+                upsert=True,
+            )
+            fetched += 1
+            if auto_ack and qid:
+                if await _fingerspot_ack(apikey, device_port, qid):
+                    acked += 1
+
+        reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30")
+        msg = f"Tarik {fetched} log baru (ack {acked}), {reproc['processed_days']} hari presensi diproses"
+        await db.settings.update_one({"_id": "app"}, {"$set": {
+            "fingerspot_last_sync_at": now_iso,
+            "fingerspot_last_sync_status": "ok",
+            "fingerspot_last_sync_message": msg,
+        }}, upsert=True)
+        return {"ok": True, "fetched": fetched, "acked": acked, "message": msg, **reproc}
+
+
+async def _fingerspot_sync_loop():
+    """Background loop to keep attendance synced in near real-time from Fingerspot Push Server."""
+    await asyncio.sleep(5)
+    while True:
+        interval = 60
+        try:
+            st = await db.settings.find_one({"_id": "app"}) or {}
+            interval = max(15, int(st.get("fingerspot_sync_interval") or 60))
+            apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
+            enabled = st.get("fingerspot_enabled", bool(apikey))
+            if enabled and apikey:
+                await _fingerspot_sync_once()
+        except asyncio.CancelledError:
+            break
+        except Exception as ex:
+            logger.warning(f"Fingerspot background sync error: {ex}")
+        await asyncio.sleep(interval)
+
+
+@api_router.get("/presensi/fingerspot/config")
+async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
+    total_logs = await db.fingerspot_logs.count_documents({})
+    unmatched_logs = await db.fingerspot_logs.count_documents({"matched": False})
+    unmatched_pins = await db.fingerspot_logs.distinct("pin", {"matched": False})
+    return {
+        "api_key": apikey,
+        "enabled": st.get("fingerspot_enabled", bool(apikey)),
+        "auto_ack": st.get("fingerspot_auto_ack", True),
+        "sync_interval": int(st.get("fingerspot_sync_interval") or 60),
+        "jam_masuk_default": st.get("fingerspot_jam_masuk_default") or "07:30",
+        "device_port": int(st.get("fingerspot_device_port") or 8010),
+        "company_id": st.get("fingerspot_company_id") or "",
+        "company_name": st.get("fingerspot_company_name") or "",
+        "due_date": st.get("fingerspot_due_date") or "",
+        "last_sync_at": st.get("fingerspot_last_sync_at") or "",
+        "last_sync_status": st.get("fingerspot_last_sync_status") or "",
+        "last_sync_message": st.get("fingerspot_last_sync_message") or "",
+        "total_logs": total_logs,
+        "unmatched_logs": unmatched_logs,
+        "unmatched_pins": sorted([p for p in unmatched_pins if p])[:50],
+    }
+
+
+@api_router.put("/presensi/fingerspot/config")
+async def put_fingerspot_config(body: dict, user: UserOut = Depends(require_admin)):
+    apikey = (body.get("api_key") or "").strip()
+    enabled = bool(body.get("enabled", True))
+    auto_ack = bool(body.get("auto_ack", True))
+    interval = max(15, min(3600, int(body.get("sync_interval") or 60)))
+    jam_default = _jam(str(body.get("jam_masuk_default") or "07:30")) or "07:30"
+
+    update = {
+        "fingerspot_api_key": apikey,
+        "fingerspot_enabled": enabled,
+        "fingerspot_auto_ack": auto_ack,
+        "fingerspot_sync_interval": interval,
+        "fingerspot_jam_masuk_default": jam_default,
+    }
+    if apikey:
+        info = await _fingerspot_check_apikey(apikey)
+        update.update({
+            "fingerspot_company_id": info["company_id"],
+            "fingerspot_company_name": info["company_name"],
+            "fingerspot_device_port": info["device_port"],
+            "fingerspot_due_date": info["due_date"],
+        })
+    else:
+        update["fingerspot_enabled"] = False
+
+    await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
+    return await get_fingerspot_config(user)
+
+
+@api_router.post("/presensi/fingerspot/sync")
+async def trigger_fingerspot_sync(user: UserOut = Depends(require_admin)):
+    res = await _fingerspot_sync_once()
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("message") or "Gagal sinkronisasi Fingerspot")
+    return res
+
+
+@api_router.post("/presensi/fingerspot/reprocess")
+async def reprocess_fingerspot(user: UserOut = Depends(require_admin)):
+    return await _reprocess_fingerspot_logs()
+
+
+@api_router.get("/presensi/fingerspot/logs")
+async def list_fingerspot_logs(limit: int = Query(100, ge=1, le=500), user: UserOut = Depends(require_admin)):
+    logs = await db.fingerspot_logs.find({}, {"_id": 0}).sort("attlog", -1).limit(limit).to_list(limit)
+    emps = {e["id"]: e for e in await db.employees.find({}, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1}).to_list(5000)}
+    for lg in logs:
+        emp = emps.get(lg.get("pegawai_id"))
+        lg["pegawai_nama"] = emp.get("nama") if emp else ""
+        lg["pegawai_unit"] = emp.get("unit") if emp else ""
+        try:
+            lg["verify_label"] = _FPS_VERIFY_LABELS.get(int(lg.get("verify")), str(lg.get("verify") or "-"))
+        except (TypeError, ValueError):
+            lg["verify_label"] = str(lg.get("verify") or "-")
+        try:
+            lg["status_label"] = _FPS_SCAN_LABELS.get(int(lg.get("status_scan")), f"Scan ({lg.get('status_scan')})")
+        except (TypeError, ValueError):
+            lg["status_label"] = "-"
+    return logs
 
 
 @api_router.get("/reports/lateness-monthly")

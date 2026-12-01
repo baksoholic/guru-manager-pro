@@ -28,6 +28,7 @@ services:
       - EMERGENT_EMAIL_KEY=${EMERGENT_EMAIL_KEY:-}
       - EMERGENT_LLM_KEY=${EMERGENT_LLM_KEY:-}
       - WEBHOOK_CRON_SECRET=${WEBHOOK_CRON_SECRET:-}
+      - FINGERSPOT_API_KEY=${FINGERSPOT_API_KEY:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-*}
     volumes:
       - uploads_data:/app/uploads

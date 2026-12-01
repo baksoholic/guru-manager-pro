@@ -82,6 +82,7 @@ memory/test_credentials.md
 uploads/
 backend/uploads/
 installers/
+push-server-linux-x64/
 
 # Mobile development
 android-sdk/

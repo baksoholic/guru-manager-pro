@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { UploadSimple, Trash, Fingerprint, PencilSimple, FloppyDisk, X, Plus, DownloadSimple } from "@phosphor-icons/react";
+import { UploadSimple, Trash, Fingerprint, PencilSimple, FloppyDisk, X, Plus, DownloadSimple, ArrowsClockwise, CloudCheck, MapPin, WarningCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import KehadiranBulananCard from "@/components/KehadiranBulananCard";
 
@@ -121,6 +121,282 @@ function JamMasukCard() {
   );
 }
 
+function FingerspotPushCard({ onSynced, refreshKey }) {
+  const [cfg, setCfg] = useState({
+    api_key: "",
+    enabled: true,
+    auto_ack: true,
+    sync_interval: 60,
+    jam_masuk_default: "07:30",
+    device_port: 8010,
+    company_id: "",
+    company_name: "",
+    last_sync_at: "",
+    last_sync_status: "",
+    last_sync_message: "",
+    total_logs: 0,
+    unmatched_logs: 0,
+    unmatched_pins: [],
+  });
+  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [reprocessing, setReprocessing] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
+  const [logs, setLogs] = useState([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const loadConfig = async () => {
+    try {
+      const { data } = await api.get("/presensi/fingerspot/config");
+      setCfg(data);
+    } catch { /* ignore */ }
+  };
+
+  const loadLogs = async () => {
+    setLoadingLogs(true);
+    try {
+      const { data } = await api.get("/presensi/fingerspot/logs", { params: { limit: 100 } });
+      setLogs(data || []);
+    } catch (e) { err(e, "Gagal memuat log Push Server"); }
+    finally { setLoadingLogs(false); }
+  };
+
+  useEffect(() => {
+    loadConfig();
+    if (showLogs) loadLogs();
+  }, [refreshKey]);
+
+  const saveConfig = async () => {
+    if (!cfg.api_key?.trim()) return toast.error("API Key Fingerspot.io wajib diisi");
+    setSaving(true);
+    try {
+      const { data } = await api.put("/presensi/fingerspot/config", {
+        api_key: cfg.api_key.trim(),
+        enabled: cfg.enabled,
+        auto_ack: cfg.auto_ack,
+        sync_interval: Number(cfg.sync_interval) || 60,
+        jam_masuk_default: cfg.jam_masuk_default || "07:30",
+      });
+      setCfg(data);
+      toast.success(`Terhubung ke ${data.company_name || "Fingerspot.io"} (Port ${data.device_port})`);
+    } catch (e) { err(e, "Gagal menghubungkan API Key Fingerspot.io"); }
+    finally { setSaving(false); }
+  };
+
+  const syncNow = async () => {
+    setSyncing(true);
+    try {
+      const { data } = await api.post("/presensi/fingerspot/sync");
+      toast.success(data.message || "Sinkronisasi Fingerspot selesai");
+      await loadConfig();
+      if (showLogs) await loadLogs();
+      onSynced?.();
+    } catch (e) {
+      await loadConfig();
+      err(e, "Gagal menarik data dari Fingerspot.io");
+    } finally { setSyncing(false); }
+  };
+
+  const reprocessLogs = async () => {
+    setReprocessing(true);
+    try {
+      const { data } = await api.post("/presensi/fingerspot/reprocess");
+      toast.success(`Diproses ulang: ${data.processed_days} hari presensi diperbarui`);
+      await loadConfig();
+      if (showLogs) await loadLogs();
+      onSynced?.();
+    } catch (e) { err(e, "Gagal memproses ulang log"); }
+    finally { setReprocessing(false); }
+  };
+
+  const toggleLogs = () => {
+    const next = !showLogs;
+    setShowLogs(next);
+    if (next) loadLogs();
+  };
+
+  const connected = Boolean(cfg.api_key && cfg.company_id);
+
+  return (
+    <Card className="rounded-sm border border-emerald-200 shadow-none bg-white p-6 mb-6" data-testid="fingerspot-push-card">
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <CloudCheck size={18} weight="bold" className="text-[#047857]" />
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] font-semibold">
+              Integrasi Langsung Fingerspot.io Push Server (Tanpa Export Excel/CSV)
+            </p>
+          </div>
+          <p className="text-xs text-slate-600 mt-1">
+            Tarik data scan mesin absensi & GPS app Fingerspot.io secara otomatis & berkala langsung dari cloud Fingerspot ke HRMS.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          {connected ? (
+            <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-emerald-300 bg-emerald-50 text-[#047857]">
+              ● Terhubung: {cfg.company_name} (Port {cfg.device_port})
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-slate-300 text-slate-500">
+              ○ Belum Terhubung
+            </Badge>
+          )}
+          <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-slate-200 text-slate-600">
+            {cfg.total_logs || 0} Log Tersimpan
+          </Badge>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end mb-4">
+        <div className="md:col-span-4">
+          <Label className="text-xs mb-1.5 block font-medium">API Key Push Server (fingerspot.io)</Label>
+          <Input
+            data-testid="fps-api-key"
+            value={cfg.api_key || ""}
+            onChange={e => setCfg({ ...cfg, api_key: e.target.value })}
+            placeholder="Contoh: 5TJWU89Z"
+            className="rounded-sm h-10 font-mono uppercase"
+          />
+        </div>
+        <div className="md:col-span-2">
+          <Label className="text-xs mb-1.5 block font-medium">Interval Auto-Sync</Label>
+          <Select value={String(cfg.sync_interval || 60)} onValueChange={v => setCfg({ ...cfg, sync_interval: Number(v) })}>
+            <SelectTrigger className="rounded-sm h-10 font-mono text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="15">Setiap 15 detik</SelectItem>
+              <SelectItem value="30">Setiap 30 detik</SelectItem>
+              <SelectItem value="60">Setiap 1 menit</SelectItem>
+              <SelectItem value="300">Setiap 5 menit</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="md:col-span-2">
+          <Label className="text-xs mb-1.5 block font-medium">Batas Masuk Default</Label>
+          <Input
+            type="time"
+            value={cfg.jam_masuk_default || "07:30"}
+            onChange={e => setCfg({ ...cfg, jam_masuk_default: e.target.value })}
+            className="rounded-sm h-10 font-mono"
+          />
+        </div>
+        <div className="md:col-span-4 flex flex-wrap gap-2">
+          <Button onClick={saveConfig} disabled={saving} variant="outline" className="rounded-sm h-10 border-[#047857] text-[#047857] hover:bg-emerald-50">
+            <FloppyDisk size={14} weight="bold" className="mr-1.5" />
+            {saving ? "Menguji..." : "Simpan & Uji Koneksi"}
+          </Button>
+          <Button onClick={syncNow} disabled={syncing || !cfg.api_key} className="rounded-sm h-10 bg-[#047857] hover:bg-[#065F46] text-white" data-testid="fps-sync-now-btn">
+            <ArrowsClockwise size={14} weight="bold" className={`mr-1.5 ${syncing ? "animate-spin" : ""}`} />
+            {syncing ? "Menarik..." : "Sinkronkan Sekarang"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-6 text-xs text-slate-700 mb-3 pb-3 border-b border-slate-100">
+        <label className="inline-flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(cfg.enabled)}
+            onChange={e => setCfg({ ...cfg, enabled: e.target.checked })}
+            className="rounded border-slate-300 text-[#047857] focus:ring-[#047857]"
+          />
+          <span>Aktifkan Sinkronisasi Otomatis di Latar Belakang</span>
+        </label>
+        <label className="inline-flex items-center gap-2 cursor-pointer" title="Kirim konfirmasi fps_response ke Fingerspot setelah scan disimpan di HRMS">
+          <input
+            type="checkbox"
+            checked={Boolean(cfg.auto_ack)}
+            onChange={e => setCfg({ ...cfg, auto_ack: e.target.checked })}
+            className="rounded border-slate-300 text-[#047857] focus:ring-[#047857]"
+          />
+          <span>Auto-Ack Antrean Fingerspot (Hapus dari antrean setelah tersimpan)</span>
+        </label>
+      </div>
+
+      {cfg.last_sync_at && (
+        <p className={`text-xs font-mono mb-2 ${cfg.last_sync_status === "error" ? "text-[#DC2626]" : "text-slate-600"}`}>
+          Sinkron terakhir ({new Date(cfg.last_sync_at).toLocaleString("id-ID")}): <strong>{cfg.last_sync_message}</strong>
+        </p>
+      )}
+
+      {cfg.unmatched_pins?.length > 0 && (
+        <div className="mt-3 p-3 rounded-sm border border-amber-300 bg-amber-50/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2 text-xs text-amber-900">
+            <WarningCircle size={16} weight="fill" className="text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <strong>{cfg.unmatched_logs} log scan belum terpetakan ke pegawai.</strong>{" "}
+              PIN belum terdaftar di profil pegawai:{" "}
+              <span className="font-mono font-semibold">{cfg.unmatched_pins.join(", ")}</span>.
+              <span className="block text-amber-800 mt-0.5">
+                Silakan isi PIN Presensi pada tabel Pemetaan PIN di bawah, data scan akan otomatis masuk ke rekap presensi.
+              </span>
+            </div>
+          </div>
+          <Button size="sm" variant="outline" onClick={reprocessLogs} disabled={reprocessing} className="rounded-sm h-8 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 text-xs">
+            <ArrowsClockwise size={13} weight="bold" className={`mr-1.5 ${reprocessing ? "animate-spin" : ""}`} />
+            {reprocessing ? "Memproses..." : "Proses Ulang Log"}
+          </Button>
+        </div>
+      )}
+
+      <div className="flex items-center justify-between pt-2">
+        <Button variant="ghost" size="sm" onClick={toggleLogs} className="text-xs text-[#047857] hover:bg-emerald-50 font-medium p-0 h-auto">
+          {showLogs ? "▲ Sembunyikan Log Scan Mentah Push Server" : `▼ Lihat Log Scan Mentah Push Server (${cfg.total_logs || 0})`}
+        </Button>
+      </div>
+
+      {showLogs && (
+        <div className="mt-3 border border-slate-200 rounded-sm max-h-80 overflow-y-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-slate-50/80">
+                <TableHead className="text-[10px] font-mono uppercase">Waktu Scan</TableHead>
+                <TableHead className="text-[10px] font-mono uppercase">PIN</TableHead>
+                <TableHead className="text-[10px] font-mono uppercase">Pegawai</TableHead>
+                <TableHead className="text-[10px] font-mono uppercase">Tipe</TableHead>
+                <TableHead className="text-[10px] font-mono uppercase">Perangkat / Lokasi</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loadingLogs ? (
+                <TableRow><TableCell colSpan={5} className="text-center py-6 text-xs font-mono text-slate-400">Memuat log scan...</TableCell></TableRow>
+              ) : logs.length === 0 ? (
+                <TableRow><TableCell colSpan={5} className="text-center py-6 text-xs font-mono text-slate-400">Belum ada log dari Push Server.</TableCell></TableRow>
+              ) : logs.map((lg, idx) => (
+                <TableRow key={lg.id || idx} className="text-xs">
+                  <TableCell className="font-mono whitespace-nowrap">{lg.attlog}</TableCell>
+                  <TableCell className="font-mono font-semibold">{lg.pin}</TableCell>
+                  <TableCell>
+                    {lg.matched ? (
+                      <span className="font-medium text-slate-900">{lg.pegawai_nama}</span>
+                    ) : (
+                      <Badge variant="outline" className="rounded-sm text-[9px] font-mono border-amber-300 bg-amber-50 text-amber-800">PIN Belum Dipetakan</Badge>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className={`rounded-sm text-[9px] font-mono ${lg.status_scan === 0 ? "border-emerald-300 text-emerald-700 bg-emerald-50" : "border-slate-300 text-slate-700"}`}>
+                      {lg.status_label} · {lg.verify_label}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-slate-600 max-w-xs">
+                    <span className="font-mono text-[11px] block">{lg.cloud_id || "-"}</span>
+                    {lg.address && (
+                      <span className="text-[10px] text-slate-500 flex items-start gap-1 mt-0.5">
+                        <MapPin size={11} className="shrink-0 mt-0.5 text-[#047857]" />
+                        <span>{lg.address}</span>
+                      </span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+
 function ImportCard({ onDone }) {
   const ref = useRef(null);
   const [jam, setJam] = useState("07:30");
@@ -162,7 +438,7 @@ function ImportCard({ onDone }) {
   );
 }
 
-function PinPresensiCard() {
+function PinPresensiCard({ onPinSaved }) {
   const fileRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [employees, setEmployees] = useState([]);
@@ -207,6 +483,7 @@ function PinPresensiCard() {
       toast.success(`${data.updated} PIN pegawai berhasil diperbarui`);
       if (fileRef.current) fileRef.current.value = "";
       loadPins();
+      onPinSaved?.();
     } catch (e) {
       err(e, "Gagal mengimpor PIN");
     } finally {
@@ -229,6 +506,7 @@ function PinPresensiCard() {
       const { data } = await api.post("/employees/bulk-pin", { items: updates });
       toast.success(`${data.updated} PIN pegawai tersimpan`);
       loadPins();
+      onPinSaved?.();
     } catch (e) {
       err(e, "Gagal menyimpan perubahan PIN");
     } finally {
@@ -494,8 +772,9 @@ export default function PresensiPage() {
         </div>
         <Input data-testid="presensi-bulan" type="month" value={bulan} onChange={e => e.target.value && setBulan(e.target.value)} className="rounded-sm h-10 w-44 font-mono bg-white" />
       </div>
+      <FingerspotPushCard onSynced={load} refreshKey={tick} />
+      <PinPresensiCard onPinSaved={load} />
       <ImportCard onDone={load} />
-      <PinPresensiCard />
       <JamMasukCard />
       <ManualCard onDone={load} />
       <KehadiranBulananCard bulan={bulan} reloadKey={tick} />
@@ -525,7 +804,11 @@ export default function PresensiPage() {
                   <TableCell className="font-mono text-sm">{ed ? <Input data-testid="edit-pulang" type="time" value={edit.jam_pulang || ""} onChange={e => setEdit({ ...edit, jam_pulang: e.target.value })} className="rounded-sm h-8 w-28 font-mono" /> : (p.jam_pulang || "—")}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={`rounded-sm text-[9px] font-mono uppercase ${p.terlambat ? "border-[#DC2626] text-[#DC2626] bg-red-50" : "border-[#16A34A] text-[#16A34A] bg-green-50"}`}>{p.terlambat ? `Terlambat ${p.menit_terlambat} mnt` : "Tepat Waktu"}</Badge>
-                    <span className="block text-[9px] font-mono text-slate-400 mt-0.5">batas {p.batas_masuk || "-"}{p.sumber === "manual" ? " · manual" : ""}</span>
+                    <span className="block text-[9px] font-mono text-slate-400 mt-0.5">
+                      batas {p.batas_masuk || "-"}
+                      {p.sumber === "manual" ? " · manual" : p.sumber === "fingerspot_push" ? " · push server" : ""}
+                    </span>
+                    {p.lokasi && <span className="block text-[9px] text-slate-500 truncate max-w-[200px]" title={p.lokasi}>{p.lokasi}</span>}
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap">
                     {ed ? (
