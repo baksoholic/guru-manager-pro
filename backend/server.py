@@ -2374,9 +2374,19 @@ async def employee_struktur(emp_id: str, user: UserOut = Depends(current_user)):
     if not emp: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     proj = {"_id": 0, "id": 1, "nama": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1}
     atasan = await db.employees.find_one({"id": emp.get("atasan_langsung")}, proj) if emp.get("atasan_langsung") else None
-    atl = await db.employees.find_one({"id": atasan.get("atasan_langsung")}, proj) if atasan and atasan.get("atasan_langsung") else None
+    atl_id = (emp.get("penilai_tier2") or "").strip() or (atasan.get("atasan_langsung") if atasan else None)
+    atl = await db.employees.find_one({"id": atl_id}, proj) if atl_id else None
     bawahan = await db.employees.find({"atasan_langsung": emp_id}, proj).sort("nama", 1).to_list(500)
-    return {"atasan_langsung": atasan, "atasan_tidak_langsung": atl, "bawahan": bawahan}
+    direct_ids = {b["id"] for b in bawahan}
+    bawahan_tl = await db.employees.find(
+        {"penilai_tier2": emp_id, "id": {"$nin": list(direct_ids)}}, proj
+    ).sort("nama", 1).to_list(500)
+    return {
+        "atasan_langsung": atasan,
+        "atasan_tidak_langsung": atl,
+        "bawahan": bawahan,
+        "bawahan_tidak_langsung": bawahan_tl,
+    }
 
 
 async def _indirect_boss_id(emp: dict) -> str:
@@ -2399,17 +2409,24 @@ async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: User
     pen = p[0]
     merged: dict = {}
     for a in pen.get("aspek_atasan", []):
-        merged.setdefault(a["nama"], {"nama": a["nama"], "atasan": 0, "atasan_tidak_langsung": 0})
+        merged.setdefault(a["nama"], {"nama": a["nama"], "atasan": 0, "atasan_tidak_langsung": 0, "kabid_disiplin": 0})
         merged[a["nama"]]["atasan"] = float(a.get("nilai", 0) or 0)
     for a in pen.get("aspek_atasan_tidak_langsung", []):
-        merged.setdefault(a["nama"], {"nama": a["nama"], "atasan": 0, "atasan_tidak_langsung": 0})
+        merged.setdefault(a["nama"], {"nama": a["nama"], "atasan": 0, "atasan_tidak_langsung": 0, "kabid_disiplin": 0})
         merged[a["nama"]]["atasan_tidak_langsung"] = float(a.get("nilai", 0) or 0)
+    dk = float(pen.get("nilai_disiplin_kabid") or 0)
+    if dk > 0:
+        for nama, row in merged.items():
+            if _is_disiplin(nama):
+                row["kabid_disiplin"] = dk
     target = 7
     rows = list(merged.values())
     for r in rows:
         r["target"] = target
     below = [r["nama"] for r in rows
-             if (r["atasan"] and r["atasan"] < target) or (r["atasan_tidak_langsung"] and r["atasan_tidak_langsung"] < target)]
+             if (r["atasan"] and r["atasan"] < target)
+             or (r["atasan_tidak_langsung"] and r["atasan_tidak_langsung"] < target)
+             or (r.get("kabid_disiplin") and r["kabid_disiplin"] < target)]
     return {"available": True, "periode": pen.get("periode"), "rata_akhir": pen.get("rata_akhir"),
              "aspek": rows, "target_min": target, "di_bawah_target": below}
 
@@ -2445,6 +2462,20 @@ async def list_penilaian(pegawai_id: Optional[str] = None, user: UserOut = Depen
     emp_ids = list({d["pegawai_id"] for d in docs})
     emps = {e["id"]: e for e in await db.employees.find({"id": {"$in": emp_ids}}, {"_id": 0}).to_list(2000)}
     boss_of = {e["id"]: e.get("atasan_langsung") for e in await db.employees.find({}, {"_id": 0, "id": 1, "atasan_langsung": 1}).to_list(5000)}
+    # Preload presensi summary per (emp_id, year) for Kabid SDM / evaluators
+    years = {str(d.get("periode") or "")[:4] for d in docs if str(d.get("periode") or "")[:4].isdigit()}
+    if not years:
+        years = {str(datetime.now(timezone.utc).year)}
+    pres_map: dict = {}
+    if emp_ids:
+        async for pr in db.presensi.find({"pegawai_id": {"$in": emp_ids}}, {"_id": 0, "pegawai_id": 1, "tanggal": 1, "terlambat": 1, "jam_masuk": 1, "batas_masuk": 1}):
+            yr = str(pr.get("tanggal") or "")[:4]
+            if yr in years:
+                stat = pres_map.setdefault((pr["pegawai_id"], yr), {"hadir": 0, "terlambat": 0, "menit_terlambat": 0})
+                stat["hadir"] += 1
+                if pr.get("terlambat"):
+                    stat["terlambat"] += 1
+                    stat["menit_terlambat"] += _menit_telat(pr.get("jam_masuk", ""), pr.get("batas_masuk", ""))
     for d in docs:
         d["pegawai"] = emps.get(d["pegawai_id"])
         indirect = boss_of.get(boss_of.get(d["pegawai_id"]) or "") or ""
@@ -2452,8 +2483,13 @@ async def list_penilaian(pegawai_id: Optional[str] = None, user: UserOut = Depen
         tier2_target = assigned or indirect
         d["can_tier2"] = d.get("status") != "selesai" and (
             user.role in ("admin", "kabid_sdm") or (bool(user.employee_id) and tier2_target == user.employee_id))
+        d["can_disiplin_kabid"] = user.role == "kabid_sdm"
         d["can_delete"] = user.role in ("admin", "kabid_sdm") or (
             d.get("atasan_by") == user.user_id and d.get("status") != "selesai")
+        yr = str(d.get("periode") or "")[:4]
+        if not yr.isdigit():
+            yr = str(datetime.now(timezone.utc).year)
+        d["presensi_ringkas"] = pres_map.get((d["pegawai_id"], yr), {"hadir": 0, "terlambat": 0, "menit_terlambat": 0})
     return docs
 
 
@@ -3254,16 +3290,46 @@ async def lateness_export(bulan: str, user: UserOut = Depends(require_approver))
                              headers={"Content-Disposition": f"attachment; filename=rekap_terlambat_{bulan}.xlsx"})
 
 
-async def _aspek_nilai(given: Optional[list]) -> list:
+def _is_disiplin(nama: str) -> bool:
+    s = (nama or "").lower()
+    return any(k in s for k in ("disiplin", "kehadiran", "keterlambatan"))
+
+
+async def _aspek_nilai(given: Optional[list], allow_skip_disiplin: bool = False) -> list:
     st = await db.settings.find_one({"_id": "app"}) or {}
     nilai = {a.get("nama"): a.get("nilai") for a in (given or []) if isinstance(a, dict)}
     try:
         aspek = [{"nama": n, "nilai": float(nilai.get(n) or 0)} for n in (st.get("aspek_penilaian") or DEFAULT_ASPEK)]
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Nilai aspek harus angka")
-    if any(not 1 <= a["nilai"] <= 10 for a in aspek):
-        raise HTTPException(status_code=400, detail="Semua aspek wajib dinilai dengan skala 1-10")
+    for a in aspek:
+        if allow_skip_disiplin and _is_disiplin(a["nama"]) and a["nilai"] == 0:
+            continue
+        if not 1 <= a["nilai"] <= 10:
+            raise HTTPException(status_code=400, detail=f"Aspek '{a['nama']}' wajib dinilai dengan skala 1-10")
     return aspek
+
+
+def _compute_penilaian_scores(doc: dict) -> dict:
+    v1_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan") or [])}
+    v2_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan_tidak_langsung") or [])}
+    dk = float(doc.get("nilai_disiplin_kabid") or 0)
+
+    v1_vals = [v for v in v1_map.values() if v > 0]
+    v2_vals = [v for v in v2_map.values() if v > 0]
+    rata_atasan = round(sum(v1_vals) / len(v1_vals), 2) if v1_vals else 0
+    rata_2 = round(sum(v2_vals) / len(v2_vals), 2) if v2_vals else 0
+
+    all_names = list(dict.fromkeys(list(v1_map.keys()) + list(v2_map.keys())))
+    per_aspek = []
+    for n in all_names:
+        vals = [v for v in (v1_map.get(n, 0), v2_map.get(n, 0)) if v > 0]
+        if _is_disiplin(n) and dk > 0:
+            vals.append(dk)
+        if vals:
+            per_aspek.append(sum(vals) / len(vals))
+    rata_akhir = round(sum(per_aspek) / len(per_aspek), 2) if per_aspek else 0
+    return {"rata_atasan": rata_atasan, "rata_atasan_tidak_langsung": rata_2, "rata_akhir": rata_akhir}
 
 
 @api_router.post("/penilaian")
@@ -3274,25 +3340,31 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     if not emp: raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
     if user.role not in ("admin", "kabid_sdm") and (not user.employee_id or emp.get("atasan_langsung") != user.employee_id):
         raise HTTPException(status_code=403, detail="Bukan atasan langsung pegawai ini")
-    aspek = await _aspek_nilai(body.get("aspek"))
-    nilai_list = [float(a.get("nilai", 0) or 0) for a in aspek]
-    rata_atasan = round(sum(nilai_list) / len(nilai_list), 2) if nilai_list else 0
+    is_kabid = user.role == "kabid_sdm"
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
     doc = {
         "id": str(uuid.uuid4()),
         "pegawai_id": pegawai_id,
         "periode": body.get("periode", str(datetime.now(timezone.utc).year)),
         "aspek_atasan": aspek,
-        "rata_atasan": rata_atasan,
+        "rata_atasan": 0,
         "catatan_atasan": body.get("catatan", ""),
         "atasan_by": user.user_id, "atasan_name": user.name,
         "atasan_at": datetime.now(timezone.utc).isoformat(),
         "aspek_atasan_tidak_langsung": [],
         "rata_atasan_tidak_langsung": 0,
         "catatan_atasan_tidak_langsung": "",
-        "rata_akhir": rata_atasan,
+        "nilai_disiplin_kabid": disiplin_val,
+        "catatan_disiplin_kabid": body.get("catatan_disiplin", "") if is_kabid else "",
+        "disiplin_by": user.user_id if disiplin_val > 0 else "",
+        "disiplin_name": user.name if disiplin_val > 0 else "",
+        "disiplin_at": datetime.now(timezone.utc).isoformat() if disiplin_val > 0 else "",
+        "rata_akhir": 0,
         "status": "penilaian_1_selesai",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    doc.update(_compute_penilaian_scores(doc))
     await db.penilaian.insert_one(doc)
     doc.pop("_id", None)
     background.add_task(_notify_tier2, emp, doc)
@@ -3330,13 +3402,15 @@ async def penilaian_recap(periode: Optional[str] = None, user: UserOut = Depends
         scope = "all"
     elif user.employee_id:
         subs = await db.employees.find({"atasan_langsung": user.employee_id}, {"_id": 0, "id": 1}).to_list(5000)
-        if not subs:
-            return {"scope": "none", "data": []}  # hanya atasan langsung yang boleh melihat rekap
+        assigned = await db.employees.find({"penilai_tier2": user.employee_id}, {"_id": 0, "id": 1}).to_list(5000)
+        if not subs and not assigned:
+            return {"scope": "none", "data": []}  # hanya atasan langsung / tier 2 yang boleh melihat rekap
         me = await db.employees.find_one({"id": user.employee_id}, {"_id": 0, "unit": 1}) or {}
         direct_ids = [s["id"] for s in subs]
-        indirect_ids = [e["id"] for e in await db.employees.find({"atasan_langsung": {"$in": direct_ids}}, {"_id": 0, "id": 1}).to_list(5000)]
+        assigned_ids = [a["id"] for a in assigned]
+        indirect_ids = [e["id"] for e in await db.employees.find({"atasan_langsung": {"$in": direct_ids}}, {"_id": 0, "id": 1}).to_list(5000)] if direct_ids else []
         emps = await db.employees.find(
-            {"$or": [{"unit": me.get("unit")}, {"id": {"$in": direct_ids + indirect_ids}}]}, proj).sort("nama", 1).to_list(5000)
+            {"$or": [{"unit": me.get("unit")}, {"id": {"$in": direct_ids + indirect_ids + assigned_ids}}]}, proj).sort("nama", 1).to_list(5000)
         scope = "unit"
     else:
         return {"scope": "none", "data": []}
@@ -3355,6 +3429,7 @@ async def penilaian_recap(periode: Optional[str] = None, user: UserOut = Depends
                      "periode": p.get("periode") if p else None,
                      "rata_atasan": p.get("rata_atasan") if p else None,
                      "rata_atasan_tidak_langsung": p.get("rata_atasan_tidak_langsung") if p else None,
+                     "nilai_disiplin_kabid": p.get("nilai_disiplin_kabid") if p else None,
                      "rata_akhir": p.get("rata_akhir") if p else None,
                      "status": p.get("status") if p else None})
     data.sort(key=lambda x: (x["rata_akhir"] is None, -(x["rata_akhir"] or 0)))
@@ -3370,21 +3445,74 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
     tier2_target = (emp.get("penilai_tier2") or "") or indirect
     if user.role not in ("admin", "kabid_sdm") and not (user.employee_id and tier2_target == user.employee_id):
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
-    aspek = await _aspek_nilai(body.get("aspek"))
-    nilai_list = [float(a.get("nilai", 0) or 0) for a in aspek]
-    rata_2 = round(sum(nilai_list) / len(nilai_list), 2) if nilai_list else 0
-    rata_akhir = round((p.get("rata_atasan", 0) + rata_2) / 2, 2)
-    await db.penilaian.update_one({"id": pid}, {"$set": {
+    is_kabid = user.role == "kabid_sdm"
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    merged_doc = {
+        **p,
         "aspek_atasan_tidak_langsung": aspek,
-        "rata_atasan_tidak_langsung": rata_2,
         "catatan_atasan_tidak_langsung": body.get("catatan", ""),
         "atasan_tidak_langsung_by": user.user_id,
         "atasan_tidak_langsung_name": user.name,
         "atasan_tidak_langsung_at": datetime.now(timezone.utc).isoformat(),
-        "rata_akhir": rata_akhir,
+        "status": "selesai",
+    }
+    if is_kabid:
+        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0)
+        if disiplin_val > 0 and not p.get("nilai_disiplin_kabid"):
+            merged_doc["nilai_disiplin_kabid"] = disiplin_val
+            merged_doc["disiplin_by"] = user.user_id
+            merged_doc["disiplin_name"] = user.name
+            merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
+    scores = _compute_penilaian_scores(merged_doc)
+    merged_doc.update(scores)
+    await db.penilaian.update_one({"id": pid}, {"$set": {
+        "aspek_atasan_tidak_langsung": merged_doc["aspek_atasan_tidak_langsung"],
+        "rata_atasan_tidak_langsung": merged_doc["rata_atasan_tidak_langsung"],
+        "catatan_atasan_tidak_langsung": merged_doc["catatan_atasan_tidak_langsung"],
+        "atasan_tidak_langsung_by": merged_doc["atasan_tidak_langsung_by"],
+        "atasan_tidak_langsung_name": merged_doc["atasan_tidak_langsung_name"],
+        "atasan_tidak_langsung_at": merged_doc["atasan_tidak_langsung_at"],
+        "nilai_disiplin_kabid": merged_doc.get("nilai_disiplin_kabid", 0),
+        "disiplin_by": merged_doc.get("disiplin_by", ""),
+        "disiplin_name": merged_doc.get("disiplin_name", ""),
+        "disiplin_at": merged_doc.get("disiplin_at", ""),
+        "rata_akhir": merged_doc["rata_akhir"],
         "status": "selesai",
     }})
-    return {"ok": True, "rata_akhir": rata_akhir}
+    return {"ok": True, "rata_akhir": merged_doc["rata_akhir"]}
+
+
+@api_router.put("/penilaian/{pid}/disiplin-kabid")
+async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = Depends(require_superadmin)):
+    """Kabid SDM scores discipline & attendance/lateness aspect on an employee's appraisal."""
+    p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Penilaian tidak ditemukan")
+    try:
+        nilai = float(body.get("nilai_disiplin") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Nilai kedisiplinan harus angka")
+    if not 1 <= nilai <= 10:
+        raise HTTPException(status_code=400, detail="Nilai kedisiplinan wajib dalam skala 1-10")
+
+    merged_doc = {
+        **p,
+        "nilai_disiplin_kabid": nilai,
+        "catatan_disiplin_kabid": (body.get("catatan") or "").strip(),
+        "disiplin_by": user.user_id,
+        "disiplin_name": user.name,
+        "disiplin_at": datetime.now(timezone.utc).isoformat(),
+    }
+    scores = _compute_penilaian_scores(merged_doc)
+    await db.penilaian.update_one({"id": pid}, {"$set": {
+        "nilai_disiplin_kabid": nilai,
+        "catatan_disiplin_kabid": merged_doc["catatan_disiplin_kabid"],
+        "disiplin_by": merged_doc["disiplin_by"],
+        "disiplin_name": merged_doc["disiplin_name"],
+        "disiplin_at": merged_doc["disiplin_at"],
+        "rata_akhir": scores["rata_akhir"],
+    }})
+    return {"ok": True, "nilai_disiplin_kabid": nilai, "rata_akhir": scores["rata_akhir"]}
 
 
 # ==================== ANALYTICS SDM ====================

@@ -29,10 +29,25 @@ export default function StrukturCard({ empId }) {
         <Person label="Atasan Langsung" p={s.atasan_langsung} testid="struktur-atasan" />
         <Person label="Atasan Tidak Langsung" p={s.atasan_tidak_langsung} testid="struktur-atasan-tl" />
         <div data-testid="struktur-bawahan">
-          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Bawahan ({s.bawahan.length})</p>
-          {s.bawahan.length === 0 ? <span className="text-slate-400 text-sm">—</span> : s.bawahan.map(b => (
-            <Link key={b.id} to={`/pegawai/${b.id}`} className="block text-sm text-[#047857] hover:underline">{b.nama}</Link>
-          ))}
+          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">
+            Bawahan ({(s.bawahan?.length || 0) + (s.bawahan_tidak_langsung?.length || 0)})
+          </p>
+          {(s.bawahan?.length || 0) === 0 && (s.bawahan_tidak_langsung?.length || 0) === 0 ? (
+            <span className="text-slate-400 text-sm">—</span>
+          ) : (
+            <div className="space-y-1">
+              {(s.bawahan || []).map(b => (
+                <Link key={b.id} to={`/pegawai/${b.id}`} className="block text-sm text-[#047857] hover:underline">
+                  {b.nama}
+                </Link>
+              ))}
+              {(s.bawahan_tidak_langsung || []).map(b => (
+                <Link key={b.id} to={`/pegawai/${b.id}`} className="block text-sm text-[#047857] hover:underline">
+                  {b.nama} <span className="text-[10px] font-mono text-slate-400">(Tier 2)</span>
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </Card>

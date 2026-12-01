@@ -59,6 +59,9 @@ export default function PenilaianRadar({ empId }) {
               <Radar name={`Target Minimum (${data.target_min})`} dataKey="target" stroke="#DC2626" fill="none" strokeDasharray="5 4" strokeWidth={1.5} />
               <Radar name="Atasan Langsung" dataKey="atasan" stroke="#047857" fill="#047857" fillOpacity={0.3} strokeWidth={2} />
               <Radar name="Atasan Tidak Langsung" dataKey="atasan_tidak_langsung" stroke="#D97706" fill="#D97706" fillOpacity={0.25} strokeWidth={2} />
+              {data.aspek.some(a => (a.kabid_disiplin || 0) > 0) && (
+                <Radar name="Disiplin (Kabid SDM)" dataKey="kabid_disiplin" stroke="#7C3AED" fill="#7C3AED" fillOpacity={0.2} strokeWidth={2} />
+              )}
             </RadarChart>
           </ResponsiveContainer>
         </div>

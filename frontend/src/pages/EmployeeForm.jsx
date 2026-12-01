@@ -221,11 +221,11 @@ export default function EmployeeForm() {
                   </SelectContent>
                 </Select>
               </Field>
-              <Field label="Penilai Tier 2 (Penilaian Kinerja)">
+              <Field label="Atasan Tidak Langsung / Penilai Tier 2">
                 <Select value={form.penilai_tier2 || "none"} onValueChange={v => set("penilai_tier2", v === "none" ? "" : v)}>
-                  <SelectTrigger className="rounded-sm" data-testid="input-penilai-tier2"><SelectValue placeholder="Pilih penilai Tier 2" /></SelectTrigger>
+                  <SelectTrigger className="rounded-sm" data-testid="input-penilai-tier2"><SelectValue placeholder="Pilih atasan tidak langsung / Tier 2" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">— Default: Atasan Tidak Langsung —</SelectItem>
+                    <SelectItem value="none">— Otomatis dari Atasan dari Atasan Langsung —</SelectItem>
                     {employees.filter(e => e.id !== id).map(e => <SelectItem key={e.id} value={e.id}>{e.nama} ({e.jabatan})</SelectItem>)}
                   </SelectContent>
                 </Select>
