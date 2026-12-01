@@ -674,6 +674,33 @@ async def reset_user_password(user_id: str, body: dict, user: UserOut = Depends(
     return {"ok": True}
 
 
+@api_router.patch("/users/{user_id}")
+async def update_user_profile(user_id: str, body: dict, user: UserOut = Depends(require_superadmin)):
+    """Update user's email (login username) and display name."""
+    target = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+
+    clean_email = (body.get("email") if "email" in body else target.get("email", "")).strip().lower()
+    clean_name = (body.get("name") if "name" in body else target.get("name", "")).strip()
+
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(status_code=400, detail="Format email tidak valid")
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Nama lengkap pengguna wajib diisi")
+
+    conflict = await db.users.find_one({"email": clean_email, "user_id": {"$ne": user_id}})
+    if conflict:
+        raise HTTPException(status_code=400, detail="Email ini sudah digunakan oleh akun pengguna lain")
+
+    await db.users.update_one(
+        {"user_id": user_id},
+        {"$set": {"email": clean_email, "name": clean_name}}
+    )
+    updated = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
+    return updated
+
+
 @api_router.patch("/users/{user_id}/role")
 async def update_role(user_id: str, body: dict, user: UserOut = Depends(require_superadmin)):
     role = body.get("role")

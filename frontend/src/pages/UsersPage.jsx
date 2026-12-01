@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Plus, Trash, Key, MagnifyingGlass, UserPlus, ShieldCheck } from "@phosphor-icons/react";
+import { Plus, Trash, Key, MagnifyingGlass, UserPlus, ShieldCheck, PencilSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const ROLE_LABEL = {
@@ -39,7 +39,7 @@ const INITIAL_NEW_USER = {
 };
 
 export default function UsersPage() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, refresh: refreshAuth } = useAuth();
   const [users, setUsers] = useState([]);
   const [pegawai, setPegawai] = useState([]);
   const [search, setSearch] = useState("");
@@ -49,6 +49,12 @@ export default function UsersPage() {
   const [openCreate, setOpenCreate] = useState(false);
   const [newUser, setNewUser] = useState(INITIAL_NEW_USER);
   const [busyCreate, setBusyCreate] = useState(false);
+
+  // Dialog Edit Email / Nama Pengguna
+  const [openEdit, setOpenEdit] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({ name: "", email: "" });
+  const [busyEdit, setBusyEdit] = useState(false);
 
   // Dialog Reset Password
   const [openReset, setOpenReset] = useState(false);
@@ -132,6 +138,31 @@ export default function UsersPage() {
       toast.error(err.response?.data?.detail || "Gagal mereset kata sandi");
     } finally {
       setBusyReset(false);
+    }
+  };
+
+  const handleEditUser = async (e) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    if (!editForm.name.trim()) return toast.error("Nama lengkap wajib diisi");
+    if (!editForm.email.trim() || !editForm.email.includes("@")) return toast.error("Format email tidak valid");
+
+    setBusyEdit(true);
+    try {
+      await api.patch(`/users/${editTarget.user_id}`, {
+        name: editForm.name.trim(),
+        email: editForm.email.trim().toLowerCase(),
+      });
+      toast.success("Email & nama pengguna berhasil diperbarui");
+      const editedSelf = editTarget.user_id === currentUser?.user_id;
+      setOpenEdit(false);
+      setEditTarget(null);
+      await load();
+      if (editedSelf) refreshAuth?.();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal memperbarui pengguna");
+    } finally {
+      setBusyEdit(false);
     }
   };
 
@@ -296,8 +327,23 @@ export default function UsersPage() {
                   )}
                 </div>
 
-                {/* Action Buttons: Reset Password & Delete */}
+                {/* Action Buttons: Edit Email/Name, Reset Password & Delete */}
                 <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => {
+                      setEditTarget(u);
+                      setEditForm({ name: u.name || "", email: u.email || "" });
+                      setOpenEdit(true);
+                    }}
+                    title="Ubah Nama & Email (Username)"
+                    data-testid={`edit-user-${u.email}`}
+                    className="h-9 w-9 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
+                  >
+                    <PencilSimple size={16} weight="bold" />
+                  </Button>
+
                   <Button
                     variant="ghost"
                     size="icon"
@@ -441,6 +487,62 @@ export default function UsersPage() {
                 className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white"
               >
                 {busyCreate ? "Menyimpan..." : "Simpan Pengguna"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Edit Email / Nama Pengguna */}
+      <Dialog open={openEdit} onOpenChange={setOpenEdit}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <PencilSimple size={18} weight="bold" className="text-[#047857]" />
+              Ubah Email (Username) & Nama
+            </DialogTitle>
+          </DialogHeader>
+
+          <form onSubmit={handleEditUser} className="space-y-4 py-2">
+            <div>
+              <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                Nama Lengkap *
+              </Label>
+              <Input
+                required
+                value={editForm.name}
+                onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                className="rounded-sm"
+              />
+            </div>
+
+            <div>
+              <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                Email / Username Login *
+              </Label>
+              <Input
+                required
+                type="email"
+                value={editForm.email}
+                onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                placeholder="nama@tunas-harapan.sch.id"
+                className="rounded-sm font-mono"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Pengguna akan login menggunakan alamat email baru ini.
+              </p>
+            </div>
+
+            <DialogFooter className="pt-3 border-t border-slate-100 flex gap-2">
+              <Button type="button" variant="outline" onClick={() => setOpenEdit(false)} className="rounded-sm">
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                disabled={busyEdit}
+                className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white"
+              >
+                {busyEdit ? "Menyimpan..." : "Simpan Perubahan"}
               </Button>
             </DialogFooter>
           </form>
