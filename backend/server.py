@@ -543,6 +543,15 @@ async def seed_initial_admin():
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
         logger.info(f"Super Admin initialized: {clean_email}")
+    else:
+        updates = {}
+        if existing.get("role") != "kabid_sdm":
+            updates["role"] = "kabid_sdm"
+        if not existing.get("password_hash") or os.environ.get("RESET_ADMIN_PASSWORD", "").lower() in ("1", "true", "yes"):
+            updates["password_hash"] = bcrypt.hashpw(ADMIN_PASSWORD.encode(), bcrypt.gensalt()).decode()
+        if updates:
+            await db.users.update_one({"email": clean_email}, {"$set": updates})
+            logger.info(f"Super Admin synced: {clean_email}")
 
 
 # Demo accounts per role: (email, name, role, employee name to link)
