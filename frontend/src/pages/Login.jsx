@@ -33,7 +33,7 @@ export default function Login() {
   const googleClientId = settings?.google_client_id || "";
 
   const handleAuthResponse = useCallback((data) => {
-    if (data?.challenge === "email_verification") {
+    if (data?.challenge === "email_verification" || data?.requires_email_verification) {
       setChallengeToken(data.challenge_token || "");
       setChallengeEmail(data.email || "");
       setChallengeInfo(
@@ -46,7 +46,7 @@ export default function Login() {
       setStep("verify_email");
       return;
     }
-    if (data?.challenge === "2fa") {
+    if (data?.challenge === "2fa" || data?.requires_2fa) {
       setChallengeToken(data.challenge_token || "");
       setChallengeEmail(data.email || "");
       setChallengeInfo(data.message || "Masukkan kode 6 digit dari aplikasi Authenticator (atau backup code).");

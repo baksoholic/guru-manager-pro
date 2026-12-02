@@ -826,7 +826,7 @@ async def google_login(body: dict, request: Request, response: Response):
 
     if u.get("totp_enabled") and u.get("totp_secret"):
         ctok = await _create_auth_challenge(u["user_id"], "2fa")
-        return {"requires_2fa": True, "challenge_token": ctok, "email": u["email"]}
+        return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok, "email": u["email"]}
     return await _issue_login_session(u, request, response)
 
 
@@ -854,11 +854,11 @@ async def password_login(body: dict, request: Request, response: Response):
     if req_verif and not u.get("email_verified") and not is_system_exempt and await _email_configured():
         await _send_verification_otp(u)
         ctok = await _create_auth_challenge(u["user_id"], "verify_email")
-        return {"requires_email_verification": True, "challenge_token": ctok, "email": u["email"]}
+        return {"challenge": "email_verification", "requires_email_verification": True, "challenge_token": ctok, "email": u["email"]}
 
     if u.get("totp_enabled") and u.get("totp_secret"):
         ctok = await _create_auth_challenge(u["user_id"], "2fa")
-        return {"requires_2fa": True, "challenge_token": ctok, "email": u["email"]}
+        return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok, "email": u["email"]}
 
     return await _issue_login_session(u, request, response)
 
@@ -882,7 +882,7 @@ async def verify_login_email(body: dict, request: Request, response: Response):
     u["email_verified"] = True
     if u.get("totp_enabled") and u.get("totp_secret"):
         ctok2 = await _create_auth_challenge(u["user_id"], "2fa")
-        return {"requires_2fa": True, "challenge_token": ctok2, "email": u["email"]}
+        return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok2, "email": u["email"]}
     return await _issue_login_session(u, request, response)
 
 
@@ -921,13 +921,17 @@ async def verify_login_2fa(body: dict, request: Request, response: Response):
 @api_router.get("/auth/security")
 async def get_security_status(user: UserOut = Depends(current_user)):
     u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0}) or {}
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    email_ok = await _email_configured()
     return {
         "email": u.get("email", user.email),
         "email_verified": bool(u.get("email_verified", False)),
         "totp_enabled": bool(u.get("totp_enabled", False)),
         "has_password": bool(u.get("password_hash")),
         "backup_codes_remaining": len(u.get("totp_backup_codes") or []),
-        "email_configured": await _email_configured(),
+        "email_configured": email_ok,
+        "smtp_configured": email_ok,
+        "require_email_verification": bool(st.get("require_email_verification", False)),
     }
 
 
@@ -939,7 +943,7 @@ async def send_self_verification(user: UserOut = Depends(current_user)):
     if not u:
         raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
     await _send_verification_otp(u)
-    return {"ok": True, "email": u["email"]}
+    return {"ok": True, "email": u["email"], "email_sent": True}
 
 
 @api_router.post("/auth/verify-email")
