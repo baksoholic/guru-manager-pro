@@ -73,7 +73,7 @@ export default function Layout() {
     <div className="min-h-screen flex bg-[#F4F4F5] grain">
       {/* Sidebar */}
       {open && <div data-testid="sidebar-overlay" className="fixed inset-0 bg-slate-900/40 z-30 lg:hidden" onClick={() => setOpen(false)} />}
-      <aside data-testid="sidebar" className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 bg-white border-r border-[#E4E4E7] flex flex-col overflow-y-auto transition-transform duration-200 lg:static lg:z-10 lg:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}>
+      <aside data-testid="sidebar" className={`no-print fixed inset-y-0 left-0 z-40 w-64 shrink-0 bg-white border-r border-[#E4E4E7] flex flex-col overflow-y-auto transition-transform duration-200 lg:static lg:z-10 lg:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}>
         <button data-testid="sidebar-close-btn" onClick={() => setOpen(false)} className="lg:hidden absolute top-4 right-3 p-1.5 text-slate-500"><X size={18} weight="bold" /></button>
         <div className="p-6 pr-10 lg:pr-6 border-b border-[#E4E4E7]">
           <div className="flex items-center gap-3">
@@ -166,12 +166,12 @@ export default function Layout() {
 
       {/* Main */}
       <main className="flex-1 min-w-0 relative z-10">
-        <div className="lg:hidden sticky top-0 z-20 flex items-center gap-3 px-4 h-14 bg-white border-b border-[#E4E4E7]">
+        <div className="no-print lg:hidden sticky top-0 z-20 flex items-center gap-3 px-4 h-14 bg-white border-b border-[#E4E4E7]">
           <button data-testid="sidebar-open-btn" onClick={() => setOpen(true)} className="p-1.5 -ml-1.5 text-slate-700"><List size={22} weight="bold" /></button>
           <span className="font-display text-sm font-bold truncate flex-1">{settings.institution_name}</span>
           {cutiCount > 0 && <span className="min-w-[20px] h-5 px-1.5 rounded-sm bg-[#DC2626] text-white text-[10px] font-mono font-bold flex items-center justify-center">{cutiCount}</span>}
         </div>
-        <div className="px-4 sm:px-8 lg:px-12 pt-4 sm:pt-8">
+        <div className="no-print px-4 sm:px-8 lg:px-12 pt-4 sm:pt-8">
           <AnnouncementBanner />
         </div>
         <Outlet />

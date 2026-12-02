@@ -5519,7 +5519,6 @@ def _draw_pdf_image(c, path, x, y, w, h):
 
 
 def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes:
-    from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.lib import colors
     from reportlab.pdfgen import canvas
@@ -5527,100 +5526,145 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     _normalize_gaji(gaji)
     slip_title = _gaji_jenis_label(gaji)
     buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=A4)
-    W, H = A4
+    folio = (215 * mm, 330 * mm)  # Ukuran kertas Folio / F4 (215 x 330 mm)
+    c = canvas.Canvas(buf, pagesize=folio)
+    W, H = folio
+    m_x = 14 * mm
+    c_w = W - 2 * m_x  # 187 mm
+
+    # Header bar
     c.setFillColor(colors.HexColor("#047857"))
-    c.rect(0, H - 15*mm, W, 15*mm, fill=1, stroke=0)
+    c.rect(0, H - 12 * mm, W, 12 * mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 16)
-    c.drawString(20*mm, H - 10*mm, f"{inst.get('institution_name') or 'HRMS'} — {slip_title}")
-    _draw_pdf_image(c, inst.get("logo_path"), W - 33*mm, H - 28*mm, 13*mm, 13*mm)
-    y = H - 25*mm
+    c.setFont("Helvetica-Bold", 13)
+    c.drawString(m_x, H - 8 * mm, f"{inst.get('institution_name') or 'HRMS'} — {slip_title}")
+    _draw_pdf_image(c, inst.get("logo_path"), W - m_x - 11 * mm, H - 25 * mm, 11 * mm, 11 * mm)
+
+    y = H - 20 * mm
     c.setFillColor(colors.black)
-    c.setFont("Helvetica-Bold", 14)
-    c.drawString(20*mm, y, f"{BULAN_ID[gaji['bulan']-1]} {gaji['tahun']}")
-    c.setFont("Helvetica", 9)
-    y -= 5*mm; c.setFillColor(colors.HexColor("#64748B"))
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(m_x, y, f"{BULAN_ID[gaji['bulan']-1]} {gaji['tahun']}")
+    c.setFont("Helvetica", 8)
+    y -= 4.5 * mm
+    c.setFillColor(colors.HexColor("#64748B"))
     meta_txt = f"No. Slip: {gaji['id'][:8].upper()} | Status: {gaji.get('status','draft').upper()}"
     if gaji.get("periode_awal") and gaji.get("periode_akhir"):
         meta_txt += f" | Periode: {gaji['periode_awal']} s/d {gaji['periode_akhir']}"
-    c.drawString(20*mm, y, meta_txt)
-    y -= 12*mm; c.setFillColor(colors.black)
-    c.setFont("Helvetica-Bold", 10); c.drawString(20*mm, y, "Informasi Pegawai")
-    c.setFont("Helvetica", 9); y -= 6*mm
-    for label, val in [("Nama", emp.get("nama", "-")), ("NIP", emp.get("nip", "-")),
-                        ("Jabatan", emp.get("jabatan", "-")), ("Unit", emp.get("unit", "-"))]:
-        c.drawString(20*mm, y, f"{label}: {val}"); y -= 5*mm
-    y -= 4*mm
+    c.drawString(m_x, y, meta_txt)
+
+    # Employee info (compact 2-column grid)
+    y -= 7 * mm
+    c.setStrokeColor(colors.HexColor("#E4E4E7"))
+    c.line(m_x, y + 3 * mm, W - m_x, y + 3 * mm)
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(m_x, y, "Informasi Pegawai")
+    y -= 4.5 * mm
+    c.setFont("Helvetica", 8.5)
+    c.drawString(m_x, y, f"Nama: {emp.get('nama', '-')}")
+    c.drawString(m_x + 96 * mm, y, f"NIP: {emp.get('nip', '-')}")
+    y -= 4.5 * mm
+    c.drawString(m_x, y, f"Jabatan: {emp.get('jabatan', '-')}")
+    c.drawString(m_x + 96 * mm, y, f"Unit: {emp.get('unit', '-')}")
+    y -= 3.5 * mm
+    c.line(m_x, y, W - m_x, y)
+    y -= 4.5 * mm
+
     _normalize_gaji(gaji)
-    # Pendapatan table
+    col_gap = 7 * mm
+    half_w = (c_w - col_gap) / 2  # 90 mm per column
+    col_widths = [57 * mm, half_w - 57 * mm]
+
+    # Pendapatan table (left column)
     rows = [["Pendapatan", "Jumlah"], [gaji.get("label_pokok") or "Gaji Pokok", f"Rp {int(gaji.get('gaji_pokok',0)):,}".replace(",", ".")]]
     for label, val in _tetap_breakdown_rows(gaji):
         rows.append([label, f"Rp {int(val):,}".replace(",", ".")])
     for k in (gaji.get("pendapatan_lain") or []):
         rows.append([k.get("nama", ""), f"Rp {int(k.get('jumlah',0)):,}".replace(",", ".")])
     rows.append(["TOTAL PENDAPATAN", f"Rp {int(gaji['total_pendapatan']):,}".replace(",", ".")])
-    t = Table(rows, colWidths=[110*mm, 60*mm])
+    t = Table(rows, colWidths=col_widths)
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0,0),(-1,0), colors.HexColor("#047857")),
-        ("TEXTCOLOR", (0,0),(-1,0), colors.white),
-        ("FONTNAME", (0,0),(-1,0), "Helvetica-Bold"),
-        ("FONTNAME", (0,-1),(-1,-1), "Helvetica-Bold"),
-        ("BACKGROUND", (0,-1),(-1,-1), colors.HexColor("#F4F4F5")),
-        ("GRID", (0,0),(-1,-1), 0.3, colors.HexColor("#E4E4E7")),
-        ("ALIGN", (1,0),(1,-1), "RIGHT"),
-        ("FONTSIZE", (0,0),(-1,-1), 9), ("BOTTOMPADDING",(0,0),(-1,-1),5),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#047857")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F4F4F5")),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#E4E4E7")),
+        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
-    t.wrapOn(c, W, H); t.drawOn(c, 20*mm, y - (len(rows)+1)*6*mm)
-    y = y - (len(rows)+1)*6*mm - 8*mm
-    # Potongan table
+    _, h1 = t.wrapOn(c, half_w, H)
+
+    # Potongan table (right column)
     rows2 = [["Potongan", "Jumlah"]]
     for k in (gaji.get("potongan") or []):
         rows2.append([k.get("nama", ""), f"Rp {int(k.get('jumlah',0)):,}".replace(",", ".")])
     if len(rows2) == 1:
         rows2.append(["(tidak ada potongan)", "-"])
     rows2.append(["TOTAL POTONGAN", f"Rp {int(gaji['total_potongan']):,}".replace(",", ".")])
-    t2 = Table(rows2, colWidths=[110*mm, 60*mm])
+    t2 = Table(rows2, colWidths=col_widths)
     t2.setStyle(TableStyle([
-        ("BACKGROUND", (0,0),(-1,0), colors.HexColor("#DC2626")),
-        ("TEXTCOLOR", (0,0),(-1,0), colors.white),
-        ("FONTNAME", (0,0),(-1,0), "Helvetica-Bold"),
-        ("FONTNAME", (0,-1),(-1,-1), "Helvetica-Bold"),
-        ("BACKGROUND", (0,-1),(-1,-1), colors.HexColor("#F4F4F5")),
-        ("GRID", (0,0),(-1,-1), 0.3, colors.HexColor("#E4E4E7")),
-        ("ALIGN", (1,0),(1,-1), "RIGHT"),
-        ("FONTSIZE", (0,0),(-1,-1), 9), ("BOTTOMPADDING",(0,0),(-1,-1),5),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#DC2626")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F4F4F5")),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#E4E4E7")),
+        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
-    t2.wrapOn(c, W, H); t2.drawOn(c, 20*mm, y - len(rows2)*6*mm)
-    y = y - len(rows2)*6*mm - 12*mm
+    _, h2 = t2.wrapOn(c, half_w, H)
+
+    t.drawOn(c, m_x, y - h1)
+    t2.drawOn(c, m_x + half_w + col_gap, y - h2)
+    y = y - max(h1, h2) - 6 * mm
+
     # Gaji Bersih
     c.setFillColor(colors.HexColor("#047857"))
-    c.rect(20*mm, y - 15*mm, 170*mm, 15*mm, fill=1, stroke=0)
+    c.rect(m_x, y - 12 * mm, c_w, 12 * mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
-    c.setFont("Helvetica", 8); c.drawString(24*mm, y - 5*mm, "GAJI BERSIH DITERIMA")
-    c.setFont("Helvetica-Bold", 16)
-    c.drawRightString(186*mm, y - 11*mm, f"Rp {int(gaji['gaji_bersih']):,}".replace(",", "."))
+    c.setFont("Helvetica", 7.5)
+    c.drawString(m_x + 4 * mm, y - 4.2 * mm, "GAJI BERSIH DITERIMA")
+    c.setFont("Helvetica-Bold", 14)
+    c.drawRightString(W - m_x - 4 * mm, y - 9 * mm, f"Rp {int(gaji['gaji_bersih']):,}".replace(",", "."))
+    y -= 16 * mm
+
+    catatan = (gaji.get("catatan") or "").strip()
+    if catatan:
+        c.setFillColor(colors.HexColor("#475569"))
+        c.setFont("Helvetica", 8)
+        c.drawString(m_x, y, f"Catatan: {catatan[:110]}")
+        y -= 7 * mm
+
+    # Signature & QR positioned cleanly below content on the same 1 Folio page
+    sig_top = min(y - 3 * mm, 44 * mm)
+    if sig_top < 28 * mm:
+        sig_top = 28 * mm
     if inst.get("qris_path"):
-        _draw_pdf_image(c, inst.get("qris_path"), W - 48*mm, 20*mm, 28*mm, 28*mm)
+        _draw_pdf_image(c, inst.get("qris_path"), W - m_x - 24 * mm, sig_top - 24 * mm, 24 * mm, 24 * mm)
         c.setFillColor(colors.HexColor("#64748B"))
         c.setFont("Helvetica", 6)
-        c.drawCentredString(W - 34*mm, 17*mm, "Pengesahan (scan QR)")
+        c.drawCentredString(W - m_x - 12 * mm, sig_top - 27 * mm, "Pengesahan (scan QR)")
     if approver:
-        sx = 20*mm
         c.setFillColor(colors.HexColor("#334155"))
         c.setFont("Helvetica", 8)
-        c.drawString(sx, 46*mm, "Disetujui & disahkan oleh,")
+        c.drawString(m_x, sig_top - 3 * mm, "Disetujui & disahkan oleh,")
         c.setStrokeColor(colors.HexColor("#94A3B8"))
-        c.line(sx, 28*mm, sx + 55*mm, 28*mm)
+        c.line(m_x, sig_top - 18 * mm, m_x + 55 * mm, sig_top - 18 * mm)
         c.setFont("Helvetica-Bold", 9)
         c.setFillColor(colors.black)
-        c.drawString(sx, 24*mm, approver.get("nama", ""))
+        c.drawString(m_x, sig_top - 22 * mm, approver.get("nama", ""))
         c.setFont("Helvetica", 8)
         c.setFillColor(colors.HexColor("#64748B"))
-        c.drawString(sx, 20*mm, approver.get("jabatan", ""))
+        c.drawString(m_x, sig_top - 26 * mm, approver.get("jabatan", ""))
+
     c.setFillColor(colors.HexColor("#64748B"))
     c.setFont("Helvetica", 7)
-    c.drawString(20*mm, 15*mm, f"Dokumen dibuat otomatis oleh sistem {inst.get('institution_name','HRMS')} — {datetime.now(timezone.utc).strftime('%d %b %Y %H:%M UTC')}")
+    c.drawString(m_x, 10 * mm, f"Dokumen dibuat otomatis oleh sistem {inst.get('institution_name','HRMS')} — {datetime.now(timezone.utc).strftime('%d %b %Y %H:%M UTC')}")
     c.showPage(); c.save(); buf.seek(0)
     return buf.getvalue()
 

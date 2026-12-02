@@ -14,9 +14,9 @@ const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 
 function LineRow({ label, value, danger }) {
   return (
-    <div className="flex justify-between py-2 border-b border-slate-100 text-sm">
+    <div className="flex justify-between py-2 print:py-1 border-b border-slate-100 text-sm print:text-xs gap-2">
       <span className="text-slate-600">{label}</span>
-      <span className={`font-mono tabular ${danger ? "text-[#DC2626]" : "text-slate-900"}`}>
+      <span className={`font-mono tabular whitespace-nowrap ${danger ? "text-[#DC2626]" : "text-slate-900"}`}>
         {danger && "− "}Rp {rupiah(value)}
       </span>
     </div>
@@ -25,9 +25,9 @@ function LineRow({ label, value, danger }) {
 
 function TotalRow({ label, value, danger }) {
   return (
-    <div className="flex justify-between py-3 mt-2 border-t border-slate-900 text-sm">
+    <div className="flex justify-between py-3 print:py-1.5 mt-2 print:mt-1 border-t border-slate-900 text-sm print:text-xs">
       <span className="font-semibold">{label}</span>
-      <span className={`font-mono tabular font-bold text-base ${danger ? "text-[#DC2626]" : "text-slate-900"}`}>
+      <span className={`font-mono tabular font-bold text-base print:text-sm whitespace-nowrap ${danger ? "text-[#DC2626]" : "text-slate-900"}`}>
         {danger && "− "}Rp {rupiah(value)}
       </span>
     </div>
@@ -120,19 +120,19 @@ export default function GajiDetail() {
         </div>
       </div>
 
-      <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-10">
+      <Card className="slip-print-card rounded-sm border border-[#E4E4E7] shadow-none bg-white p-10 print:p-0">
         {/* Header */}
-        <div className="flex items-start justify-between border-b-2 border-[#047857] pb-6 mb-8">
+        <div className="flex items-start justify-between border-b-2 border-[#047857] pb-6 mb-8 print:pb-3 print:mb-4">
           <div className="flex items-center gap-3">
             {settings.logo_path ? (
-              <img src={logoUrl(settings.logo_path)} alt="logo" className="h-12 w-12 rounded-sm object-contain bg-white border border-[#E4E4E7]" />
+              <img src={logoUrl(settings.logo_path)} alt="logo" className="h-12 w-12 print:h-10 print:w-10 rounded-sm object-contain bg-white border border-[#E4E4E7]" />
             ) : (
-              <div className="h-10 w-10 bg-[#047857] rounded-sm text-white flex items-center justify-center">
+              <div className="h-10 w-10 print:h-9 print:w-9 bg-[#047857] rounded-sm text-white flex items-center justify-center">
                 <Buildings size={20} weight="bold" />
               </div>
             )}
             <div>
-              <p className="font-display text-xl font-bold">{settings.institution_name || "HRMS Institusi"}</p>
+              <p className="font-display text-xl print:text-lg font-bold">{settings.institution_name || "HRMS Institusi"}</p>
               <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">{settings.institution_subtitle || "Sistem Manajemen Pegawai"}</p>
             </div>
           </div>
@@ -140,12 +140,12 @@ export default function GajiDetail() {
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">
               {g.jenis === "thr" ? `Slip THR${g.judul_khusus ? ` — ${g.judul_khusus}` : ""}` : g.jenis === "bonus" ? `Slip Bonus${g.judul_khusus ? ` — ${g.judul_khusus}` : ""}` : "Slip Gaji"}
             </p>
-            <p className="font-display text-2xl font-black tracking-tight">{BULAN[g.bulan - 1]} {g.tahun}</p>
+            <p className="font-display text-2xl print:text-xl font-black tracking-tight">{BULAN[g.bulan - 1]} {g.tahun}</p>
             {g.periode_awal && g.periode_akhir && (
               <p className="text-[10px] font-mono text-slate-500 mt-0.5">Periode: {g.periode_awal} s/d {g.periode_akhir}</p>
             )}
-            <p className="text-[10px] font-mono text-slate-400 mt-1">#{g.id.slice(0, 8).toUpperCase()}</p>
-            <div className={`inline-flex items-center gap-1 mt-2 px-2 py-1 rounded-sm text-[10px] font-mono uppercase tracking-wider ${
+            <p className="text-[10px] font-mono text-slate-400 mt-1 print:mt-0.5">#{g.id.slice(0, 8).toUpperCase()}</p>
+            <div className={`inline-flex items-center gap-1 mt-2 print:mt-1 px-2 py-1 print:py-0.5 rounded-sm text-[10px] font-mono uppercase tracking-wider ${
               g.status === "approved" ? "bg-green-50 text-[#16A34A] border border-[#16A34A]" : "bg-amber-50 text-[#D97706] border border-[#D97706]"
             }`} data-testid="status-badge">
               {g.status === "approved" ? <><CheckCircle size={11} weight="bold" /> Disetujui</> : <><WarningCircle size={11} weight="bold" /> Menunggu Approval</>}
@@ -154,29 +154,29 @@ export default function GajiDetail() {
         </div>
 
         {/* Employee Info */}
-        <div className="grid grid-cols-2 gap-6 mb-8 pb-6 border-b border-slate-200">
+        <div className="grid grid-cols-2 gap-6 print:gap-2.5 mb-8 print:mb-4 pb-6 print:pb-3 border-b border-slate-200">
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Nama Pegawai</p>
-            <p className="font-display text-lg font-bold" data-testid="slip-name">{g.pegawai?.nama}</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1 print:mb-0.5">Nama Pegawai</p>
+            <p className="font-display text-lg print:text-sm font-bold" data-testid="slip-name">{g.pegawai?.nama}</p>
           </div>
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">NIP</p>
-            <p className="font-mono">{g.pegawai?.nip}</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1 print:mb-0.5">NIP</p>
+            <p className="font-mono print:text-xs">{g.pegawai?.nip}</p>
           </div>
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Jabatan</p>
-            <p className="text-sm">{g.pegawai?.jabatan}</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1 print:mb-0.5">Jabatan</p>
+            <p className="text-sm print:text-xs">{g.pegawai?.jabatan}</p>
           </div>
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Unit</p>
-            <p className="text-sm">{g.pegawai?.unit}</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1 print:mb-0.5">Unit</p>
+            <p className="text-sm print:text-xs">{g.pegawai?.unit}</p>
           </div>
         </div>
 
         {/* Breakdown */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-8 print:gap-5 mb-6 print:mb-3">
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-3 pb-2 border-b border-[#047857]">Pendapatan</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-3 print:mb-1.5 pb-2 print:pb-1 border-b border-[#047857]">Pendapatan</p>
             <LineRow label={g.label_pokok === "Tunjangan Tatap Muka" ? `Tunjangan Tatap Muka (${g.jam_mengajar || 0} jam × Rp ${rupiah(g.tarif_jam)})` : (g.label_pokok || "Gaji Pokok")} value={g.gaji_pokok} />
             {(g.tunjangan_jabatan || 0) > 0 && <LineRow label="Tunjangan Jabatan" value={g.tunjangan_jabatan} />}
             {(g.tunjangan_kesehatan || 0) > 0 && <LineRow label="Tunjangan Kesehatan" value={g.tunjangan_kesehatan} />}
@@ -194,7 +194,7 @@ export default function GajiDetail() {
             <TotalRow label="Total Pendapatan" value={g.total_pendapatan} />
           </div>
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#DC2626] mb-3 pb-2 border-b border-[#DC2626]">Potongan</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#DC2626] mb-3 print:mb-1.5 pb-2 print:pb-1 border-b border-[#DC2626]">Potongan</p>
             {potongan.length === 0 ? (
               <p className="text-xs text-slate-400 py-2 font-mono">Tidak ada potongan</p>
             ) : (
@@ -205,25 +205,25 @@ export default function GajiDetail() {
         </div>
 
         {/* Net Salary */}
-        <div className="mt-8 p-6 bg-[#047857] text-white rounded-sm">
-          <p className="text-[10px] font-mono tracking-[0.3em] uppercase opacity-70 mb-1">
+        <div className="mt-8 print:mt-3 p-6 print:p-3.5 bg-[#047857] text-white rounded-sm">
+          <p className="text-[10px] font-mono tracking-[0.3em] uppercase opacity-70 mb-1 print:mb-0.5">
             {g.jenis === "thr" ? "Total THR Diterima" : g.jenis === "bonus" ? "Total Bonus Diterima" : "Gaji Bersih Diterima"}
           </p>
-          <p className="font-display text-4xl font-black tabular" data-testid="slip-gaji-bersih">Rp {rupiah(g.gaji_bersih)}</p>
+          <p className="font-display text-4xl print:text-2xl font-black tabular" data-testid="slip-gaji-bersih">Rp {rupiah(g.gaji_bersih)}</p>
         </div>
 
         {g.catatan && (
-          <div className="mt-6 pt-6 border-t border-slate-200">
+          <div className="mt-6 print:mt-3 pt-6 print:pt-2.5 border-t border-slate-200">
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Catatan</p>
-            <p className="text-sm text-slate-700">{g.catatan}</p>
+            <p className="text-sm print:text-xs text-slate-700">{g.catatan}</p>
           </div>
         )}
 
         {(settings.qris_path || g.approver) && (
-          <div className="mt-8 pt-6 border-t border-slate-200 flex items-end justify-between gap-6" data-testid="slip-qris">
+          <div className="mt-8 print:mt-4 pt-6 print:pt-3 border-t border-slate-200 flex items-end justify-between gap-6" data-testid="slip-qris">
             {g.approver ? (
-              <div className="text-sm" data-testid="slip-signature">
-                <p className="text-slate-500 mb-12">Disetujui &amp; disahkan oleh,</p>
+              <div className="text-sm print:text-xs" data-testid="slip-signature">
+                <p className="text-slate-500 mb-12 print:mb-8">Disetujui &amp; disahkan oleh,</p>
                 <p className="font-bold text-slate-900 border-t border-slate-400 pt-1 inline-block min-w-[160px]">{g.approver.nama}</p>
                 <p className="text-xs text-slate-500 mt-0.5">{g.approver.jabatan}</p>
               </div>
@@ -234,13 +234,13 @@ export default function GajiDetail() {
                   <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Pengesahan</p>
                   <p className="text-xs text-slate-600">Scan QR Code untuk verifikasi slip</p>
                 </div>
-                <img src={logoUrl(settings.qris_path)} alt="QR Code pengesahan" className="h-28 w-28 rounded-sm border border-[#E4E4E7] object-contain bg-white" />
+                <img src={logoUrl(settings.qris_path)} alt="QR Code pengesahan" className="h-28 w-28 print:h-20 print:w-20 rounded-sm border border-[#E4E4E7] object-contain bg-white" />
               </div>
             )}
           </div>
         )}
 
-        <div className="mt-10 text-[10px] font-mono text-slate-400 text-center">
+        <div className="mt-10 print:mt-4 text-[10px] font-mono text-slate-400 text-center">
           Slip gaji ini digenerate secara otomatis oleh sistem {settings.institution_name || "HRMS Institusi"}
         </div>
       </Card>
