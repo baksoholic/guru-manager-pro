@@ -15,7 +15,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle
 } from "@/components/ui/alert-dialog";
-import { Plus, MagnifyingGlass, DownloadSimple, PencilSimple, Trash, Eye, FileCsv, FileXls } from "@phosphor-icons/react";
+import { Plus, MagnifyingGlass, DownloadSimple, PencilSimple, Trash, Eye, FileCsv, FileXls, Funnel, X } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger
@@ -26,8 +26,12 @@ export default function EmployeeList() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [items, setItems] = useState([]);
+  const [masters, setMasters] = useState({ units: [], jabatans: [] });
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [unitFilter, setUnitFilter] = useState("all");
+  const [statusKepegawaianFilter, setStatusKepegawaianFilter] = useState("all");
+  const [jabatanFilter, setJabatanFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [toDelete, setToDelete] = useState(null);
   const [selected, setSelected] = useState(new Set());
@@ -36,19 +40,52 @@ export default function EmployeeList() {
 
   const load = async () => {
     try {
-      const { data } = await api.get("/employees");
-      setItems(data);
+      const [empRes, unitRes, jabRes] = await Promise.all([
+        api.get("/employees"),
+        api.get("/master/units").catch(() => ({ data: [] })),
+        api.get("/master/jabatans").catch(() => ({ data: [] })),
+      ]);
+      setItems(empRes.data || []);
+      setMasters({ units: unitRes.data || [], jabatans: jabRes.data || [] });
     } finally { setLoading(false); }
   };
 
   useEffect(() => { load(); }, []);
 
-  const filtered = useMemo(() => {
+  const unitOptions = useMemo(() => {
+    const vals = new Set([
+      ...masters.units.map(u => u.nama).filter(Boolean),
+      ...items.map(e => e.unit).filter(Boolean),
+    ]);
+    return [...vals].sort((a, b) => a.localeCompare(b, "id"));
+  }, [masters.units, items]);
+
+  const jabatanOptions = useMemo(() => {
+    const vals = new Set([
+      ...masters.jabatans.map(j => j.nama).filter(Boolean),
+      ...items.map(e => e.jabatan).filter(Boolean),
+    ]);
+    return [...vals].sort((a, b) => a.localeCompare(b, "id"));
+  }, [masters.jabatans, items]);
+
+  const statusKepegawaianOptions = useMemo(() => {
+    const vals = new Set([
+      "PTY", "PTTY", "PKWT", "CAPEG", "Freelance",
+      ...items.map(e => e.status_kepegawaian).filter(Boolean),
+    ]);
+    return [...vals];
+  }, [items]);
+
+  const baseFiltered = useMemo(() => {
     let list = items;
-    if (statusFilter === "aktif") {
-      list = list.filter(e => e.status_aktif !== "resign");
-    } else if (statusFilter === "resign") {
-      list = list.filter(e => e.status_aktif === "resign");
+    if (unitFilter !== "all") {
+      list = list.filter(e => (e.unit || "") === unitFilter);
+    }
+    if (statusKepegawaianFilter !== "all") {
+      list = list.filter(e => (e.status_kepegawaian || "") === statusKepegawaianFilter);
+    }
+    if (jabatanFilter !== "all") {
+      list = list.filter(e => (e.jabatan || "") === jabatanFilter);
     }
     const s = q.toLowerCase().trim();
     if (!s) return list;
@@ -57,9 +94,25 @@ export default function EmployeeList() {
       e.nip?.toLowerCase().includes(s) ||
       e.jabatan?.toLowerCase().includes(s) ||
       e.unit?.toLowerCase().includes(s) ||
+      e.status_kepegawaian?.toLowerCase().includes(s) ||
       e.alasan_resign?.toLowerCase().includes(s)
     );
-  }, [items, q, statusFilter]);
+  }, [items, q, unitFilter, statusKepegawaianFilter, jabatanFilter]);
+
+  const filtered = useMemo(() => {
+    if (statusFilter === "aktif") return baseFiltered.filter(e => e.status_aktif !== "resign");
+    if (statusFilter === "resign") return baseFiltered.filter(e => e.status_aktif === "resign");
+    return baseFiltered;
+  }, [baseFiltered, statusFilter]);
+
+  const hasActiveFilter = q.trim() !== "" || statusFilter !== "all" || unitFilter !== "all" || statusKepegawaianFilter !== "all" || jabatanFilter !== "all";
+  const resetFilters = () => {
+    setQ("");
+    setStatusFilter("all");
+    setUnitFilter("all");
+    setStatusKepegawaianFilter("all");
+    setJabatanFilter("all");
+  };
 
   const doDelete = async () => {
     if (!toDelete) return;
@@ -72,14 +125,27 @@ export default function EmployeeList() {
   };
 
   const exportFile = (fmt) => {
-    const url = `${BACKEND_URL}/api/employees/export/${fmt}`;
+    const params = new URLSearchParams();
+    if (statusFilter !== "all") params.set("status_aktif", statusFilter);
+    if (unitFilter !== "all") params.set("unit", unitFilter);
+    if (statusKepegawaianFilter !== "all") params.set("status_kepegawaian", statusKepegawaianFilter);
+    if (jabatanFilter !== "all") params.set("jabatan", jabatanFilter);
+    if (q.trim()) params.set("q", q.trim());
+    const qs = params.toString();
+    const url = `${BACKEND_URL}/api/employees/export/${fmt}${qs ? `?${qs}` : ""}`;
     window.open(url, "_blank");
   };
 
   const isAdmin = ["admin", "kabid_sdm"].includes(user?.role);
 
   const toggle = (id) => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const toggleAll = () => setSelected(s => s.size === filtered.length ? new Set() : new Set(filtered.map(e => e.id)));
+  const allFilteredSelected = filtered.length > 0 && filtered.every(e => selected.has(e.id));
+  const toggleAll = () => setSelected(s => {
+    const n = new Set(s);
+    if (allFilteredSelected) filtered.forEach(e => n.delete(e.id));
+    else filtered.forEach(e => n.add(e.id));
+    return n;
+  });
   const applyBulk = async () => {
     setApplying(true);
     try {
@@ -144,42 +210,97 @@ export default function EmployeeList() {
       )}
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
-        <div className="p-4 border-b border-[#E4E4E7] flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="relative max-w-md w-full">
-            <MagnifyingGlass size={16} weight="bold" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <Input
-              data-testid="search-input"
-              placeholder="Cari nama, NIP, jabatan, unit, atau alasan..."
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              className="pl-9 rounded-sm border-slate-200"
-            />
+        <div className="p-4 border-b border-[#E4E4E7] flex flex-col gap-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative max-w-md w-full">
+              <MagnifyingGlass size={16} weight="bold" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Input
+                data-testid="search-input"
+                placeholder="Cari nama, NIP, jabatan, unit, atau alasan..."
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                className="pl-9 rounded-sm border-slate-200"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button
+                variant={statusFilter === "all" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setStatusFilter("all")}
+                className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "all" ? "bg-[#047857] hover:bg-[#065F46] text-white" : ""}`}
+              >
+                Semua ({baseFiltered.length})
+              </Button>
+              <Button
+                variant={statusFilter === "aktif" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setStatusFilter("aktif")}
+                className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "aktif" ? "bg-[#047857] hover:bg-[#065F46] text-white" : ""}`}
+              >
+                Aktif ({baseFiltered.filter(e => e.status_aktif !== "resign").length})
+              </Button>
+              <Button
+                variant={statusFilter === "resign" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setStatusFilter("resign")}
+                className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "resign" ? "bg-amber-600 hover:bg-amber-700 text-white" : "border-amber-200 text-amber-800 hover:bg-amber-50"}`}
+              >
+                Resign ({baseFiltered.filter(e => e.status_aktif === "resign").length})
+              </Button>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <Button
-              variant={statusFilter === "all" ? "default" : "outline"}
-              size="sm"
-              onClick={() => setStatusFilter("all")}
-              className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "all" ? "bg-[#047857] hover:bg-[#065F46] text-white" : ""}`}
-            >
-              Semua ({items.length})
-            </Button>
-            <Button
-              variant={statusFilter === "aktif" ? "default" : "outline"}
-              size="sm"
-              onClick={() => setStatusFilter("aktif")}
-              className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "aktif" ? "bg-[#047857] hover:bg-[#065F46] text-white" : ""}`}
-            >
-              Aktif ({items.filter(e => e.status_aktif !== "resign").length})
-            </Button>
-            <Button
-              variant={statusFilter === "resign" ? "default" : "outline"}
-              size="sm"
-              onClick={() => setStatusFilter("resign")}
-              className={`rounded-sm h-8 text-xs font-mono uppercase ${statusFilter === "resign" ? "bg-amber-600 hover:bg-amber-700 text-white" : "border-amber-200 text-amber-800 hover:bg-amber-50"}`}
-            >
-              Resign ({items.filter(e => e.status_aktif === "resign").length})
-            </Button>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-mono tracking-[0.15em] uppercase text-slate-500 mr-1">
+              <Funnel size={13} weight="bold" /> Filter:
+            </span>
+            <Select value={unitFilter} onValueChange={setUnitFilter}>
+              <SelectTrigger data-testid="filter-unit" className="rounded-sm h-9 w-full sm:w-52 text-xs border-slate-200">
+                <SelectValue placeholder="Semua Unit Kerja" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Semua Unit Kerja</SelectItem>
+                {unitOptions.map(u => (
+                  <SelectItem key={u} value={u}>{u}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select value={statusKepegawaianFilter} onValueChange={setStatusKepegawaianFilter}>
+              <SelectTrigger data-testid="filter-status-kepegawaian" className="rounded-sm h-9 w-full sm:w-52 text-xs border-slate-200">
+                <SelectValue placeholder="Semua Status Kepegawaian" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Semua Status Kepegawaian</SelectItem>
+                {statusKepegawaianOptions.map(s => (
+                  <SelectItem key={s} value={s}>{s}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select value={jabatanFilter} onValueChange={setJabatanFilter}>
+              <SelectTrigger data-testid="filter-jabatan" className="rounded-sm h-9 w-full sm:w-56 text-xs border-slate-200">
+                <SelectValue placeholder="Semua Jabatan" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Semua Jabatan</SelectItem>
+                {jabatanOptions.map(j => (
+                  <SelectItem key={j} value={j}>{j}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {hasActiveFilter && (
+              <Button
+                data-testid="reset-filters-btn"
+                variant="ghost"
+                size="sm"
+                onClick={resetFilters}
+                className="rounded-sm h-9 text-xs text-slate-600 hover:text-slate-900"
+              >
+                <X size={13} weight="bold" className="mr-1" /> Reset Filter
+              </Button>
+            )}
           </div>
         </div>
 
@@ -189,7 +310,7 @@ export default function EmployeeList() {
               <TableRow className="border-[#E4E4E7] bg-slate-50/80 hover:bg-slate-50/80">
                 {isAdmin && (
                   <TableHead className="w-10">
-                    <Checkbox data-testid="select-all" checked={filtered.length > 0 && selected.size === filtered.length} onCheckedChange={toggleAll} className="border-slate-400 data-[state=checked]:bg-[#047857] data-[state=checked]:border-[#047857]" />
+                    <Checkbox data-testid="select-all" checked={allFilteredSelected} onCheckedChange={toggleAll} className="border-slate-400 data-[state=checked]:bg-[#047857] data-[state=checked]:border-[#047857]" />
                   </TableHead>
                 )}
                 <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 w-16">#</TableHead>

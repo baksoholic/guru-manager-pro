@@ -1426,17 +1426,45 @@ class ResignRequest(BaseModel):
     keterangan_resign: Optional[str] = ""
 
 
+def _build_employee_filter_query(
+    status_aktif: Optional[str] = None,
+    unit: Optional[str] = None,
+    status_kepegawaian: Optional[str] = None,
+    jabatan: Optional[str] = None,
+    search_q: Optional[str] = None,
+) -> dict:
+    clauses = []
+    if status_aktif == "aktif":
+        clauses.append({"$or": [{"status_aktif": "aktif"}, {"status_aktif": {"$exists": False}}, {"status_aktif": ""}]})
+    elif status_aktif == "resign":
+        clauses.append({"status_aktif": "resign"})
+    if unit and unit != "all":
+        clauses.append({"unit": unit})
+    if status_kepegawaian and status_kepegawaian != "all":
+        clauses.append({"status_kepegawaian": status_kepegawaian})
+    if jabatan and jabatan != "all":
+        clauses.append({"jabatan": jabatan})
+    if search_q and search_q.strip():
+        rx = {"$regex": re.escape(search_q.strip()), "$options": "i"}
+        clauses.append({"$or": [{"nama": rx}, {"nip": rx}, {"jabatan": rx}, {"unit": rx}, {"alasan_resign": rx}]})
+    if not clauses:
+        return {}
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+
 @api_router.get("/employees")
-async def list_employees(user: UserOut = Depends(current_user), status_aktif: Optional[str] = Query(None)):
-    q = {}
-    if status_aktif:
-        if status_aktif == "aktif":
-            q["$or"] = [{"status_aktif": "aktif"}, {"status_aktif": {"$exists": False}}, {"status_aktif": ""}]
-        elif status_aktif == "resign":
-            q["status_aktif"] = "resign"
+async def list_employees(
+    user: UserOut = Depends(current_user),
+    status_aktif: Optional[str] = Query(None),
+    unit: Optional[str] = Query(None),
+    status_kepegawaian: Optional[str] = Query(None),
+    jabatan: Optional[str] = Query(None),
+    q_text: Optional[str] = Query(None, alias="q"),
+):
+    q = _build_employee_filter_query(status_aktif, unit, status_kepegawaian, jabatan, q_text)
 
     if user.role == "pegawai":
-        own = await db.employees.find({"id": user.employee_id or "-"}, {"_id": 0}).to_list(1)
+        own = await db.employees.find({"id": user.employee_id or "-", **q}, {"_id": 0}).to_list(1)
         subs = await db.employees.find({"atasan_langsung": user.employee_id or "-", **q},
             {"_id": 0, "id": 1, "nama": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1, "status_aktif": 1, "status_kepegawaian": 1}).sort("nama", 1).to_list(500)
         for d in own:
@@ -1996,9 +2024,17 @@ async def delete_jabatan(jabatan_id: str, user: UserOut = Depends(require_supera
 
 # ---------- Export ----------
 @api_router.get("/employees/export/csv")
-async def export_csv(user: UserOut = Depends(current_user)):
+async def export_csv(
+    user: UserOut = Depends(current_user),
+    status_aktif: Optional[str] = Query(None),
+    unit: Optional[str] = Query(None),
+    status_kepegawaian: Optional[str] = Query(None),
+    jabatan: Optional[str] = Query(None),
+    q_text: Optional[str] = Query(None, alias="q"),
+):
     _only_self(user, "")
-    docs = await db.employees.find({}, {"_id": 0}).sort("nama", 1).to_list(5000)
+    q = _build_employee_filter_query(status_aktif, unit, status_kepegawaian, jabatan, q_text)
+    docs = await db.employees.find(q, {"_id": 0}).sort("nama", 1).to_list(5000)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["NIP", "Nama", "Gender", "Tempat Lahir", "Tanggal Lahir", "Agama",
@@ -2016,10 +2052,18 @@ async def export_csv(user: UserOut = Depends(current_user)):
 
 
 @api_router.get("/employees/export/xlsx")
-async def export_xlsx(user: UserOut = Depends(current_user)):
+async def export_xlsx(
+    user: UserOut = Depends(current_user),
+    status_aktif: Optional[str] = Query(None),
+    unit: Optional[str] = Query(None),
+    status_kepegawaian: Optional[str] = Query(None),
+    jabatan: Optional[str] = Query(None),
+    q_text: Optional[str] = Query(None, alias="q"),
+):
     from openpyxl import Workbook
     _only_self(user, "")
-    docs = await db.employees.find({}, {"_id": 0}).sort("nama", 1).to_list(5000)
+    q = _build_employee_filter_query(status_aktif, unit, status_kepegawaian, jabatan, q_text)
+    docs = await db.employees.find(q, {"_id": 0}).sort("nama", 1).to_list(5000)
     wb = Workbook()
     ws = wb.active
     ws.title = "Pegawai"
