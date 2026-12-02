@@ -27,6 +27,9 @@ import {
   SignOut,
   CheckCircle,
   WarningCircle,
+  Plus,
+  Trash,
+  FloppyDisk,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import GajiTrendChart from "@/components/GajiTrendChart";
@@ -51,6 +54,45 @@ function SectionEmpty({ label }) {
   return <p className="text-sm text-slate-400 py-8 text-center font-mono">Belum ada data {label}.</p>;
 }
 
+function SectionEditHeader({ title, sectionKey, canEdit, editing, saving, onEdit, onCancel, onSave }) {
+  return (
+    <div className="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-slate-100">
+      <h3 className="text-[11px] font-mono tracking-[0.2em] uppercase text-slate-500">{title}</h3>
+      {canEdit && (
+        editing ? (
+          <div className="flex items-center gap-2 no-print">
+            <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={saving} className="rounded-sm h-8 text-xs">
+              Batal
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-testid={`save-${sectionKey}-btn`}
+              onClick={onSave}
+              disabled={saving}
+              className="rounded-sm h-8 text-xs bg-[#047857] hover:bg-[#065F46] text-white"
+            >
+              <FloppyDisk size={13} weight="bold" className="mr-1.5" />
+              {saving ? "Menyimpan..." : "Simpan"}
+            </Button>
+          </div>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid={`edit-${sectionKey}-btn`}
+            onClick={onEdit}
+            className="rounded-sm h-8 text-xs no-print"
+          >
+            <PencilSimple size={13} weight="bold" className="mr-1.5" /> Edit / Tambah
+          </Button>
+        )
+      )}
+    </div>
+  );
+}
+
 export default function EmployeeDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -68,6 +110,65 @@ export default function EmployeeDetail() {
     keterangan_resign: "",
   });
   const [busyResign, setBusyResign] = useState(false);
+
+  // Self-edit state for keluarga, pendidikan, karir, pelatihan
+  const [editSection, setEditSection] = useState(null);
+  const [draftList, setDraftList] = useState([]);
+  const [savingSection, setSavingSection] = useState(false);
+
+  const startEditSection = (sec) => {
+    const src = Array.isArray(emp?.[sec]) ? emp[sec] : [];
+    setDraftList(src.map((item) => ({ ...item })));
+    setEditSection(sec);
+  };
+
+  const cancelEditSection = () => {
+    setEditSection(null);
+    setDraftList([]);
+  };
+
+  const setDraftField = (idx, key, val) => {
+    setDraftList((prev) => prev.map((row, i) => (i === idx ? { ...row, [key]: val } : row)));
+  };
+
+  const addDraftRow = (template) => {
+    setDraftList((prev) => [...prev, template]);
+  };
+
+  const removeDraftRow = (idx) => {
+    setDraftList((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const saveEditSection = async (sec) => {
+    if (sec === "keluarga" && draftList.some((k) => !k.hubungan?.trim() || !k.nama?.trim())) {
+      toast.error("Hubungan dan Nama anggota keluarga wajib diisi");
+      return;
+    }
+    if (sec === "pendidikan" && draftList.some((p) => !p.jenjang?.trim() || !p.nama_institusi?.trim())) {
+      toast.error("Jenjang dan Institusi pendidikan wajib diisi");
+      return;
+    }
+    if (sec === "karir" && draftList.some((k) => !k.jabatan?.trim() || !k.instansi?.trim())) {
+      toast.error("Jabatan dan Instansi riwayat kerja wajib diisi");
+      return;
+    }
+    if (sec === "pelatihan" && draftList.some((p) => !p.nama_pelatihan?.trim())) {
+      toast.error("Nama Pelatihan wajib diisi");
+      return;
+    }
+    setSavingSection(true);
+    try {
+      const { data } = await api.put(`/employees/${emp.id}/riwayat`, { [sec]: draftList });
+      setEmp(data);
+      setEditSection(null);
+      setDraftList([]);
+      toast.success("Data berhasil diperbarui");
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal menyimpan perubahan");
+    } finally {
+      setSavingSection(false);
+    }
+  };
 
   const load = async () => {
     try {
@@ -148,6 +249,7 @@ export default function EmployeeDetail() {
     ["keuangan", "kabid_sdm", "kabid_keuangan"].includes(user?.role) ||
     (user?.role === "pegawai" && user?.employee_id === emp.id);
   const isSelf = user?.employee_id === emp.id;
+  const canEditSelf = isSelf || isAdmin;
   const canViewPresensi = ["admin", "kabid_sdm"].includes(user?.role) || isSelf;
   const isResigned = emp.status_aktif === "resign";
 
@@ -337,13 +439,13 @@ export default function EmployeeDetail() {
       </Card>
 
       {/* Tabs */}
-      <Tabs defaultValue="pribadi" className="w-full">
+      <Tabs defaultValue="pribadi" onValueChange={() => { if (editSection) cancelEditSection(); }} className="w-full">
         <TabsList className="w-full justify-start bg-transparent border-b border-[#E4E4E7] rounded-none h-auto p-0 gap-0 overflow-x-auto">
           {[
             { v: "pribadi", label: "Data Pribadi", icon: User },
             { v: "keluarga", label: "Keluarga", icon: UsersThree },
             { v: "pendidikan", label: "Riwayat Pendidikan", icon: GraduationCap },
-            { v: "karir", label: "Riwayat Karir", icon: Briefcase },
+            { v: "karir", label: "Riwayat Kerja / Karir", icon: Briefcase },
             { v: "pelatihan", label: "Pelatihan", icon: Certificate },
           ].map((t) => {
             const Ic = t.icon;
@@ -416,7 +518,61 @@ export default function EmployeeDetail() {
         {/* Tab Keluarga */}
         <TabsContent value="keluarga" className="mt-6">
           <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
-            {emp.keluarga?.length ? (
+            <SectionEditHeader
+              title="Data Keluarga"
+              sectionKey="keluarga"
+              canEdit={canEditSelf}
+              editing={editSection === "keluarga"}
+              saving={savingSection}
+              onEdit={() => startEditSection("keluarga")}
+              onCancel={cancelEditSection}
+              onSave={() => saveEditSection("keluarga")}
+            />
+            {editSection === "keluarga" ? (
+              <div className="space-y-3">
+                {draftList.map((k, i) => (
+                  <div key={i} className="p-3 border border-slate-200 rounded-sm grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Hubungan</Label>
+                      <Select value={k.hubungan || undefined} onValueChange={(v) => setDraftField(i, "hubungan", v)}>
+                        <SelectTrigger className="rounded-sm h-9"><SelectValue placeholder="Pilih" /></SelectTrigger>
+                        <SelectContent>
+                          {["Suami", "Istri", "Anak", "Ayah", "Ibu", "Saudara"].map((h) => (
+                            <SelectItem key={h} value={h}>{h}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="md:col-span-4">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Nama *</Label>
+                      <Input value={k.nama || ""} onChange={(e) => setDraftField(i, "nama", e.target.value)} className="rounded-sm h-9" placeholder="Nama lengkap" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Tgl Lahir</Label>
+                      <Input type="date" value={k.tanggal_lahir || ""} onChange={(e) => setDraftField(i, "tanggal_lahir", e.target.value)} className="rounded-sm h-9" />
+                    </div>
+                    <div className="md:col-span-3">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Pekerjaan</Label>
+                      <Input value={k.pekerjaan || ""} onChange={(e) => setDraftField(i, "pekerjaan", e.target.value)} className="rounded-sm h-9" placeholder="Pekerjaan" />
+                    </div>
+                    <div className="md:col-span-1">
+                      <Button type="button" variant="outline" onClick={() => removeDraftRow(i)} className="rounded-sm h-9 w-full border-red-200 text-[#DC2626] hover:bg-red-50">
+                        <Trash size={14} weight="bold" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="add-keluarga-row"
+                  onClick={() => addDraftRow({ hubungan: "Anak", nama: "", tanggal_lahir: "", pekerjaan: "" })}
+                  className="rounded-sm border-dashed w-full h-10"
+                >
+                  <Plus size={15} weight="bold" className="mr-2" /> Tambah Anggota Keluarga
+                </Button>
+              </div>
+            ) : emp.keluarga?.length ? (
               <div className="divide-y divide-slate-100">
                 {emp.keluarga.map((k, i) => (
                   <div key={i} className="py-4 grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -448,7 +604,65 @@ export default function EmployeeDetail() {
         {/* Tab Pendidikan */}
         <TabsContent value="pendidikan" className="mt-6">
           <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
-            {emp.pendidikan?.length ? (
+            <SectionEditHeader
+              title="Riwayat Pendidikan"
+              sectionKey="pendidikan"
+              canEdit={canEditSelf}
+              editing={editSection === "pendidikan"}
+              saving={savingSection}
+              onEdit={() => startEditSection("pendidikan")}
+              onCancel={cancelEditSection}
+              onSave={() => saveEditSection("pendidikan")}
+            />
+            {editSection === "pendidikan" ? (
+              <div className="space-y-3">
+                {draftList.map((p, i) => (
+                  <div key={i} className="p-3 border border-slate-200 rounded-sm grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Jenjang</Label>
+                      <Select value={p.jenjang || undefined} onValueChange={(v) => setDraftField(i, "jenjang", v)}>
+                        <SelectTrigger className="rounded-sm h-9"><SelectValue placeholder="Pilih" /></SelectTrigger>
+                        <SelectContent>
+                          {["SD", "SMP", "SMA", "D3", "S1", "S2", "S3"].map((j) => (
+                            <SelectItem key={j} value={j}>{j}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="md:col-span-3">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Institusi / Kampus *</Label>
+                      <Input value={p.nama_institusi || ""} onChange={(e) => setDraftField(i, "nama_institusi", e.target.value)} className="rounded-sm h-9" placeholder="Nama Sekolah/Univ" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Jurusan</Label>
+                      <Input value={p.jurusan || ""} onChange={(e) => setDraftField(i, "jurusan", e.target.value)} className="rounded-sm h-9" placeholder="Program Studi" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Awal Masuk</Label>
+                      <Input value={p.tahun_masuk || ""} onChange={(e) => setDraftField(i, "tahun_masuk", e.target.value)} className="rounded-sm h-9 font-mono text-xs" placeholder="2018" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Akhir / Lulus</Label>
+                      <Input value={p.tahun_lulus || ""} onChange={(e) => setDraftField(i, "tahun_lulus", e.target.value)} className="rounded-sm h-9 font-mono text-xs" placeholder="2022" />
+                    </div>
+                    <div className="md:col-span-1">
+                      <Button type="button" variant="outline" onClick={() => removeDraftRow(i)} className="rounded-sm h-9 w-full border-red-200 text-[#DC2626] hover:bg-red-50">
+                        <Trash size={14} weight="bold" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="add-pendidikan-row"
+                  onClick={() => addDraftRow({ jenjang: "S1", nama_institusi: "", jurusan: "", tahun_masuk: "", tahun_lulus: "" })}
+                  className="rounded-sm border-dashed w-full h-10"
+                >
+                  <Plus size={15} weight="bold" className="mr-2" /> Tambah Riwayat Pendidikan
+                </Button>
+              </div>
+            ) : emp.pendidikan?.length ? (
               emp.pendidikan.map((p, i) => (
                 <div key={i} className="py-4 border-b border-slate-100 last:border-0">
                   <div className="flex items-baseline gap-3 mb-1">
@@ -479,7 +693,58 @@ export default function EmployeeDetail() {
         {/* Tab Karir */}
         <TabsContent value="karir" className="mt-6">
           <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
-            {emp.karir?.length ? (
+            <SectionEditHeader
+              title="Riwayat Kerja / Karir"
+              sectionKey="karir"
+              canEdit={canEditSelf}
+              editing={editSection === "karir"}
+              saving={savingSection}
+              onEdit={() => startEditSection("karir")}
+              onCancel={cancelEditSection}
+              onSave={() => saveEditSection("karir")}
+            />
+            {editSection === "karir" ? (
+              <div className="space-y-3">
+                {draftList.map((k, i) => (
+                  <div key={i} className="p-3 border border-slate-200 rounded-sm grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-3">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Jabatan / Posisi *</Label>
+                      <Input value={k.jabatan || ""} onChange={(e) => setDraftField(i, "jabatan", e.target.value)} className="rounded-sm h-9" placeholder="Nama posisi/jabatan" />
+                    </div>
+                    <div className="md:col-span-3">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Instansi / Lembaga *</Label>
+                      <Input value={k.instansi || ""} onChange={(e) => setDraftField(i, "instansi", e.target.value)} className="rounded-sm h-9" placeholder="Nama instansi" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Awal Mulai</Label>
+                      <Input value={k.tahun_mulai || ""} onChange={(e) => setDraftField(i, "tahun_mulai", e.target.value)} className="rounded-sm h-9 font-mono text-xs" placeholder="2019" />
+                    </div>
+                    <div className="md:col-span-3">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Akhir / Selesai</Label>
+                      <Input value={k.tahun_selesai || ""} onChange={(e) => setDraftField(i, "tahun_selesai", e.target.value)} className="rounded-sm h-9 font-mono text-xs" placeholder="2023 / Sekarang" />
+                    </div>
+                    <div className="md:col-span-1">
+                      <Button type="button" variant="outline" onClick={() => removeDraftRow(i)} className="rounded-sm h-9 w-full border-red-200 text-[#DC2626] hover:bg-red-50">
+                        <Trash size={14} weight="bold" />
+                      </Button>
+                    </div>
+                    <div className="md:col-span-12">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Deskripsi Pekerjaan & Tanggung Jawab</Label>
+                      <Textarea rows={2} value={k.deskripsi || ""} onChange={(e) => setDraftField(i, "deskripsi", e.target.value)} className="rounded-sm text-sm" placeholder="Uraian tugas atau tanggung jawab..." />
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="add-karir-row"
+                  onClick={() => addDraftRow({ jabatan: "", instansi: "", tahun_mulai: "", tahun_selesai: "", deskripsi: "" })}
+                  className="rounded-sm border-dashed w-full h-10"
+                >
+                  <Plus size={15} weight="bold" className="mr-2" /> Tambah Riwayat Kerja
+                </Button>
+              </div>
+            ) : emp.karir?.length ? (
               emp.karir.map((k, i) => (
                 <div key={i} className="py-4 border-b border-slate-100 last:border-0">
                   <p className="font-display text-lg font-bold">{k.jabatan}</p>
@@ -506,7 +771,58 @@ export default function EmployeeDetail() {
         {/* Tab Pelatihan */}
         <TabsContent value="pelatihan" className="mt-6">
           <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
-            {emp.pelatihan?.length ? (
+            <SectionEditHeader
+              title="Riwayat Pelatihan & Sertifikasi"
+              sectionKey="pelatihan"
+              canEdit={canEditSelf}
+              editing={editSection === "pelatihan"}
+              saving={savingSection}
+              onEdit={() => startEditSection("pelatihan")}
+              onCancel={cancelEditSection}
+              onSave={() => saveEditSection("pelatihan")}
+            />
+            {editSection === "pelatihan" ? (
+              <div className="space-y-3">
+                {draftList.map((p, i) => (
+                  <div key={i} className="p-3 border border-slate-200 rounded-sm grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-4">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Nama Pelatihan *</Label>
+                      <Input value={p.nama_pelatihan || ""} onChange={(e) => setDraftField(i, "nama_pelatihan", e.target.value)} className="rounded-sm h-9" placeholder="Judul pelatihan / workshop" />
+                    </div>
+                    <div className="md:col-span-3">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Penyelenggara</Label>
+                      <Input value={p.penyelenggara || ""} onChange={(e) => setDraftField(i, "penyelenggara", e.target.value)} className="rounded-sm h-9" placeholder="Lembaga penyelenggara" />
+                    </div>
+                    <div className="md:col-span-1">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Tahun</Label>
+                      <Input value={p.tahun || ""} onChange={(e) => setDraftField(i, "tahun", e.target.value)} className="rounded-sm h-9 font-mono text-xs" placeholder="2025" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Durasi</Label>
+                      <Input value={p.durasi || ""} onChange={(e) => setDraftField(i, "durasi", e.target.value)} className="rounded-sm h-9" placeholder="40 jam" />
+                    </div>
+                    <div className="md:col-span-1">
+                      <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Sertifikat</Label>
+                      <Input value={p.sertifikat || ""} onChange={(e) => setDraftField(i, "sertifikat", e.target.value)} className="rounded-sm h-9" placeholder="No/Ada" />
+                    </div>
+                    <div className="md:col-span-1">
+                      <Button type="button" variant="outline" onClick={() => removeDraftRow(i)} className="rounded-sm h-9 w-full border-red-200 text-[#DC2626] hover:bg-red-50">
+                        <Trash size={14} weight="bold" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="add-pelatihan-row"
+                  onClick={() => addDraftRow({ nama_pelatihan: "", penyelenggara: "", tahun: "", durasi: "", sertifikat: "" })}
+                  className="rounded-sm border-dashed w-full h-10"
+                >
+                  <Plus size={15} weight="bold" className="mr-2" /> Tambah Pelatihan
+                </Button>
+              </div>
+            ) : emp.pelatihan?.length ? (
               emp.pelatihan.map((p, i) => (
                 <div key={i} className="py-4 border-b border-slate-100 last:border-0">
                   <p className="font-display text-lg font-bold">{p.nama_pelatihan}</p>

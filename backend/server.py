@@ -1504,10 +1504,67 @@ async def get_employee(emp_id: str, user: UserOut = Depends(current_user)):
         doc["status_aktif"] = "aktif"
     if user.role not in GAJI_ROLES:
         doc.pop("gaji_template", None)
-    if user.role == "viewer":
+    if user.role == "viewer" and user.employee_id != emp_id:
         doc.pop("keluarga", None)
         doc.pop("gaji_template", None)
     return doc
+
+
+class SelfHistoryUpdate(BaseModel):
+    keluarga: Optional[List[FamilyMember]] = None
+    pendidikan: Optional[List[Education]] = None
+    karir: Optional[List[Career]] = None
+    pelatihan: Optional[List[Training]] = None
+
+
+@api_router.put("/employees/{emp_id}/riwayat")
+async def update_employee_self_history(emp_id: str, body: SelfHistoryUpdate, user: UserOut = Depends(current_user)):
+    """Allow an employee (or admin/Kabid SDM) to update their own keluarga, pendidikan, karir, and pelatihan."""
+    if user.employee_id != emp_id and user.role not in HR_ROLES:
+        raise HTTPException(status_code=403, detail="Anda hanya dapat mengubah data milik diri sendiri")
+    existing = await db.employees.find_one({"id": emp_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
+
+    updates: dict = {}
+    if body.keluarga is not None:
+        cleaned = []
+        for idx, k in enumerate(body.keluarga, start=1):
+            if not k.hubungan.strip() or not k.nama.strip():
+                raise HTTPException(status_code=400, detail=f"Baris keluarga #{idx}: Hubungan dan Nama wajib diisi")
+            cleaned.append({**k.model_dump(), "hubungan": k.hubungan.strip(), "nama": k.nama.strip()})
+        updates["keluarga"] = cleaned
+    if body.pendidikan is not None:
+        cleaned = []
+        for idx, p in enumerate(body.pendidikan, start=1):
+            if not p.jenjang.strip() or not p.nama_institusi.strip():
+                raise HTTPException(status_code=400, detail=f"Baris pendidikan #{idx}: Jenjang dan Nama Institusi wajib diisi")
+            cleaned.append({**p.model_dump(), "jenjang": p.jenjang.strip(), "nama_institusi": p.nama_institusi.strip()})
+        updates["pendidikan"] = cleaned
+    if body.karir is not None:
+        cleaned = []
+        for idx, k in enumerate(body.karir, start=1):
+            if not k.jabatan.strip() or not k.instansi.strip():
+                raise HTTPException(status_code=400, detail=f"Baris riwayat kerja #{idx}: Jabatan dan Instansi wajib diisi")
+            cleaned.append({**k.model_dump(), "jabatan": k.jabatan.strip(), "instansi": k.instansi.strip()})
+        updates["karir"] = cleaned
+    if body.pelatihan is not None:
+        cleaned = []
+        for idx, p in enumerate(body.pelatihan, start=1):
+            if not p.nama_pelatihan.strip():
+                raise HTTPException(status_code=400, detail=f"Baris pelatihan #{idx}: Nama Pelatihan wajib diisi")
+            cleaned.append({**p.model_dump(), "nama_pelatihan": p.nama_pelatihan.strip()})
+        updates["pelatihan"] = cleaned
+
+    if not updates:
+        raise HTTPException(status_code=400, detail="Tidak ada data yang dikirim untuk diperbarui")
+
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.employees.update_one({"id": emp_id}, {"$set": updates})
+    result = {**existing, **updates}
+    if user.role not in GAJI_ROLES:
+        result.pop("gaji_template", None)
+    return result
 
 
 @api_router.post("/employees/{emp_id}/resign")
