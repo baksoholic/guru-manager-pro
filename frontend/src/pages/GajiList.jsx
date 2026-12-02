@@ -130,9 +130,10 @@ export default function GajiList() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const isFinance = ["keuangan", "kabid_sdm"].includes(user?.role);
+  const isFinanceView = ["keuangan", "kabid_keuangan", "kabid_sdm"].includes(user?.role);
   const isPegawai = user?.role === "pegawai";
-  const canApprove = ["kabid_keuangan", "kabid_sdm"].includes(user?.role);
-  const isOwnView = !isFinance && !canApprove;
+  const canApprove = user?.role === "kabid_sdm";
+  const isOwnView = !isFinanceView;
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
   const [tahun, setTahun] = useState("all");
@@ -207,7 +208,7 @@ export default function GajiList() {
 
   const slipsContent = (
     <>
-      {(isFinance || canApprove) && <PayrollPeriodBar />}
+      {(isFinanceView || canApprove) && <PayrollPeriodBar />}
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
         {canApprove && selected.size > 0 && (
@@ -377,7 +378,7 @@ export default function GajiList() {
         )}
       </div>
 
-      {(isFinance || canApprove) ? (
+      {(isFinanceView || canApprove) ? (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="w-full justify-start bg-transparent border-b border-[#E4E4E7] rounded-none h-auto p-0 gap-0 overflow-x-auto mb-6">
             <TabsTrigger

@@ -41,7 +41,7 @@ export default function GajiDetail() {
   const { settings } = useSettings();
   const [g, setG] = useState(null);
   const isFinance = ["keuangan", "kabid_sdm"].includes(user?.role);
-  const canApprove = ["kabid_keuangan", "kabid_sdm"].includes(user?.role);
+  const canApprove = user?.role === "kabid_sdm";
 
   const load = async () => {
     const { data } = await api.get(`/gaji/${id}`);
@@ -223,7 +223,7 @@ export default function GajiDetail() {
           <div className="mt-8 pt-6 border-t border-slate-200 flex items-end justify-between gap-6" data-testid="slip-qris">
             {g.approver ? (
               <div className="text-sm" data-testid="slip-signature">
-                <p className="text-slate-500 mb-12">Disetujui oleh,</p>
+                <p className="text-slate-500 mb-12">Disetujui &amp; disahkan oleh,</p>
                 <p className="font-bold text-slate-900 border-t border-slate-400 pt-1 inline-block min-w-[160px]">{g.approver.nama}</p>
                 <p className="text-xs text-slate-500 mt-0.5">{g.approver.jabatan}</p>
               </div>

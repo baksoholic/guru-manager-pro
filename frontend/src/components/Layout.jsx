@@ -56,7 +56,7 @@ export default function Layout() {
   }, [user]);
 
   useEffect(() => {
-    if (!user || !["kabid_keuangan", "kabid_sdm"].includes(user.role)) return;
+    if (!user || user.role !== "kabid_sdm") return;
     let mounted = true;
     const load = async () => {
       try {
@@ -97,7 +97,7 @@ export default function Layout() {
             if (!it.roles.includes(user?.role) && !(it.allowAnalytics && user?.can_view_analytics)) return null;
             if (it.atasanOnly?.includes(user?.role) && !isAtasan) return null;
             const Icon = it.icon;
-            const gajiBadge = it.showPending && ["kabid_keuangan", "kabid_sdm"].includes(user?.role) && pendingCount > 0;
+            const gajiBadge = it.showPending && user?.role === "kabid_sdm" && pendingCount > 0;
             const count = it.cutiBadge ? cutiCount : pendingCount;
             const showBadge = gajiBadge || (it.cutiBadge && cutiCount > 0);
             return (

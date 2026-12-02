@@ -538,6 +538,8 @@ class GajiBase(BaseModel):
     tkj: float = 0  # Tunjangan Kelebihan Jabatan
     transport_harian: float = 0
     tarif_jam: float = 0
+    hari_hadir: Optional[float] = None
+    jam_mengajar: Optional[float] = None
     pendapatan_lain: List[KomponenGaji] = []  # dynamic (tunjangan transport, honor, dll)
     potongan: List[KomponenGaji] = []  # dynamic (BPJS, PPh21, koperasi, pinjaman)
     catatan: Optional[str] = ""
@@ -638,12 +640,12 @@ async def require_approver(user: UserOut = Depends(current_user)) -> UserOut:
 HR_ROLES = ("admin", "kabid_sdm")
 # Admin removed: Admin SDM cannot see other employees' salary (only own slip)
 GAJI_ROLES = ("keuangan", "kabid_keuangan", "kabid_sdm")
-GAJI_APPROVER_ROLES = ("kabid_keuangan", "kabid_sdm")
+GAJI_APPROVER_ROLES = ("kabid_sdm",)
 
 
 async def require_gaji_approver(user: UserOut = Depends(current_user)) -> UserOut:
     if user.role not in GAJI_APPROVER_ROLES:
-        raise HTTPException(status_code=403, detail="Hanya Kabid Keuangan/Kabid SDM yang dapat menyetujui gaji")
+        raise HTTPException(status_code=403, detail="Hanya Kabid SDM yang dapat menyetujui dan mengesahkan gaji")
     return user
 
 
@@ -2451,13 +2453,15 @@ async def _apply_struktur(g: dict, emp: dict) -> dict:
         g["periode_akhir"] = per["tanggal_selesai"]
     k = await _kehadiran(g["pegawai_id"], g["bulan"], g["tahun"], g.get("periode_awal"), g.get("periode_akhir"))
     g["label_pokok"] = _label_pokok(emp.get("status_kepegawaian"))
-    g["hari_hadir"], g["jam_mengajar"] = k["hari_hadir"], k["jam_mengajar"]
+    eff_hari = max(0.0, min(31.0, float(g["hari_hadir"]))) if g.get("hari_hadir") is not None else float(k["hari_hadir"] or 0)
+    eff_jam = max(0.0, float(g["jam_mengajar"])) if g.get("jam_mengajar") is not None else float(k["jam_mengajar"] or 0)
+    g["hari_hadir"], g["jam_mengajar"] = eff_hari, eff_jam
     th, tj = float(g.get("transport_harian", 0) or 0), float(g.get("tarif_jam", 0) or 0)
     if g["label_pokok"] == TATAP_MUKA:
-        g["gaji_pokok"] = round(k["jam_mengajar"] * tj, 2)
+        g["gaji_pokok"] = round(eff_jam * tj, 2)
     lain = [x for x in (g.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
-    if th and k["hari_hadir"]:
-        lain.insert(0, {"nama": f"{TRANSPORT_PREFIX}{k['hari_hadir']:g} hari x {_rupiah(th)})", "jumlah": round(k["hari_hadir"] * th, 2)})
+    if th and eff_hari:
+        lain.insert(0, {"nama": f"{TRANSPORT_PREFIX}{eff_hari:g} hari x {_rupiah(th)})", "jumlah": round(eff_hari * th, 2)})
     g["pendapatan_lain"] = lain
     return g
 
@@ -2843,13 +2847,60 @@ async def get_template(emp_id: str, user: UserOut = Depends(require_finance)):
     return _sync_tunjangan_tetap(dict(tpl))
 
 
+async def _find_prev_monthly_gaji(pegawai_id: str, bulan: int, tahun: int) -> Optional[dict]:
+    """Find the most recent monthly salary slip strictly before (tahun, bulan)."""
+    target_ym = int(tahun) * 12 + int(bulan)
+    slips = await db.gaji.find(
+        {
+            "pegawai_id": pegawai_id,
+            "$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}],
+        },
+        {"_id": 0},
+    ).sort([("tahun", -1), ("bulan", -1)]).to_list(200)
+    for s in slips:
+        ym = int(s.get("tahun") or 0) * 12 + int(s.get("bulan") or 0)
+        if ym < target_ym:
+            return _normalize_gaji(s)
+    return None
+
+
 @api_router.get("/gaji-prefill")
 async def gaji_prefill(pegawai_id: str, bulan: int, tahun: int, user: UserOut = Depends(require_finance)):
     emp = await db.employees.find_one({"id": pegawai_id}, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
-    return {"status_kepegawaian": emp.get("status_kepegawaian", ""), "label_pokok": _label_pokok(emp.get("status_kepegawaian")),
-            "template": emp.get("gaji_template") or {}, **(await _kehadiran(pegawai_id, bulan, tahun))}
+    tpl = dict(emp.get("gaji_template") or {})
+    prev = await _find_prev_monthly_gaji(pegawai_id, bulan, tahun)
+    prefill_source = "none"
+    prev_periode = ""
+    if prev:
+        merged_tpl = _sync_tunjangan_tetap({
+            "gaji_pokok": float(prev.get("gaji_pokok", 0) or 0),
+            "tunjangan_tetap": float(prev.get("tunjangan_tetap", 0) or 0),
+            "tunjangan_jabatan": float(prev.get("tunjangan_jabatan", 0) or 0),
+            "tunjangan_kesehatan": float(prev.get("tunjangan_kesehatan", 0) or 0),
+            "tunjangan_keluarga": float(prev.get("tunjangan_keluarga", 0) or 0),
+            "tkj": float(prev.get("tkj", 0) or 0),
+            "transport_harian": float(prev.get("transport_harian", 0) or 0),
+            "tarif_jam": float(prev.get("tarif_jam", 0) or 0),
+            "pendapatan_lain": tpl.get("pendapatan_lain") or [],
+            "potongan": tpl.get("potongan") or [],
+        })
+        prefill_source = "prev_month"
+        prev_periode = f"{BULAN_ID[int(prev['bulan']) - 1]} {prev['tahun']}"
+    elif tpl:
+        merged_tpl = _sync_tunjangan_tetap(tpl)
+        prefill_source = "template"
+    else:
+        merged_tpl = {}
+    return {
+        "status_kepegawaian": emp.get("status_kepegawaian", ""),
+        "label_pokok": _label_pokok(emp.get("status_kepegawaian")),
+        "template": merged_tpl,
+        "prefill_source": prefill_source,
+        "prev_periode": prev_periode,
+        **(await _kehadiran(pegawai_id, bulan, tahun)),
+    }
 
 
 def _parse_bulan(bulan: str):
@@ -2889,6 +2940,8 @@ async def put_kehadiran_bulanan(body: dict, user: UserOut = Depends(require_appr
                                                   "updated_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
     g = await db.gaji.find_one({**key, "status": "draft", "$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]}, {"_id": 0})
     if g:
+        g["hari_hadir"] = None
+        g["jam_mengajar"] = None
         await _apply_struktur(g, emp)
         _compute_totals(g)
         await db.gaji.update_one({"id": g["id"]}, {"$set": g})
@@ -3019,20 +3072,22 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
         if exists:
             skipped += 1
             continue
-        # Priority 1: Per-employee template
-        tpl = emp.get("gaji_template") or {}
-        th = float(tpl.get("transport_harian", 0) or 0)
-        tj = float(tpl.get("tarif_jam", 0) or 0)
+        # Priority 1: Slip bulan sebelumnya atau template pegawai
+        tpl = dict(emp.get("gaji_template") or {})
+        prev = await _find_prev_monthly_gaji(emp["id"], bulan, tahun)
+        src = prev if (prev and (prev.get("gaji_pokok") or prev.get("tarif_jam") or prev.get("tunjangan_tetap") or prev.get("transport_harian"))) else tpl
+        th = float(src.get("transport_harian", 0) or 0)
+        tj = float(src.get("tarif_jam", 0) or 0)
         kh = await _kehadiran(emp["id"], bulan, tahun, p_awal, p_akhir)
         t_jab, t_kes, t_kel, t_tkj = 0.0, 0.0, 0.0, 0.0
-        if tpl and (tpl.get("gaji_pokok") or tj):
-            _sync_tunjangan_tetap(tpl)
-            pokok = kh["jam_mengajar"] * tj if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else float(tpl.get("gaji_pokok", 0) or 0)
-            t_jab = float(tpl.get("tunjangan_jabatan", 0) or 0)
-            t_kes = float(tpl.get("tunjangan_kesehatan", 0) or 0)
-            t_kel = float(tpl.get("tunjangan_keluarga", 0) or 0)
-            t_tkj = float(tpl.get("tkj", 0) or 0)
-            tetap = float(tpl.get("tunjangan_tetap", 0) or 0)
+        if src and (src.get("gaji_pokok") or tj or src.get("tunjangan_tetap") or src.get("transport_harian")):
+            _sync_tunjangan_tetap(src)
+            pokok = kh["jam_mengajar"] * tj if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else float(src.get("gaji_pokok", 0) or 0)
+            t_jab = float(src.get("tunjangan_jabatan", 0) or 0)
+            t_kes = float(src.get("tunjangan_kesehatan", 0) or 0)
+            t_kel = float(src.get("tunjangan_keluarga", 0) or 0)
+            t_tkj = float(src.get("tkj", 0) or 0)
+            tetap = float(src.get("tunjangan_tetap", 0) or 0)
             pendapatan_lain = [dict(k) for k in (tpl.get("pendapatan_lain") or [])]
             potongan_arr = [dict(k) for k in (tpl.get("potongan") or [])]
             gross = pokok + tetap + kh["hari_hadir"] * th + sum(float(k.get("jumlah", 0) or 0) for k in pendapatan_lain)
@@ -3235,10 +3290,10 @@ async def bulk_bonus(body: dict, background: BackgroundTasks, user: UserOut = De
 
 
 async def _notify_kabid_pending_batch(bulan: int, tahun: int, created: int, background: BackgroundTasks, label: Optional[str] = None) -> bool:
-    """Send email to Kabid Keuangan/SDM when a new batch of drafts is created."""
+    """Send email to Kabid SDM when a new batch of drafts is created."""
     if not await _email_configured() or created == 0:
         return False
-    kabids = await db.users.find({"role": {"$in": ["kabid_keuangan", "admin"]}}, {"_id": 0}).to_list(200)
+    kabids = await db.users.find({"role": "kabid_sdm"}, {"_id": 0}).to_list(200)
     if not kabids:
         return False
     s = await db.settings.find_one({"_id": "app"}) or {}
@@ -3253,7 +3308,7 @@ async def _notify_kabid_pending_batch(bulan: int, tahun: int, created: int, back
       <h1 style="margin:4px 0 0;font-size:22px;color:#0F172A">Slip Gaji Menunggu Persetujuan</h1>
     </td></tr>
     <tr><td style="padding:24px">
-      <p style="margin:0 0 12px;color:#0F172A">Halo Kabid Keuangan,</p>
+      <p style="margin:0 0 12px;color:#0F172A">Halo Kabid SDM,</p>
       <p style="margin:0 0 16px;color:#334155;line-height:1.6">Bagian Keuangan telah men-generate <strong>{created} slip gaji</strong> untuk periode <strong>{escape(BULAN_ID[bulan-1])} {tahun}</strong>. Silakan login ke aplikasi {escape(EMAIL_FROM_NAME)} untuk memeriksa dan menyetujui.</p>
       <table role="presentation" width="100%" style="background:#047857;color:#fff">
         <tr><td style="padding:16px">
@@ -5554,7 +5609,7 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
         sx = 20*mm
         c.setFillColor(colors.HexColor("#334155"))
         c.setFont("Helvetica", 8)
-        c.drawString(sx, 46*mm, "Disetujui oleh,")
+        c.drawString(sx, 46*mm, "Disetujui & disahkan oleh,")
         c.setStrokeColor(colors.HexColor("#94A3B8"))
         c.line(sx, 28*mm, sx + 55*mm, 28*mm)
         c.setFont("Helvetica-Bold", 9)

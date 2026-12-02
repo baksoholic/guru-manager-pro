@@ -30,7 +30,7 @@ const emptyForm = {
   jenis: "bulanan", judul_khusus: "", periode_awal: "", periode_akhir: "",
   gaji_pokok: 0, tunjangan_tetap: 0,
   tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0,
-  transport_harian: 0, tarif_jam: 0,
+  transport_harian: 0, tarif_jam: 0, hari_hadir: 0, jam_mengajar: 0,
   pendapatan_lain: [], potongan: [],
   catatan: "",
 };
@@ -203,14 +203,15 @@ export default function GajiForm() {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
   const num = (k, v) => set(k, parseFloat(v) || 0);
 
-  const [info, setInfo] = useState({ label_pokok: "Gaji Pokok", hari_hadir: 0, jam_mengajar: 0, periode_awal: "", periode_akhir: "" });
-  const lastPegawai = useRef("");
+  const [info, setInfo] = useState({ label_pokok: "Gaji Pokok", hari_hadir: 0, hari_presensi: 0, jam_mengajar: 0, manual: false, prefill_source: "none", prev_periode: "", periode_awal: "", periode_akhir: "" });
+  const lastPrefillKey = useRef("");
   const isBulanan = (form.jenis || "bulanan") === "bulanan";
   useEffect(() => {
     if (!form.pegawai_id) return;
+    const key = `${form.pegawai_id}:${form.bulan}:${form.tahun}`;
     api.get("/gaji-prefill", { params: { pegawai_id: form.pegawai_id, bulan: form.bulan, tahun: form.tahun } }).then(({ data }) => {
       setInfo(data);
-      if (!isEdit && isBulanan && lastPegawai.current !== form.pegawai_id) {
+      if (!isEdit && isBulanan && lastPrefillKey.current !== key) {
         const t = data.template || {};
         setForm(f => ({
           ...f,
@@ -221,18 +222,27 @@ export default function GajiForm() {
           ...normalizeTetapBreakdown(t),
           transport_harian: t.transport_harian || 0,
           tarif_jam: t.tarif_jam || 0,
+          hari_hadir: data.hari_hadir ?? 0,
+          jam_mengajar: data.jam_mengajar ?? 0,
           pendapatan_lain: t.pendapatan_lain || [],
           potongan: t.potongan || [],
         }));
       } else if (!isEdit && isBulanan) {
-        setForm(f => ({ ...f, periode_awal: data.periode_awal || f.periode_awal, periode_akhir: data.periode_akhir || f.periode_akhir }));
+        setForm(f => ({
+          ...f,
+          periode_awal: data.periode_awal || f.periode_awal,
+          periode_akhir: data.periode_akhir || f.periode_akhir,
+        }));
       }
-      lastPegawai.current = form.pegawai_id;
+      lastPrefillKey.current = key;
     }).catch(() => {});
   }, [form.pegawai_id, form.bulan, form.tahun, isEdit, isBulanan]);
   const isTM = isBulanan && info.label_pokok === "Tunjangan Tatap Muka";
-  const pokokEff = isTM ? (info.jam_mengajar || 0) * (parseFloat(form.tarif_jam) || 0) : (parseFloat(form.gaji_pokok) || 0);
-  const transport = isBulanan ? (info.hari_hadir || 0) * (parseFloat(form.transport_harian) || 0) : 0;
+  const effHari = isBulanan ? Math.max(0, Math.min(31, parseFloat(form.hari_hadir) || 0)) : 0;
+  const effJam = isBulanan ? Math.max(0, parseFloat(form.jam_mengajar) || 0) : 0;
+  const pokokEff = isTM ? effJam * (parseFloat(form.tarif_jam) || 0) : (parseFloat(form.gaji_pokok) || 0);
+  const transport = isBulanan ? effHari * (parseFloat(form.transport_harian) || 0) : 0;
+  const sdmHasPresensi = (info.hari_presensi || 0) > 0 || !!info.manual;
 
   const tetapBreakdownTotal =
     (parseFloat(form.tunjangan_jabatan) || 0) +
@@ -268,6 +278,8 @@ export default function GajiForm() {
     const payload = {
       ...form,
       tunjangan_tetap: tetapBreakdownTotal,
+      hari_hadir: isBulanan ? effHari : null,
+      jam_mengajar: isBulanan ? effJam : null,
       pendapatan_lain: form.pendapatan_lain.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
       potongan: form.potongan.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
     };
@@ -345,8 +357,17 @@ export default function GajiForm() {
                 </div>
               )}
               {isBulanan && (info.periode_awal || form.periode_awal) && (
-                <div className="md:col-span-3 text-xs font-mono text-[#047857] bg-emerald-50 border border-emerald-200 rounded-sm px-3 py-2">
-                  Periode Penghitungan Kehadiran: <strong>{info.periode_awal || form.periode_awal} s/d {info.periode_akhir || form.periode_akhir}</strong> ({info.hari_hadir || 0} hari hadir)
+                <div className="md:col-span-3 space-y-2">
+                  <div className="text-xs font-mono text-[#047857] bg-emerald-50 border border-emerald-200 rounded-sm px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Periode Penghitungan Kehadiran: <strong>{info.periode_awal || form.periode_awal} s/d {info.periode_akhir || form.periode_akhir}</strong> ({effHari} hari hadir)
+                    </span>
+                    {!isEdit && info.prefill_source === "prev_month" && (
+                      <span className="text-[11px] bg-white border border-emerald-200 px-2 py-0.5 rounded-sm" data-testid="prefill-prev-badge">
+                        ✓ Diisi otomatis dari gaji {info.prev_periode}
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -357,7 +378,7 @@ export default function GajiForm() {
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">{isBulanan ? "Pendapatan Tetap" : (form.judul_khusus || "Nominal THR / Bonus")}</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {isTM ? (
-                <Field label={`Tarif Tatap Muka / Jam (× ${info.jam_mengajar || 0} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
+                <Field label={`Tarif Tatap Muka / Jam (× ${effJam} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
               ) : (
                 <Field label={isBulanan ? (info.label_pokok || "Gaji Pokok") : (form.jenis === "thr" ? "Nominal THR Pokok" : "Nominal Bonus Pokok")}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
               )}
@@ -371,11 +392,51 @@ export default function GajiForm() {
             </div>
             {isBulanan && (
               <>
+                <div className={`mt-4 p-4 rounded-sm border ${sdmHasPresensi ? "border-slate-200 bg-slate-50/60" : "border-amber-200 bg-amber-50/40"}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600">
+                      Presensi / Kehadiran Periode Ini
+                    </p>
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded-sm border ${sdmHasPresensi ? "bg-emerald-50 border-emerald-200 text-[#047857]" : "bg-amber-100 border-amber-300 text-amber-900"}`}>
+                      {sdmHasPresensi
+                        ? `Presensi SDM tersedia (${info.hari_presensi || 0} hari scan)`
+                        : "Presensi SDM belum tersedia — silakan input manual"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <Field label="Hari Hadir (0–31 hari)">
+                      <Input
+                        data-testid="input-hari-hadir"
+                        type="number"
+                        min={0}
+                        max={31}
+                        step="0.5"
+                        value={form.hari_hadir}
+                        onChange={e => num("hari_hadir", e.target.value)}
+                        className="rounded-sm font-mono bg-white"
+                      />
+                    </Field>
+                    {isTM && (
+                      <Field label="Jam Mengajar (Tatap Muka PTTY)">
+                        <Input
+                          data-testid="input-jam-mengajar"
+                          type="number"
+                          min={0}
+                          step="0.5"
+                          value={form.jam_mengajar}
+                          onChange={e => num("jam_mengajar", e.target.value)}
+                          className="rounded-sm font-mono bg-white"
+                        />
+                      </Field>
+                    )}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-                  <Field label={`Tunjangan Transport / Hari (× ${info.hari_hadir || 0} hari hadir)`}><Input data-testid="input-transport-harian" type="number" value={form.transport_harian} onChange={e => num("transport_harian", e.target.value)} className="rounded-sm font-mono" /></Field>
+                  <Field label={`Tunjangan Transport / Hari (× ${effHari} hari hadir)`}><Input data-testid="input-transport-harian" type="number" value={form.transport_harian} onChange={e => num("transport_harian", e.target.value)} className="rounded-sm font-mono" /></Field>
                   <Field label="Total Transport"><Input data-testid="transport-total" readOnly value={`Rp ${rupiah(transport)}`} className="rounded-sm font-mono bg-slate-50" /></Field>
                 </div>
-                <p className="text-[10px] font-mono text-slate-400 mt-2">Hari hadir{isTM ? " & jam mengajar" : ""} diisi Admin SDM di menu Presensi. Komponen ini menjadi dasar perhitungan PPh21.</p>
+                <p className="text-[10px] font-mono text-slate-400 mt-2">Hari hadir{isTM ? " & jam mengajar" : ""} terisi otomatis dari Presensi SDM jika tersedia, atau dapat diisi manual saat membuat slip gaji.</p>
               </>
             )}
           </div>
@@ -434,7 +495,7 @@ export default function GajiForm() {
               <span className="font-mono tabular text-slate-900" data-testid="pokok-preview">Rp {rupiah(pokokEff)}</span>
             </div>
             <div className="flex justify-between text-sm">
-              <span className="text-slate-600">Transport ({info.hari_hadir || 0} hari)</span>
+              <span className="text-slate-600">Transport ({effHari} hari)</span>
               <span className="font-mono tabular text-slate-900">Rp {rupiah(transport)}</span>
             </div>
             <div className="flex justify-between text-sm">
