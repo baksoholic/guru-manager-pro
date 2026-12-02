@@ -76,24 +76,32 @@ function RekapPenilaianCard() {
 }
 
 function getTriwulanDates(tw, tahun) {
-  const y = Number(tahun) || new Date().getFullYear();
-  if (tw === "TW1") return { start: `${y}-01-01`, end: `${y}-03-31`, label: `${y} - TW1` };
-  if (tw === "TW2") return { start: `${y}-04-01`, end: `${y}-06-30`, label: `${y} - TW2` };
-  if (tw === "TW3") return { start: `${y}-07-01`, end: `${y}-09-30`, label: `${y} - TW3` };
-  if (tw === "TW4") return { start: `${y}-10-01`, end: `${y}-12-31`, label: `${y} - TW4` };
-  return { start: `${y}-01-01`, end: `${y}-12-31`, label: String(y) };
+  const y = Number(tahun) || defaultAcademicYear();
+  if (tw === "TW1") return { start: `${y}-07-01`, end: `${y}-09-30`, label: `TA ${y}/${y + 1} - TW1` };
+  if (tw === "TW2") return { start: `${y}-10-01`, end: `${y}-12-31`, label: `TA ${y}/${y + 1} - TW2` };
+  if (tw === "TW3") return { start: `${y + 1}-01-01`, end: `${y + 1}-03-31`, label: `TA ${y}/${y + 1} - TW3` };
+  if (tw === "TW4") return { start: `${y + 1}-04-01`, end: `${y + 1}-06-30`, label: `TA ${y}/${y + 1} - TW4` };
+  return { start: `${y}-07-01`, end: `${y + 1}-06-30`, label: `TA ${y}/${y + 1}` };
+}
+
+function defaultAcademicYear() {
+  const now = new Date();
+  return now.getMonth() + 1 >= 7 ? now.getFullYear() : now.getFullYear() - 1;
 }
 
 function defaultTriwulan() {
   const m = new Date().getMonth() + 1;
-  return m <= 3 ? "TW1" : m <= 6 ? "TW2" : m <= 9 ? "TW3" : "TW4";
+  if (m >= 7 && m <= 9) return "TW1";
+  if (m >= 10) return "TW2";
+  if (m <= 3) return "TW3";
+  return "TW4";
 }
 
 export default function PenilaianPage() {
   const { user } = useAuth();
   const [items, setItems] = useState([]);
   const [employees, setEmployees] = useState([]);
-  const curYear = new Date().getFullYear();
+  const curYear = defaultAcademicYear();
   const initTw = defaultTriwulan();
   const initDates = getTriwulanDates(initTw, curYear);
   const [form, setForm] = useState({
@@ -353,22 +361,22 @@ export default function PenilaianPage() {
               </Select>
             </div>
             <div>
-              <Label className="text-xs mb-1.5 block">Triwulan</Label>
+              <Label className="text-xs mb-1.5 block">Triwulan (Tahun Pelajaran)</Label>
               <Select value={form.triwulan} onValueChange={v => updatePeriodSelection(form.tahun, v)}>
                 <SelectTrigger className="rounded-sm h-9" data-testid="p-triwulan">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="TW1">Triwulan 1 (Jan–Mar)</SelectItem>
-                  <SelectItem value="TW2">Triwulan 2 (Apr–Jun)</SelectItem>
-                  <SelectItem value="TW3">Triwulan 3 (Jul–Sep)</SelectItem>
-                  <SelectItem value="TW4">Triwulan 4 (Okt–Des)</SelectItem>
+                  <SelectItem value="TW1">Triwulan 1 (Jul–Sep)</SelectItem>
+                  <SelectItem value="TW2">Triwulan 2 (Okt–Des)</SelectItem>
+                  <SelectItem value="TW3">Triwulan 3 (Jan–Mar)</SelectItem>
+                  <SelectItem value="TW4">Triwulan 4 (Apr–Jun)</SelectItem>
                   <SelectItem value="CUSTOM">Kustom / Lainnya</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div>
-              <Label className="text-xs mb-1.5 block">Tahun</Label>
+              <Label className="text-xs mb-1.5 block">Awal TA ({form.tahun}/{Number(form.tahun) + 1})</Label>
               <Input
                 type="number"
                 min={2020}
@@ -526,21 +534,21 @@ export default function PenilaianPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="ALL">Semua Triwulan</SelectItem>
-                <SelectItem value="TW1">Triwulan 1</SelectItem>
-                <SelectItem value="TW2">Triwulan 2</SelectItem>
-                <SelectItem value="TW3">Triwulan 3</SelectItem>
-                <SelectItem value="TW4">Triwulan 4</SelectItem>
+                <SelectItem value="TW1">TW1 (Jul–Sep)</SelectItem>
+                <SelectItem value="TW2">TW2 (Okt–Des)</SelectItem>
+                <SelectItem value="TW3">TW3 (Jan–Mar)</SelectItem>
+                <SelectItem value="TW4">TW4 (Apr–Jun)</SelectItem>
                 <SelectItem value="CUSTOM">Kustom</SelectItem>
               </SelectContent>
             </Select>
             <Select value={filterTahun} onValueChange={setFilterTahun}>
-              <SelectTrigger className="w-28 rounded-sm h-8 text-xs font-mono">
+              <SelectTrigger className="w-36 rounded-sm h-8 text-xs font-mono">
                 <SelectValue placeholder="Semua Tahun" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="ALL">Semua Thn</SelectItem>
+                <SelectItem value="ALL">Semua TA</SelectItem>
                 {[curYear - 1, curYear, curYear + 1].map(y => (
-                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                  <SelectItem key={y} value={String(y)}>TA {y}/{y + 1}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

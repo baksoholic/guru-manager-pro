@@ -468,6 +468,7 @@ class EmployeeBase(BaseModel):
     atasan_langsung: Optional[str] = ""
     penilai_tier2: Optional[str] = ""  # evaluator Tier 2 (ditentukan Kabid SDM); kosong = atasan tidak langsung
     kuota_cuti_tahunan: int = 12  # jatah cuti tahunan dalam hari
+    berhak_cuti_tahunan: Optional[bool] = None  # None = ikuti aturan jabatan; True/False = override per pegawai
     pin_presensi: Optional[str] = ""
     status_aktif: Optional[str] = "aktif"  # "aktif" | "resign"
     tanggal_resign: Optional[str] = ""
@@ -1712,6 +1713,12 @@ async def get_settings(user: UserOut = Depends(current_user)):
         "payroll_cutoff_start_day": int(s.get("payroll_cutoff_start_day") or 21),
         "payroll_cutoff_end_day": int(s.get("payroll_cutoff_end_day") or 20),
         "payroll_cutoff_mode": s.get("payroll_cutoff_mode") or "curr_to_next",
+        "google_calendars": s.get("google_calendars") or [],
+        "google_calendar_api_key": "********" if s.get("google_calendar_api_key") else "",
+        "google_calendar_api_key_set": bool(s.get("google_calendar_api_key")),
+        "cuti_tahunan_policy": s.get("cuti_tahunan_policy") or "jabatan_tertentu",
+        "jabatan_cuti_tahunan": s.get("jabatan_cuti_tahunan") or [],
+        "cuti_tahunan_policy_configured": bool(s.get("cuti_tahunan_policy_configured", False)),
     }
 
 
@@ -1813,8 +1820,11 @@ async def put_settings(body: dict, user: UserOut = Depends(require_superadmin)):
         "google_client_id", "require_email_verification",
         "smtp_host", "smtp_port", "smtp_user", "smtp_from_email", "smtp_use_tls",
         "payroll_cutoff_start_day", "payroll_cutoff_end_day", "payroll_cutoff_mode",
+        "google_calendars", "cuti_tahunan_policy", "jabatan_cuti_tahunan", "cuti_tahunan_policy_configured",
     ]
     update = {k: body[k] for k in allowed if k in body}
+    if "google_calendar_api_key" in body and body["google_calendar_api_key"] not in (None, "********"):
+        update["google_calendar_api_key"] = str(body["google_calendar_api_key"]).strip()
     if "smtp_pass" in body and body["smtp_pass"] not in (None, "********"):
         host_hint = str(body.get("smtp_host") or SMTP_HOST or "")
         update["smtp_pass"] = _clean_smtp_pass(host_hint, str(body["smtp_pass"]))
@@ -3352,6 +3362,138 @@ async def dismiss_ann(ann_id: str, user: UserOut = Depends(current_user)):
 CUTI_JENIS = ["Cuti Tahunan", "Cuti Sakit", "Izin Sakit", "Izin Keperluan Pribadi", "Izin Lainnya"]
 
 
+def _is_guru_default_non_cuti(jabatan: str) -> bool:
+    j = (jabatan or "").strip().lower()
+    if not j:
+        return False
+    if "kepala" in j or "wakil" in j:
+        return False
+    return any(k in j for k in ("guru", "pendidik", "pengajar", "ustadz", "wali kelas"))
+
+
+async def _emp_cuti_eligibility(emp: dict) -> dict:
+    jab = (emp.get("jabatan") or "").strip()
+    override = emp.get("berhak_cuti_tahunan")
+    if override is True:
+        return {"berhak_cuti_tahunan": True, "reason": "Hak Cuti Tahunan diaktifkan khusus pada data pegawai"}
+    if override is False:
+        return {"berhak_cuti_tahunan": False, "reason": f"Pegawai ({jab or '-'}) mengikuti Libur Semester & Kenaikan Kelas (tanpa hak Cuti Tahunan)"}
+
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    policy = st.get("cuti_tahunan_policy") or "jabatan_tertentu"
+    if policy == "semua":
+        return {"berhak_cuti_tahunan": True, "reason": "Semua pegawai mendapat Cuti Tahunan"}
+
+    configured = bool(st.get("cuti_tahunan_policy_configured", False))
+    allowed_jabs = st.get("jabatan_cuti_tahunan") or []
+    if configured or allowed_jabs:
+        allowed_set = {str(x).strip().lower() for x in allowed_jabs if str(x).strip()}
+        eligible = jab.lower() in allowed_set
+        return {
+            "berhak_cuti_tahunan": eligible,
+            "reason": "Hak Cuti Tahunan aktif sesuai jabatan" if eligible else f"Jabatan {jab or '-'} tidak memiliki hak Cuti Tahunan (mengikuti Libur Semester / Kenaikan Kelas)",
+        }
+
+    # Default initial behavior before Admin saves explicit checklist: Guru mengikuti libur semester
+    eligible = not _is_guru_default_non_cuti(jab)
+    return {
+        "berhak_cuti_tahunan": eligible,
+        "reason": "Hak Cuti Tahunan aktif" if eligible else f"Jabatan {jab} tidak memiliki hak Cuti Tahunan karena mendapat libur saat Libur Semester / Kenaikan Kelas",
+    }
+
+
+async def _get_holiday_map(start_str: str, end_str: str) -> dict[str, str]:
+    """Return {YYYY-MM-DD: title} for holidays in Academic/Google Calendar."""
+    q = {
+        "category": {"$in": ["libur_nasional", "libur_akademik", "libur_semester"]},
+        "start_date": {"$lte": end_str},
+        "end_date": {"$gte": start_str},
+    }
+    docs = await db.calendar_events.find(q, {"_id": 0, "title": 1, "start_date": 1, "end_date": 1}).to_list(1000)
+    out: dict[str, str] = {}
+    for ev in docs:
+        try:
+            s_d = datetime.fromisoformat(str(ev["start_date"])[:10]).date()
+            e_d = datetime.fromisoformat(str(ev["end_date"])[:10]).date()
+        except Exception:
+            continue
+        cur = max(s_d, datetime.fromisoformat(start_str).date())
+        lim = min(e_d, datetime.fromisoformat(end_str).date())
+        while cur <= lim:
+            out.setdefault(cur.isoformat(), ev.get("title") or "Hari Libur")
+            cur += timedelta(days=1)
+    return out
+
+
+async def _count_leave_days_detail(d1, d2) -> dict:
+    hmap = await _get_holiday_map(d1.isoformat(), d2.isoformat())
+    total_cal = (d2 - d1).days + 1
+    working = 0
+    excluded_sundays = 0
+    excluded_holidays = []
+    cur = d1
+    while cur <= d2:
+        iso = cur.isoformat()
+        if cur.weekday() == 6:
+            excluded_sundays += 1
+        elif iso in hmap:
+            excluded_holidays.append({"date": iso, "title": hmap[iso]})
+        else:
+            working += 1
+        cur += timedelta(days=1)
+    return {
+        "jumlah_hari": working,
+        "calendar_days": total_cal,
+        "excluded_sundays": excluded_sundays,
+        "excluded_holidays": excluded_holidays,
+    }
+
+
+@api_router.get("/cuti/count-days")
+async def cuti_count_days(tanggal_mulai: str, tanggal_selesai: str, user: UserOut = Depends(current_user)):
+    try:
+        d1 = datetime.fromisoformat(tanggal_mulai[:10]).date()
+        d2 = datetime.fromisoformat(tanggal_selesai[:10]).date()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Format tanggal tidak valid")
+    if d2 < d1:
+        raise HTTPException(status_code=400, detail="Tanggal selesai harus setelah tanggal mulai")
+    return await _count_leave_days_detail(d1, d2)
+
+
+@api_router.get("/cuti/policy")
+async def get_cuti_policy(user: UserOut = Depends(current_user)):
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    jabs = [j["nama"] for j in await db.jabatans.find({}, {"_id": 0, "nama": 1}).sort("nama", 1).to_list(500)]
+    configured = bool(st.get("cuti_tahunan_policy_configured", False))
+    saved_list = st.get("jabatan_cuti_tahunan") or []
+    effective_list = saved_list if (configured or saved_list) else [j for j in jabs if not _is_guru_default_non_cuti(j)]
+    return {
+        "policy": st.get("cuti_tahunan_policy") or "jabatan_tertentu",
+        "jabatan_cuti_tahunan": effective_list,
+        "configured": configured,
+        "jabatans": jabs,
+    }
+
+
+@api_router.put("/cuti/policy")
+async def put_cuti_policy(body: dict, user: UserOut = Depends(require_admin)):
+    policy = (body.get("policy") or "jabatan_tertentu").strip()
+    if policy not in ("jabatan_tertentu", "semua"):
+        raise HTTPException(status_code=400, detail="Kebijakan cuti tidak valid")
+    jabs = [str(x).strip() for x in (body.get("jabatan_cuti_tahunan") or []) if str(x).strip()]
+    await db.settings.update_one(
+        {"_id": "app"},
+        {"$set": {
+            "cuti_tahunan_policy": policy,
+            "jabatan_cuti_tahunan": jabs,
+            "cuti_tahunan_policy_configured": True,
+        }},
+        upsert=True,
+    )
+    return await get_cuti_policy(user)
+
+
 @api_router.get("/cuti")
 async def list_cuti(pegawai_id: Optional[str] = None, status: Optional[str] = None,
                      user: UserOut = Depends(current_user)):
@@ -3384,15 +3526,22 @@ async def create_cuti(body: dict, background: BackgroundTasks, user: UserOut = D
     if jenis not in CUTI_JENIS:
         raise HTTPException(status_code=400, detail="Jenis cuti tidak valid")
     try:
-        d1 = datetime.fromisoformat(body.get("tanggal_mulai", "")).date()
-        d2 = datetime.fromisoformat(body.get("tanggal_selesai", "")).date()
+        d1 = datetime.fromisoformat(body.get("tanggal_mulai", "")[:10]).date()
+        d2 = datetime.fromisoformat(body.get("tanggal_selesai", "")[:10]).date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Tanggal tidak valid")
     if d2 < d1:
         raise HTTPException(status_code=400, detail="Tanggal selesai harus setelah tanggal mulai")
-    jumlah_hari = (d2 - d1).days + 1
-    # Quota check only for "Cuti Tahunan"
+
+    day_detail = await _count_leave_days_detail(d1, d2)
+    jumlah_hari = day_detail["jumlah_hari"]
+    if jumlah_hari <= 0:
+        raise HTTPException(status_code=400, detail="Rentang tanggal yang dipilih seluruhnya jatuh pada hari Minggu / hari libur kalender")
+
     if jenis == "Cuti Tahunan":
+        elig = await _emp_cuti_eligibility(emp)
+        if not elig["berhak_cuti_tahunan"]:
+            raise HTTPException(status_code=400, detail=elig["reason"])
         year = d1.year
         kuota = int(emp.get("kuota_cuti_tahunan", 12) or 12)
         used = await _cuti_used_days(pegawai_id, year, "Cuti Tahunan")
@@ -3403,9 +3552,10 @@ async def create_cuti(body: dict, background: BackgroundTasks, user: UserOut = D
         "id": str(uuid.uuid4()),
         "pegawai_id": pegawai_id,
         "jenis": jenis,
-        "tanggal_mulai": body.get("tanggal_mulai", ""),
-        "tanggal_selesai": body.get("tanggal_selesai", ""),
+        "tanggal_mulai": d1.isoformat(),
+        "tanggal_selesai": d2.isoformat(),
         "jumlah_hari": jumlah_hari,
+        "excluded_holidays": day_detail["excluded_holidays"],
         "alasan": body.get("alasan", ""),
         "lampiran_path": body.get("lampiran_path", ""),
         "status": "pending_atasan" if emp.get("atasan_langsung") else "pending_kabid",
@@ -3437,9 +3587,23 @@ async def get_kuota_cuti(emp_id: str, tahun: Optional[int] = None, user: UserOut
     emp = await db.employees.find_one({"id": emp_id}, {"_id": 0})
     if not emp: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     tahun = tahun or datetime.now(timezone.utc).year
-    kuota = int(emp.get("kuota_cuti_tahunan", 12) or 12)
-    used = await _cuti_used_days(emp_id, tahun, "Cuti Tahunan")
-    return {"tahun": tahun, "kuota": kuota, "terpakai": used, "sisa": max(0, kuota - used)}
+    elig = await _emp_cuti_eligibility(emp)
+    kuota = int(emp.get("kuota_cuti_tahunan", 12) or 12) if elig["berhak_cuti_tahunan"] else 0
+    used = await _cuti_used_days(emp_id, tahun, "Cuti Tahunan") if elig["berhak_cuti_tahunan"] else 0
+    libur_sem = await db.calendar_events.find(
+        {"category": "libur_semester", "end_date": {"$gte": f"{tahun}-01-01"}},
+        {"_id": 0, "id": 1, "title": 1, "start_date": 1, "end_date": 1},
+    ).sort("start_date", 1).to_list(20)
+    return {
+        "tahun": tahun,
+        "jabatan": emp.get("jabatan", ""),
+        "berhak_cuti_tahunan": elig["berhak_cuti_tahunan"],
+        "alasan_cuti": elig["reason"],
+        "kuota": kuota,
+        "terpakai": used,
+        "sisa": max(0, kuota - used),
+        "libur_semester": libur_sem,
+    }
 
 
 # ---------- Cuti Email Notifications ----------
@@ -3584,11 +3748,13 @@ async def export_kehadiran(tahun: Optional[int] = None, user: UserOut = Depends(
         c.fill = PatternFill("solid", fgColor="047857")
     for i, e in enumerate(emps, 1):
         row = agg.get(e["id"], {})
-        kuota = int(e.get("kuota_cuti_tahunan", 12) or 12)
+        elig = await _emp_cuti_eligibility(e)
+        kuota = int(e.get("kuota_cuti_tahunan", 12) or 12) if elig["berhak_cuti_tahunan"] else "Libur Semester"
+        sisa = max(0, kuota - row.get("Cuti Tahunan", 0)) if isinstance(kuota, int) else "-"
         per_jenis = [row.get(j, 0) for j in CUTI_JENIS]
         h = hadir.get(e["id"], [0, 0])
         ws.append([i, e.get("nip"), e.get("nama"), e.get("unit"), e.get("jabatan"), h[0], h[1], *per_jenis,
-                   sum(per_jenis), kuota, max(0, kuota - row.get("Cuti Tahunan", 0))])
+                   sum(per_jenis), kuota, sisa])
     for col, w in zip("ABCDEFGHIJKLMNO", [5, 22, 26, 16, 24, 11, 15, 13, 11, 11, 20, 12, 18, 18, 11]):
         ws.column_dimensions[col].width = w
     buf = io.BytesIO()
@@ -3688,16 +3854,17 @@ async def pending_atasan(user: UserOut = Depends(current_user)):
 
 
 def _triwulan_dates(triwulan: str, tahun: int) -> tuple[str, str]:
+    """Hitung rentang tanggal Triwulan Tahun Pelajaran sekolah (Juli tahun awal s/d Juni tahun berikutnya)."""
     tw = (triwulan or "").strip().upper()
     if tw in ("TW1", "1", "Q1"):
-        return f"{tahun}-01-01", f"{tahun}-03-31"
-    if tw in ("TW2", "2", "Q2"):
-        return f"{tahun}-04-01", f"{tahun}-06-30"
-    if tw in ("TW3", "3", "Q3"):
         return f"{tahun}-07-01", f"{tahun}-09-30"
-    if tw in ("TW4", "4", "Q4"):
+    if tw in ("TW2", "2", "Q2"):
         return f"{tahun}-10-01", f"{tahun}-12-31"
-    return f"{tahun}-01-01", f"{tahun}-12-31"
+    if tw in ("TW3", "3", "Q3"):
+        return f"{tahun + 1}-01-01", f"{tahun + 1}-03-31"
+    if tw in ("TW4", "4", "Q4"):
+        return f"{tahun + 1}-04-01", f"{tahun + 1}-06-30"
+    return f"{tahun}-07-01", f"{tahun + 1}-06-30"
 
 
 # ==================== PENILAIAN PEGAWAI ====================
@@ -4714,7 +4881,8 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
 
     now_utc = datetime.now(timezone.utc)
-    tahun = int(body.get("tahun") or now_utc.year)
+    default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
+    tahun = int(body.get("tahun") or default_acad_year)
     triwulan = str(body.get("triwulan") or "").strip().upper()
     t_mulai = str(body.get("tanggal_mulai") or "").strip()
     t_selesai = str(body.get("tanggal_selesai") or "").strip()
@@ -4730,7 +4898,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     if t_mulai and t_selesai and t_mulai > t_selesai:
         raise HTTPException(status_code=400, detail="Tanggal mulai penilaian tidak boleh melebihi tanggal akhir")
 
-    default_periode = f"{tahun} - {triwulan}" if triwulan in ("TW1", "TW2", "TW3", "TW4") else str(tahun)
+    default_periode = f"TA {tahun}/{tahun + 1} - {triwulan}" if triwulan in ("TW1", "TW2", "TW3", "TW4") else f"TA {tahun}/{tahun + 1}"
     periode = (str(body.get("periode") or "").strip()) or default_periode
 
     doc = {
@@ -5155,6 +5323,283 @@ async def _do_weekly_backup(run_id: str):
 @api_router.get("/backups")
 async def list_backups(user: UserOut = Depends(require_admin)):
     return await db.backup_log.find({}, {"_id": 0}).sort("started_at", -1).limit(20).to_list(20)
+
+
+# ==================== KALENDER AKADEMIK & GOOGLE CALENDAR ====================
+CALENDAR_CATEGORIES = {"libur_nasional", "libur_akademik", "libur_semester", "jadwal_akademik"}
+
+
+def _ics_unescape(val: str) -> str:
+    return val.replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").strip()
+
+
+def _parse_ics_dt(raw: str) -> tuple[str, bool]:
+    """Return (YYYY-MM-DD, is_all_day) from ICS DTSTART/DTEND value."""
+    s = (raw or "").strip()
+    m_date = re.match(r"^(\d{4})(\d{2})(\d{2})$", s)
+    if m_date:
+        return f"{m_date.group(1)}-{m_date.group(2)}-{m_date.group(3)}", True
+    m_dt = re.match(r"^(\d{4})(\d{2})(\d{2})T", s)
+    if m_dt:
+        return f"{m_dt.group(1)}-{m_dt.group(2)}-{m_dt.group(3)}", False
+    return "", False
+
+
+def _infer_calendar_category(title: str, default_cat: str) -> str:
+    low = (title or "").lower()
+    if any(k in low for k in ("libur semester", "kenaikan kelas", "libur kenaikan", "pembagian rapor", "akhir tahun pelajaran")):
+        return "libur_semester"
+    return default_cat
+
+
+def _parse_ics_events(ics_text: str, default_cat: str, cal_id: str, cal_name: str) -> list[dict]:
+    unfolded = re.sub(r"\r?\n[ \t]", "", ics_text or "")
+    events = []
+    cur = None
+    for raw_line in unfolded.splitlines():
+        line = raw_line.strip()
+        if line == "BEGIN:VEVENT":
+            cur = {}
+        elif line == "END:VEVENT":
+            if cur and cur.get("title") and cur.get("start_date"):
+                s_date = cur["start_date"]
+                e_date = cur.get("end_date") or s_date
+                if cur.get("all_day") and e_date > s_date:
+                    try:
+                        e_date = (datetime.fromisoformat(e_date).date() - timedelta(days=1)).isoformat()
+                    except Exception:
+                        pass
+                if e_date < s_date:
+                    e_date = s_date
+                cat = _infer_calendar_category(cur["title"], default_cat)
+                events.append({
+                    "external_uid": cur.get("uid") or hashlib.sha1(f"{cal_id}:{s_date}:{cur['title']}".encode()).hexdigest()[:16],
+                    "calendar_id": cal_id,
+                    "calendar_name": cal_name,
+                    "title": cur["title"],
+                    "description": cur.get("description", ""),
+                    "start_date": s_date,
+                    "end_date": e_date,
+                    "category": cat,
+                    "source": "google_ical",
+                    "all_day": bool(cur.get("all_day", True)),
+                })
+            cur = None
+        elif cur is not None and ":" in line:
+            k_part, v_part = line.split(":", 1)
+            k_name = k_part.split(";", 1)[0].upper()
+            if k_name == "UID":
+                cur["uid"] = v_part.strip()
+            elif k_name == "SUMMARY":
+                cur["title"] = _ics_unescape(v_part)
+            elif k_name == "DESCRIPTION":
+                cur["description"] = _ics_unescape(v_part)[:500]
+            elif k_name == "DTSTART":
+                d_str, is_all = _parse_ics_dt(v_part)
+                if d_str:
+                    cur["start_date"] = d_str
+                    cur["all_day"] = is_all or ("VALUE=DATE" in k_part.upper())
+            elif k_name == "DTEND":
+                d_str, _ = _parse_ics_dt(v_part)
+                if d_str:
+                    cur["end_date"] = d_str
+    return events
+
+
+async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
+    cal_id = str(cal.get("id") or uuid.uuid4().hex[:8])
+    cal_name = str(cal.get("name") or "Google Calendar").strip()
+    target = str(cal.get("url_or_id") or "").strip()
+    default_cat = cal.get("category") if cal.get("category") in CALENDAR_CATEGORIES else "jadwal_akademik"
+    if not target:
+        return []
+
+    # Support Google Calendar embed URLs cleanly by extracting ?src=
+    if "calendar.google.com/calendar/embed" in target and "src=" in target:
+        from urllib.parse import parse_qs
+        qs = parse_qs(urlparse(target).query)
+        if qs.get("src"):
+            target = qs["src"][0]
+
+    # Case 1: Direct .ics URL (Public or Secret Google iCal URL)
+    if target.lower().startswith(("http://", "https://")):
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as hc:
+            r = await hc.get(target)
+        r.raise_for_status()
+        return _parse_ics_events(r.text, default_cat, cal_id, cal_name)
+
+    # Case 2: Google Calendar ID + optional API Key
+    if api_key:
+        now_utc = datetime.now(timezone.utc)
+        t_min = (now_utc - timedelta(days=365)).strftime("%Y-%m-%dT00:00:00Z")
+        t_max = (now_utc + timedelta(days=540)).strftime("%Y-%m-%dT23:59:59Z")
+        url = f"https://www.googleapis.com/calendar/v3/calendars/{quote(target, safe='')}/events"
+        async with httpx.AsyncClient(timeout=20) as hc:
+            r = await hc.get(url, params={"key": api_key, "singleEvents": "true", "maxResults": 500, "timeMin": t_min, "timeMax": t_max})
+        r.raise_for_status()
+        items = r.json().get("items") or []
+        out = []
+        for it in items:
+            s_obj = it.get("start") or {}
+            e_obj = it.get("end") or {}
+            s_date = (s_obj.get("date") or (s_obj.get("dateTime") or "")[:10])
+            e_date = (e_obj.get("date") or (e_obj.get("dateTime") or "")[:10]) or s_date
+            all_day = bool(s_obj.get("date"))
+            if all_day and e_date > s_date:
+                try:
+                    e_date = (datetime.fromisoformat(e_date).date() - timedelta(days=1)).isoformat()
+                except Exception:
+                    pass
+            title = (it.get("summary") or "").strip()
+            if title and s_date:
+                out.append({
+                    "external_uid": it.get("id") or uuid.uuid4().hex[:12],
+                    "calendar_id": cal_id,
+                    "calendar_name": cal_name,
+                    "title": title,
+                    "description": (it.get("description") or "")[:500],
+                    "start_date": s_date,
+                    "end_date": e_date if e_date >= s_date else s_date,
+                    "category": _infer_calendar_category(title, default_cat),
+                    "source": "google_api",
+                    "all_day": all_day,
+                })
+        return out
+
+    # Case 3: Public Google Calendar ID without API key -> try public iCal feed
+    pub_ics = f"https://calendar.google.com/calendar/ical/{quote(target, safe='')}/public/basic.ics"
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as hc:
+        r = await hc.get(pub_ics)
+    r.raise_for_status()
+    return _parse_ics_events(r.text, default_cat, cal_id, cal_name)
+
+
+@api_router.get("/calendar/sources")
+async def get_calendar_sources(user: UserOut = Depends(require_admin)):
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    return {
+        "google_calendars": st.get("google_calendars") or [],
+        "google_calendar_api_key_set": bool(st.get("google_calendar_api_key")),
+    }
+
+
+@api_router.put("/calendar/sources")
+async def put_calendar_sources(body: dict, user: UserOut = Depends(require_admin)):
+    cals = []
+    for raw in (body.get("google_calendars") or []):
+        if not isinstance(raw, dict):
+            continue
+        url_or_id = str(raw.get("url_or_id") or "").strip()
+        if not url_or_id:
+            continue
+        cat = raw.get("category") if raw.get("category") in CALENDAR_CATEGORIES else "jadwal_akademik"
+        cals.append({
+            "id": str(raw.get("id") or uuid.uuid4().hex[:8]),
+            "name": str(raw.get("name") or "Kalender Sekolah").strip(),
+            "url_or_id": url_or_id,
+            "category": cat,
+            "enabled": bool(raw.get("enabled", True)),
+        })
+    update = {"google_calendars": cals}
+    if "google_calendar_api_key" in body and body["google_calendar_api_key"] not in (None, "********"):
+        update["google_calendar_api_key"] = str(body["google_calendar_api_key"]).strip()
+    await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
+    return {"google_calendars": cals, "ok": True}
+
+
+@api_router.post("/calendar/sync")
+async def sync_google_calendars(body: dict = None, user: UserOut = Depends(require_admin)):
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    cals = st.get("google_calendars") or []
+    api_key = (st.get("google_calendar_api_key") or "").strip()
+    target_id = (body or {}).get("calendar_id")
+    selected = [c for c in cals if c.get("enabled", True) and (not target_id or c.get("id") == target_id)]
+    if not selected:
+        raise HTTPException(status_code=400, detail="Belum ada sumber Google Calendar aktif. Tambahkan URL iCal / Calendar ID terlebih dahulu.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    synced_count = 0
+    errors = []
+    for cal in selected:
+        try:
+            evs = await _fetch_google_calendar_events(cal, api_key)
+            for ev in evs:
+                await db.calendar_events.update_one(
+                    {"calendar_id": cal["id"], "external_uid": ev["external_uid"]},
+                    {"$set": {**ev, "synced_at": now_iso}, "$setOnInsert": {"id": str(uuid.uuid4()), "created_at": now_iso}},
+                    upsert=True,
+                )
+                synced_count += 1
+        except Exception as ex:
+            logger.error(f"Google Calendar sync error ({cal.get('name')}): {ex}")
+            errors.append(f"{cal.get('name')}: {ex}")
+
+    return {"synced_events": synced_count, "calendars": len(selected), "errors": errors}
+
+
+@api_router.get("/calendar/events")
+async def list_calendar_events(
+    bulan: Optional[int] = None,
+    tahun: Optional[int] = None,
+    category: Optional[str] = None,
+    tanggal_mulai: Optional[str] = None,
+    tanggal_selesai: Optional[str] = None,
+    user: UserOut = Depends(current_user),
+):
+    q: dict = {}
+    if category and category in CALENDAR_CATEGORIES:
+        q["category"] = category
+    if tanggal_mulai and tanggal_selesai:
+        q["start_date"] = {"$lte": tanggal_selesai}
+        q["end_date"] = {"$gte": tanggal_mulai}
+    elif tahun and bulan:
+        last_d = calendar.monthrange(int(tahun), int(bulan))[1]
+        s_str = f"{int(tahun)}-{int(bulan):02d}-01"
+        e_str = f"{int(tahun)}-{int(bulan):02d}-{last_d:02d}"
+        q["start_date"] = {"$lte": e_str}
+        q["end_date"] = {"$gte": s_str}
+    elif tahun:
+        q["start_date"] = {"$lte": f"{int(tahun)}-12-31"}
+        q["end_date"] = {"$gte": f"{int(tahun)}-01-01"}
+    return await db.calendar_events.find(q, {"_id": 0}).sort("start_date", 1).to_list(2000)
+
+
+@api_router.post("/calendar/events")
+async def create_calendar_event(body: dict, user: UserOut = Depends(require_admin)):
+    title = (body.get("title") or "").strip()
+    s_date = (body.get("start_date") or "").strip()
+    e_date = (body.get("end_date") or s_date).strip()
+    cat = body.get("category") if body.get("category") in CALENDAR_CATEGORIES else "jadwal_akademik"
+    if not title or not re.match(r"^\d{4}-\d{2}-\d{2}$", s_date) or not re.match(r"^\d{4}-\d{2}-\d{2}$", e_date):
+        raise HTTPException(status_code=400, detail="Judul & format tanggal (YYYY-MM-DD) wajib diisi")
+    if e_date < s_date:
+        raise HTTPException(status_code=400, detail="Tanggal selesai tidak boleh sebelum tanggal mulai")
+    doc = {
+        "id": str(uuid.uuid4()),
+        "external_uid": "",
+        "calendar_id": "manual",
+        "calendar_name": "Kalender Sekolah",
+        "title": title,
+        "description": (body.get("description") or "").strip(),
+        "start_date": s_date,
+        "end_date": e_date,
+        "category": cat,
+        "source": "manual",
+        "all_day": True,
+        "created_by": user.user_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.calendar_events.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.delete("/calendar/events/{ev_id}")
+async def delete_calendar_event(ev_id: str, user: UserOut = Depends(require_admin)):
+    res = await db.calendar_events.delete_one({"id": ev_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Agenda kalender tidak ditemukan")
+    return {"ok": True}
 
 
 @api_router.post("/backups/run-now")

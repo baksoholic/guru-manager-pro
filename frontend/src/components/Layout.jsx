@@ -19,6 +19,7 @@ const navItems = [
   { to: "/presensi", label: "Presensi", icon: Fingerprint, testid: "nav-presensi", roles: ["admin", "kabid_sdm"] },
   { to: "/penilaian", label: "Penilaian", icon: Star, testid: "nav-penilaian", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin"], atasanOnly: ["keuangan", "kabid_keuangan", "admin"] },
   { to: "/pengumuman", label: "Pengumuman", icon: Megaphone, testid: "nav-pengumuman", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
+  { to: "/kalender", label: "Kalender Akademik", icon: CalendarBlank, testid: "nav-kalender", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
   { to: "/rekap", label: "Rekap Gaji", icon: Files, testid: "nav-rekap", roles: ["keuangan", "kabid_sdm", "kabid_keuangan"] },
   { to: "/analytics", label: "Analytics SDM", icon: ChartLine, testid: "nav-analytics", roles: ["kabid_sdm"] },
   { to: "/pengguna", label: "Pengguna", icon: UserGear, testid: "nav-pengguna", roles: ["kabid_sdm"] },

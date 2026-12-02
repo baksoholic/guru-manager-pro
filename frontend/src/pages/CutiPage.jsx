@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, CheckCircle, X, ClockClockwise, DownloadSimple, Trash } from "@phosphor-icons/react";
+import { Plus, CheckCircle, X, ClockClockwise, DownloadSimple, Trash, FloppyDisk, CalendarBlank } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const JENIS = ["Cuti Tahunan", "Cuti Sakit", "Izin Sakit", "Izin Keperluan Pribadi", "Izin Lainnya"];
@@ -26,27 +26,85 @@ export default function CutiPage() {
   const canApproveKabid = ["admin", "kabid_sdm"].includes(user?.role);
   const [items, setItems] = useState([]);
   const [pendingAtasan, setPendingAtasan] = useState([]);
+  const [kuotaInfo, setKuotaInfo] = useState(null);
+  const [dayDetail, setDayDetail] = useState(null);
+  const [policyCfg, setPolicyCfg] = useState({ policy: "jabatan_tertentu", jabatan_cuti_tahunan: [], jabatans: [], configured: false });
+  const [savingPolicy, setSavingPolicy] = useState(false);
   const [form, setForm] = useState({ jenis: "Cuti Tahunan", tanggal_mulai: "", tanggal_selesai: "", jumlah_hari: 1, alasan: "" });
 
   const load = async () => {
-    const [c, p] = await Promise.all([
+    const reqs = [
       api.get("/cuti"),
       user?.employee_id ? api.get("/cuti/pending-atasan").catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
-    ]);
+      user?.employee_id ? api.get(`/employees/${user.employee_id}/kuota-cuti`).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+      canApproveKabid ? api.get("/cuti/policy").catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+    ];
+    const [c, p, kq, pol] = await Promise.all(reqs);
     setItems(c.data);
     setPendingAtasan(p.data);
+    if (kq.data) {
+      setKuotaInfo(kq.data);
+      if (kq.data.berhak_cuti_tahunan === false) {
+        setForm(f => f.jenis === "Cuti Tahunan" ? { ...f, jenis: "Izin Keperluan Pribadi" } : f);
+      }
+    }
+    if (pol.data) setPolicyCfg(pol.data);
     window.dispatchEvent(new Event("cuti-changed"));
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
-  const setTanggal = (k, v) => setForm(f => {
-    const n = { ...f, [k]: v };
-    if (n.tanggal_mulai && n.tanggal_selesai) {
-      const d = Math.round((new Date(n.tanggal_selesai) - new Date(n.tanggal_mulai)) / 86400000) + 1;
-      n.jumlah_hari = d > 0 ? d : 0;
+  const setTanggal = (k, v) => {
+    setForm(f => {
+      const n = { ...f, [k]: v };
+      if (n.tanggal_mulai && n.tanggal_selesai) {
+        const d = Math.round((new Date(n.tanggal_selesai) - new Date(n.tanggal_mulai)) / 86400000) + 1;
+        n.jumlah_hari = d > 0 ? d : 0;
+        if (n.tanggal_selesai >= n.tanggal_mulai) {
+          api.get("/cuti/count-days", { params: { tanggal_mulai: n.tanggal_mulai, tanggal_selesai: n.tanggal_selesai } })
+            .then(({ data }) => {
+              setDayDetail(data);
+              setForm(prev => ({ ...prev, jumlah_hari: data.jumlah_hari }));
+            })
+            .catch(() => setDayDetail(null));
+        } else {
+          setDayDetail(null);
+        }
+      }
+      return n;
+    });
+  };
+
+  const togglePolicyJabatan = (jab) => {
+    setPolicyCfg(prev => {
+      const exists = prev.jabatan_cuti_tahunan.includes(jab);
+      return {
+        ...prev,
+        jabatan_cuti_tahunan: exists
+          ? prev.jabatan_cuti_tahunan.filter(j => j !== jab)
+          : [...prev.jabatan_cuti_tahunan, jab],
+      };
+    });
+  };
+
+  const savePolicy = async () => {
+    setSavingPolicy(true);
+    try {
+      const { data } = await api.put("/cuti/policy", {
+        policy: policyCfg.policy,
+        jabatan_cuti_tahunan: policyCfg.jabatan_cuti_tahunan,
+      });
+      setPolicyCfg(data);
+      toast.success("Kebijakan hak Cuti Tahunan per jabatan tersimpan");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal menyimpan aturan cuti");
+    } finally {
+      setSavingPolicy(false);
     }
-    return n;
-  });
+  };
+
+  const allowedJenis = kuotaInfo?.berhak_cuti_tahunan === false
+    ? JENIS.filter(j => j !== "Cuti Tahunan")
+    : JENIS;
 
   const submit = async () => {
     if (!form.tanggal_mulai || !form.tanggal_selesai) return toast.error("Tanggal wajib diisi");
@@ -116,20 +174,87 @@ export default function CutiPage() {
       {(isPegawai || user?.employee_id) && (
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Ajukan Cuti / Izin</p>
+          {kuotaInfo && kuotaInfo.berhak_cuti_tahunan === false && (
+            <div className="mb-4 p-3.5 rounded-sm border border-amber-200 bg-amber-50/70 text-xs text-amber-950 space-y-1.5">
+              <p className="font-semibold flex items-center gap-1.5">
+                <CalendarBlank size={15} weight="bold" className="text-amber-700" />
+                Hak Libur Pendidik: Libur Semester &amp; Kenaikan Kelas
+              </p>
+              <p>{kuotaInfo.alasan_cuti}. Pengajuan Cuti Sakit dan Izin tetap dapat dilakukan di bawah.</p>
+              {kuotaInfo.libur_semester?.length > 0 && (
+                <div className="pt-1 flex flex-wrap gap-2">
+                  {kuotaInfo.libur_semester.slice(0, 4).map(ev => (
+                    <span key={ev.id} className="px-2 py-0.5 bg-white border border-amber-200 rounded-sm font-mono text-[11px]">
+                      {ev.title}: {ev.start_date}{ev.end_date && ev.end_date !== ev.start_date ? ` s/d ${ev.end_date}` : ""}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-3">
             <div>
               <Label className="text-xs mb-1.5 block">Jenis</Label>
               <Select value={form.jenis} onValueChange={v => setForm({...form, jenis: v})}>
                 <SelectTrigger data-testid="cuti-jenis" className="rounded-sm h-9"><SelectValue /></SelectTrigger>
-                <SelectContent>{JENIS.map(j => <SelectItem key={j} value={j}>{j}</SelectItem>)}</SelectContent>
+                <SelectContent>{allowedJenis.map(j => <SelectItem key={j} value={j}>{j}</SelectItem>)}</SelectContent>
               </Select>
             </div>
             <div><Label className="text-xs mb-1.5 block">Tanggal Mulai</Label><Input data-testid="cuti-mulai" type="date" value={form.tanggal_mulai} onChange={e => setTanggal("tanggal_mulai", e.target.value)} className="rounded-sm h-9" /></div>
             <div><Label className="text-xs mb-1.5 block">Tanggal Selesai</Label><Input data-testid="cuti-selesai" type="date" value={form.tanggal_selesai} onChange={e => setTanggal("tanggal_selesai", e.target.value)} className="rounded-sm h-9" /></div>
-            <div><Label className="text-xs mb-1.5 block">Jumlah Hari</Label><Input data-testid="cuti-jumlah-hari" type="number" readOnly value={form.jumlah_hari} className="rounded-sm h-9 font-mono bg-slate-50" /></div>
+            <div><Label className="text-xs mb-1.5 block">Jumlah Hari Kerja</Label><Input data-testid="cuti-jumlah-hari" type="number" readOnly value={form.jumlah_hari} className="rounded-sm h-9 font-mono bg-slate-50" /></div>
           </div>
+          {dayDetail && (dayDetail.excluded_sundays > 0 || dayDetail.excluded_holidays?.length > 0) && (
+            <p className="text-[11px] font-mono text-[#047857] mb-3">
+              Dihitung {dayDetail.jumlah_hari} hari kerja (otomatis mengecualikan {dayDetail.excluded_sundays} hari Minggu
+              {dayDetail.excluded_holidays?.length > 0 ? ` + ${dayDetail.excluded_holidays.length} hari libur kalender: ${dayDetail.excluded_holidays.map(h => h.title).join(", ")}` : ""}).
+            </p>
+          )}
           <div className="mb-3"><Label className="text-xs mb-1.5 block">Alasan</Label><Textarea rows={2} data-testid="cuti-alasan" value={form.alasan} onChange={e => setForm({...form, alasan: e.target.value})} className="rounded-sm" /></div>
           <Button data-testid="cuti-submit" onClick={submit} className="rounded-sm bg-[#047857] hover:bg-[#065F46]"><Plus size={14} weight="bold" className="mr-2" /> Ajukan</Button>
+        </Card>
+      )}
+
+      {canApproveKabid && (
+        <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
+          <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
+            <div>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Kebijakan Cuti Tahunan</p>
+              <h3 className="font-display text-lg font-bold">Pengaturan Jabatan Penerima Hak Cuti Tahunan</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Guru/pendidik yang tidak dicentang mengikuti <strong>Libur Semester &amp; Kenaikan Kelas</strong> pada Kalender Akademik dan tidak memiliki jatah Cuti Tahunan.
+              </p>
+            </div>
+            <Select value={policyCfg.policy} onValueChange={v => setPolicyCfg(p => ({ ...p, policy: v }))}>
+              <SelectTrigger className="w-56 rounded-sm h-9 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="jabatan_tertentu">Hanya Jabatan Tertentu</SelectItem>
+                <SelectItem value="semua">Semua Jabatan Berhak</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {policyCfg.policy === "jabatan_tertentu" && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 mb-4">
+              {(policyCfg.jabatans || []).map(jab => {
+                const checked = policyCfg.jabatan_cuti_tahunan.includes(jab);
+                return (
+                  <label key={jab} className={`flex items-center gap-2 p-2.5 rounded-sm border text-xs cursor-pointer transition-colors ${checked ? "border-[#047857] bg-emerald-50/50 text-emerald-950 font-medium" : "border-slate-200 text-slate-600"}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => togglePolicyJabatan(jab)}
+                      className="h-4 w-4 rounded-sm border-slate-300 text-[#047857]"
+                    />
+                    <span className="truncate" title={jab}>{jab}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <Button size="sm" onClick={savePolicy} disabled={savingPolicy} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white" data-testid="save-cuti-policy-btn">
+            <FloppyDisk size={14} weight="bold" className="mr-1.5" />
+            {savingPolicy ? "Menyimpan..." : "Simpan Aturan Cuti Tahunan"}
+          </Button>
         </Card>
       )}
 

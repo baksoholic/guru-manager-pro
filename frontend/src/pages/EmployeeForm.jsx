@@ -236,6 +236,19 @@ export default function EmployeeForm() {
               <Field label="Kuota Cuti Tahunan (hari)">
                 <Input type="number" min={0} value={form.kuota_cuti_tahunan ?? 12} onChange={e => set("kuota_cuti_tahunan", parseInt(e.target.value) || 0)} className="rounded-sm font-mono" data-testid="input-kuota" />
               </Field>
+              <Field label="Hak Cuti Tahunan (Override)">
+                <Select
+                  value={form.berhak_cuti_tahunan === true ? "yes" : form.berhak_cuti_tahunan === false ? "no" : "auto"}
+                  onValueChange={v => set("berhak_cuti_tahunan", v === "yes" ? true : v === "no" ? false : null)}
+                >
+                  <SelectTrigger className="rounded-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Otomatis Ikuti Aturan Jabatan</SelectItem>
+                    <SelectItem value="yes">Berhak Cuti Tahunan</SelectItem>
+                    <SelectItem value="no">Tidak Berhak (Ikuti Libur Semester)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
             </div>
             {settings.custom_employee_fields?.length > 0 && (
               <div className="mt-6 pt-6 border-t border-slate-100">
