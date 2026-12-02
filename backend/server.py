@@ -1841,7 +1841,7 @@ async def get_settings(user: UserOut = Depends(current_user)):
         "smtp_configured": _cfg_has_email(await _get_email_cfg()),
         "payroll_cutoff_start_day": int(s.get("payroll_cutoff_start_day") or 21),
         "payroll_cutoff_end_day": int(s.get("payroll_cutoff_end_day") or 20),
-        "payroll_cutoff_mode": s.get("payroll_cutoff_mode") or "curr_to_next",
+        "payroll_cutoff_mode": s.get("payroll_cutoff_mode") or "prev_to_curr",
         "google_calendars": s.get("google_calendars") or [],
         "google_calendar_api_key": "********" if s.get("google_calendar_api_key") else "",
         "google_calendar_api_key_set": bool(s.get("google_calendar_api_key")),
@@ -2223,19 +2223,19 @@ def _compute_default_payroll_period(bulan: int, tahun: int, s: dict) -> tuple[st
     from datetime import date as _date
     start_day = max(1, min(31, int(s.get("payroll_cutoff_start_day") or 21)))
     end_day = max(1, min(31, int(s.get("payroll_cutoff_end_day") or 20)))
-    mode = s.get("payroll_cutoff_mode") or "curr_to_next"
+    mode = s.get("payroll_cutoff_mode") or "prev_to_curr"
     if mode == "calendar_month":
         last_d = calendar.monthrange(tahun, bulan)[1]
         d1 = _date(tahun, bulan, 1)
         d2 = _date(tahun, bulan, last_d)
-    elif mode == "prev_to_curr":
-        pm, py = (bulan - 1, tahun) if bulan > 1 else (12, tahun - 1)
-        d1 = _date(py, pm, min(start_day, calendar.monthrange(py, pm)[1]))
-        d2 = _date(tahun, bulan, min(end_day, calendar.monthrange(tahun, bulan)[1]))
-    else:  # curr_to_next: tanggal 21 bulan ini s/d tanggal 20 bulan berikutnya
+    elif mode == "curr_to_next":
         nm, ny = (bulan + 1, tahun) if bulan < 12 else (1, tahun + 1)
         d1 = _date(tahun, bulan, min(start_day, calendar.monthrange(tahun, bulan)[1]))
         d2 = _date(ny, nm, min(end_day, calendar.monthrange(ny, nm)[1]))
+    else:  # prev_to_curr (default): tanggal 21 bulan lalu s/d tanggal 20 bulan ini (mis. Nov = 21 Okt - 20 Nov)
+        pm, py = (bulan - 1, tahun) if bulan > 1 else (12, tahun - 1)
+        d1 = _date(py, pm, min(start_day, calendar.monthrange(py, pm)[1]))
+        d2 = _date(tahun, bulan, min(end_day, calendar.monthrange(tahun, bulan)[1]))
     return d1.isoformat(), d2.isoformat(), mode, start_day, end_day
 
 
@@ -3360,12 +3360,22 @@ async def startup():
             "aspek_penilaian": DEFAULT_ASPEK,
             "jam_masuk_jabatan": {},
             "qris_path": "",
+            "payroll_cutoff_mode": "prev_to_curr",
+            "payroll_cutoff_start_day": 21,
+            "payroll_cutoff_end_day": 20,
+            "payroll_cutoff_migrated_v2": True,
         })
-    elif app_st.get("institution_name") == "HRMS Institusi" or app_st.get("brand_color") == "#002FA7":
-        await db.settings.update_one({"_id": "app"}, {"$set": {
-            "institution_name": DEFAULT_INSTITUTION_NAME,
-            "brand_color": DEFAULT_BRAND_COLOR,
-        }})
+    else:
+        st_updates = {}
+        if app_st.get("institution_name") == "HRMS Institusi" or app_st.get("brand_color") == "#002FA7":
+            st_updates["institution_name"] = DEFAULT_INSTITUTION_NAME
+            st_updates["brand_color"] = DEFAULT_BRAND_COLOR
+        if not app_st.get("payroll_cutoff_migrated_v2"):
+            if app_st.get("payroll_cutoff_mode") in (None, "", "curr_to_next"):
+                st_updates["payroll_cutoff_mode"] = "prev_to_curr"
+            st_updates["payroll_cutoff_migrated_v2"] = True
+        if st_updates:
+            await db.settings.update_one({"_id": "app"}, {"$set": st_updates})
     await db.fingerspot_logs.create_index([("pin", 1), ("attlog", 1), ("cloud_id", 1)], unique=True)
     await db.fingerspot_logs.create_index([("tanggal", -1)])
     if FINGERSPOT_API_KEY and not (app_st or {}).get("fingerspot_api_key"):

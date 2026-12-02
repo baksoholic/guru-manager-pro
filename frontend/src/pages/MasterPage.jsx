@@ -454,15 +454,15 @@ function InstitutionSettings() {
           <div>
             <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Pola Cutoff Bulanan</Label>
             <Select
-              value={form.payroll_cutoff_mode || "curr_to_next"}
+              value={form.payroll_cutoff_mode || "prev_to_curr"}
               onValueChange={(v) => setForm({ ...form, payroll_cutoff_mode: v })}
             >
               <SelectTrigger className="rounded-sm bg-white">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="curr_to_next">Tgl Awal Bulan Ini s/d Tgl Akhir Bulan Berikutnya (21 → 20)</SelectItem>
-                <SelectItem value="prev_to_curr">Tgl Awal Bulan Lalu s/d Tgl Akhir Bulan Ini</SelectItem>
+                <SelectItem value="prev_to_curr">Tgl Awal Bulan Lalu s/d Tgl Akhir Bulan Ini (Contoh Nov: 21 Okt → 20 Nov)</SelectItem>
+                <SelectItem value="curr_to_next">Tgl Awal Bulan Ini s/d Tgl Akhir Bulan Berikutnya (Contoh Nov: 21 Nov → 20 Des)</SelectItem>
                 <SelectItem value="calendar_month">Bulan Kalender Penuh (Tgl 1 s/d Akhir Bulan)</SelectItem>
               </SelectContent>
             </Select>
