@@ -124,19 +124,31 @@ export default function EmployeeList() {
     } catch { toast.error("Gagal menghapus"); }
   };
 
-  const exportFile = (fmt) => {
-    const params = new URLSearchParams();
-    if (statusFilter !== "all") params.set("status_aktif", statusFilter);
-    if (unitFilter !== "all") params.set("unit", unitFilter);
-    if (statusKepegawaianFilter !== "all") params.set("status_kepegawaian", statusKepegawaianFilter);
-    if (jabatanFilter !== "all") params.set("jabatan", jabatanFilter);
-    if (q.trim()) params.set("q", q.trim());
-    const qs = params.toString();
-    const url = `${BACKEND_URL}/api/employees/export/${fmt}${qs ? `?${qs}` : ""}`;
-    window.open(url, "_blank");
+  const exportFile = async (fmt) => {
+    try {
+      const params = {};
+      if (statusFilter !== "all") params.status_aktif = statusFilter;
+      if (unitFilter !== "all") params.unit = unitFilter;
+      if (statusKepegawaianFilter !== "all") params.status_kepegawaian = statusKepegawaianFilter;
+      if (jabatanFilter !== "all") params.jabatan = jabatanFilter;
+      if (q.trim()) params.q = q.trim();
+      const res = await api.get(`/employees/export/${fmt}`, { params, responseType: "blob" });
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `data_pegawai.${fmt}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengunduh file export");
+    }
   };
 
-  const isAdmin = ["admin", "kabid_sdm"].includes(user?.role);
+  const isUnitScoped = user?.employee_scope === "unit" && Boolean(user?.unit);
+  const canEditEmployees = ["admin", "kabid_sdm"].includes(user?.role) || Boolean(user?.can_edit_employees);
+  const canDelete = ["admin", "kabid_sdm"].includes(user?.role);
 
   const toggle = (id) => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const allFilteredSelected = filtered.length > 0 && filtered.every(e => selected.has(e.id));
@@ -163,7 +175,14 @@ export default function EmployeeList() {
         <div>
           <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 002 — Direktori</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Data Pegawai</h1>
-          <p className="text-slate-600 mt-2 tabular"><span className="font-mono text-sm">{filtered.length}</span> dari <span className="font-mono text-sm">{items.length}</span> pegawai</p>
+          <p className="text-slate-600 mt-2 tabular flex items-center gap-2 flex-wrap">
+            <span><span className="font-mono text-sm">{filtered.length}</span> dari <span className="font-mono text-sm">{items.length}</span> pegawai</span>
+            {isUnitScoped && (
+              <Badge variant="outline" className="rounded-sm border-[#047857] text-[#047857] bg-emerald-50/70 font-mono text-[10px] uppercase">
+                Unit: {user.unit}{!canEditEmployees ? " · Hanya Lihat" : ""}
+              </Badge>
+            )}
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <DropdownMenu>
@@ -181,8 +200,8 @@ export default function EmployeeList() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          {isAdmin && <ImportCsvDialog onDone={load} />}
-          {isAdmin && (
+          {canEditEmployees && <ImportCsvDialog onDone={load} />}
+          {canEditEmployees && (
             <Button data-testid="add-employee-btn" onClick={() => navigate("/pegawai/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
               <Plus size={16} weight="bold" className="mr-2" /> Tambah Pegawai
             </Button>
@@ -190,7 +209,7 @@ export default function EmployeeList() {
         </div>
       </div>
 
-      {isAdmin && selected.size > 0 && (
+      {canEditEmployees && selected.size > 0 && (
         <div data-testid="bulk-status-bar" className="flex flex-wrap items-center gap-3 mb-4 p-3 rounded-sm bg-[#047857] text-white">
           <span className="text-sm font-medium" data-testid="bulk-selected-count">{selected.size} pegawai dipilih</span>
           <span className="text-xs text-emerald-100">Ubah status kepegawaian ke:</span>
@@ -254,12 +273,15 @@ export default function EmployeeList() {
             <span className="inline-flex items-center gap-1.5 text-[10px] font-mono tracking-[0.15em] uppercase text-slate-500 mr-1">
               <Funnel size={13} weight="bold" /> Filter:
             </span>
-            <Select value={unitFilter} onValueChange={setUnitFilter}>
+            <Select value={isUnitScoped ? user.unit : unitFilter} onValueChange={setUnitFilter} disabled={isUnitScoped}>
               <SelectTrigger data-testid="filter-unit" className="rounded-sm h-9 w-full sm:w-52 text-xs border-slate-200">
                 <SelectValue placeholder="Semua Unit Kerja" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">Semua Unit Kerja</SelectItem>
+                {!isUnitScoped && <SelectItem value="all">Semua Unit Kerja</SelectItem>}
+                {isUnitScoped && !unitOptions.includes(user.unit) && (
+                  <SelectItem value={user.unit}>{user.unit}</SelectItem>
+                )}
                 {unitOptions.map(u => (
                   <SelectItem key={u} value={u}>{u}</SelectItem>
                 ))}
@@ -308,7 +330,7 @@ export default function EmployeeList() {
           <Table>
             <TableHeader>
               <TableRow className="border-[#E4E4E7] bg-slate-50/80 hover:bg-slate-50/80">
-                {isAdmin && (
+                {canEditEmployees && (
                   <TableHead className="w-10">
                     <Checkbox data-testid="select-all" checked={allFilteredSelected} onCheckedChange={toggleAll} className="border-slate-400 data-[state=checked]:bg-[#047857] data-[state=checked]:border-[#047857]" />
                   </TableHead>
@@ -326,12 +348,12 @@ export default function EmployeeList() {
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow><TableCell colSpan={isAdmin ? 10 : 9} className="text-center py-16 text-slate-500 font-mono text-xs">Memuat data...</TableCell></TableRow>
+                <TableRow><TableCell colSpan={canEditEmployees ? 10 : 9} className="text-center py-16 text-slate-500 font-mono text-xs">Memuat data...</TableCell></TableRow>
               ) : filtered.length === 0 ? (
-                <TableRow><TableCell colSpan={isAdmin ? 10 : 9} className="text-center py-16 text-slate-500 font-mono text-xs">Tidak ada pegawai.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={canEditEmployees ? 10 : 9} className="text-center py-16 text-slate-500 font-mono text-xs">Tidak ada pegawai.</TableCell></TableRow>
               ) : filtered.map((e, i) => (
                 <TableRow key={e.id} data-testid={`row-${e.nip}`} className="border-[#E4E4E7] hover:bg-slate-50">
-                  {isAdmin && (
+                  {canEditEmployees && (
                     <TableCell>
                       <Checkbox data-testid={`select-${e.nip}`} checked={selected.has(e.id)} onCheckedChange={() => toggle(e.id)} className="border-slate-400 data-[state=checked]:bg-[#047857] data-[state=checked]:border-[#047857]" />
                     </TableCell>
@@ -372,15 +394,15 @@ export default function EmployeeList() {
                       <Button data-testid={`view-${e.nip}`} size="sm" variant="ghost" onClick={() => navigate(`/pegawai/${e.id}`)} className="h-8 w-8 p-0 rounded-sm">
                         <Eye size={15} weight="bold" />
                       </Button>
-                      {isAdmin && (
-                        <>
-                          <Button data-testid={`edit-${e.nip}`} size="sm" variant="ghost" onClick={() => navigate(`/pegawai/${e.id}/edit`)} className="h-8 w-8 p-0 rounded-sm">
-                            <PencilSimple size={15} weight="bold" />
-                          </Button>
-                          <Button data-testid={`delete-${e.nip}`} size="sm" variant="ghost" onClick={() => setToDelete(e)} className="h-8 w-8 p-0 rounded-sm text-[#DC2626] hover:text-[#DC2626] hover:bg-red-50">
-                            <Trash size={15} weight="bold" />
-                          </Button>
-                        </>
+                      {canEditEmployees && (
+                        <Button data-testid={`edit-${e.nip}`} size="sm" variant="ghost" onClick={() => navigate(`/pegawai/${e.id}/edit`)} className="h-8 w-8 p-0 rounded-sm">
+                          <PencilSimple size={15} weight="bold" />
+                        </Button>
+                      )}
+                      {canDelete && (
+                        <Button data-testid={`delete-${e.nip}`} size="sm" variant="ghost" onClick={() => setToDelete(e)} className="h-8 w-8 p-0 rounded-sm text-[#DC2626] hover:text-[#DC2626] hover:bg-red-50">
+                          <Trash size={15} weight="bold" />
+                        </Button>
                       )}
                     </div>
                   </TableCell>

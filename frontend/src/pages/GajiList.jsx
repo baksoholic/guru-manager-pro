@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle, CalendarBlank, EnvelopeSimple, ArrowCounterClockwise, Receipt, PlusCircle, MinusCircle } from "@phosphor-icons/react";
+import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle, CalendarBlank, EnvelopeSimple, ArrowCounterClockwise, Receipt, PlusCircle, MinusCircle, FileXls, X } from "@phosphor-icons/react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import BulkGajiDialog from "@/components/BulkGajiDialog";
@@ -135,13 +135,18 @@ export default function GajiList() {
   const canApprove = user?.role === "kabid_sdm";
   const isOwnView = !isFinanceView;
   const [items, setItems] = useState([]);
+  const [masterUnits, setMasterUnits] = useState([]);
   const [q, setQ] = useState("");
   const [tahun, setTahun] = useState("all");
+  const [bulanFilter, setBulanFilter] = useState("all");
+  const [unitFilter, setUnitFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [jenis, setJenis] = useState("all");
   const [toDelete, setToDelete] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [approving, setApproving] = useState(false);
   const [sendingBulkEmail, setSendingBulkEmail] = useState(false);
+  const [exportingRekap, setExportingRekap] = useState(false);
   const [activeTab, setActiveTab] = useState("slips");
 
   const load = async () => {
@@ -153,11 +158,72 @@ export default function GajiList() {
   };
   useEffect(() => { load(); }, [tahun, jenis]);
 
+  useEffect(() => {
+    if (!isFinanceView) return;
+    api.get("/master/units")
+      .then(({ data }) => setMasterUnits((data || []).map(u => u.nama).filter(Boolean)))
+      .catch(() => {});
+  }, [isFinanceView]);
+
+  const unitOptions = useMemo(() => {
+    const set = new Set([
+      ...masterUnits,
+      ...items.map(g => g.pegawai?.unit).filter(Boolean),
+    ]);
+    return [...set].sort((a, b) => a.localeCompare(b, "id"));
+  }, [masterUnits, items]);
+
   const filtered = useMemo(() => {
     const s = q.toLowerCase().trim();
-    if (!s) return items;
-    return items.filter(g => g.pegawai?.nama?.toLowerCase().includes(s) || g.pegawai?.nip?.includes(s));
-  }, [items, q]);
+    return items.filter(g => {
+      if (unitFilter !== "all" && (g.pegawai?.unit || "") !== unitFilter) return false;
+      if (bulanFilter !== "all" && Number(g.bulan) !== parseInt(bulanFilter, 10)) return false;
+      if (statusFilter !== "all" && (g.status || "draft") !== statusFilter) return false;
+      if (!s) return true;
+      return (
+        g.pegawai?.nama?.toLowerCase().includes(s) ||
+        g.pegawai?.nip?.toLowerCase().includes(s) ||
+        g.pegawai?.unit?.toLowerCase().includes(s)
+      );
+    });
+  }, [items, q, unitFilter, bulanFilter, statusFilter]);
+
+  const hasFilter = q.trim() !== "" || unitFilter !== "all" || bulanFilter !== "all" || statusFilter !== "all" || jenis !== "all" || tahun !== "all";
+  const resetFilters = () => {
+    setQ("");
+    setUnitFilter("all");
+    setBulanFilter("all");
+    setStatusFilter("all");
+    setJenis("all");
+    setTahun("all");
+  };
+
+  const exportRekapUnit = async () => {
+    setExportingRekap(true);
+    try {
+      const targetYear = tahun !== "all" ? parseInt(tahun, 10) : new Date().getFullYear();
+      const params = { tahun: targetYear };
+      if (bulanFilter !== "all") params.bulan = parseInt(bulanFilter, 10);
+      if (unitFilter !== "all") params.unit = unitFilter;
+      if (jenis !== "all") params.jenis = jenis;
+      if (statusFilter !== "all") params.status = statusFilter;
+      const res = await api.get("/reports/monthly-summary/export", { params, responseType: "blob" });
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement("a");
+      const safeUnit = unitFilter !== "all" ? `_${unitFilter.replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
+      link.href = blobUrl;
+      link.download = `rekap_gaji_${targetYear}${safeUnit}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+      toast.success(unitFilter !== "all" ? `Rekap gaji unit ${unitFilter} diunduh` : "Rekap gaji Excel diunduh");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengunduh rekap gaji");
+    } finally {
+      setExportingRekap(false);
+    }
+  };
 
   const years = useMemo(() => Array.from(new Set(items.map(i => i.tahun))).sort((a,b) => b - a), [items]);
 
@@ -225,13 +291,29 @@ export default function GajiList() {
             </div>
           </div>
         )}
-        <div className="p-4 border-b border-[#E4E4E7] flex items-center gap-3 flex-wrap">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
+        <div className="p-4 border-b border-[#E4E4E7] flex items-center gap-2.5 flex-wrap">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
             <MagnifyingGlass size={16} weight="bold" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <Input data-testid="search-gaji" placeholder="Cari nama atau NIP pegawai..." value={q} onChange={e => setQ(e.target.value)} className="pl-9 rounded-sm border-slate-200" />
+            <Input data-testid="search-gaji" placeholder="Cari nama, NIP, atau unit..." value={q} onChange={e => setQ(e.target.value)} className="pl-9 rounded-sm border-slate-200" />
           </div>
+          {!isOwnView && (
+            <Select value={unitFilter} onValueChange={setUnitFilter}>
+              <SelectTrigger className="w-44 rounded-sm" data-testid="filter-unit-gaji"><SelectValue placeholder="Semua Unit" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Semua Unit</SelectItem>
+                {unitOptions.map(u => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
+          <Select value={bulanFilter} onValueChange={setBulanFilter}>
+            <SelectTrigger className="w-36 rounded-sm" data-testid="filter-bulan-gaji"><SelectValue placeholder="Semua Bulan" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Semua Bulan</SelectItem>
+              {BULAN.map((b, idx) => <SelectItem key={idx + 1} value={String(idx + 1)}>{b}</SelectItem>)}
+            </SelectContent>
+          </Select>
           <Select value={jenis} onValueChange={setJenis}>
-            <SelectTrigger className="w-44 rounded-sm" data-testid="filter-jenis-gaji"><SelectValue placeholder="Semua Jenis" /></SelectTrigger>
+            <SelectTrigger className="w-40 rounded-sm" data-testid="filter-jenis-gaji"><SelectValue placeholder="Semua Jenis" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Semua Jenis Slip</SelectItem>
               <SelectItem value="bulanan">Gaji Bulanan</SelectItem>
@@ -240,12 +322,25 @@ export default function GajiList() {
             </SelectContent>
           </Select>
           <Select value={tahun} onValueChange={setTahun}>
-            <SelectTrigger className="w-40 rounded-sm"><SelectValue placeholder="Semua Tahun" /></SelectTrigger>
+            <SelectTrigger className="w-36 rounded-sm" data-testid="filter-tahun-gaji"><SelectValue placeholder="Semua Tahun" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Semua Tahun</SelectItem>
               {years.map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
             </SelectContent>
           </Select>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="w-36 rounded-sm" data-testid="filter-status-gaji"><SelectValue placeholder="Semua Status" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Semua Status</SelectItem>
+              <SelectItem value="approved">Disetujui</SelectItem>
+              <SelectItem value="draft">Draft</SelectItem>
+            </SelectContent>
+          </Select>
+          {hasFilter && (
+            <Button variant="ghost" size="sm" onClick={resetFilters} className="rounded-sm h-9 text-xs text-slate-600" data-testid="reset-gaji-filters">
+              <X size={13} weight="bold" className="mr-1" /> Reset
+            </Button>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -363,17 +458,27 @@ export default function GajiList() {
           </h1>
           <p className="text-slate-600 mt-2 tabular"><span className="font-mono text-sm">{filtered.length}</span> slip</p>
         </div>
-        {isFinance && activeTab === "slips" && (
+        {(isFinance || isFinanceView) && activeTab === "slips" && (
           <div className="flex items-center gap-2 flex-wrap">
-            <Button variant="outline" onClick={sendBulkEmail} disabled={sendingBulkEmail} className="rounded-sm border-slate-200 h-10" data-testid="bulk-email-gaji-btn">
-              <EnvelopeSimple size={16} weight="bold" className="mr-2 text-[#047857]" />
-              {sendingBulkEmail ? "Mengirim..." : "Kirim Email Approved"}
-            </Button>
-            <BulkBonusDialog onDone={load} />
-            <BulkGajiDialog onDone={load} />
-            <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
-              <Plus size={16} weight="bold" className="mr-2" /> Input Gaji / Bonus
-            </Button>
+            {isFinanceView && (
+              <Button variant="outline" onClick={exportRekapUnit} disabled={exportingRekap} className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10" data-testid="export-rekap-unit-btn">
+                <FileXls size={16} weight="bold" className="mr-2" />
+                {exportingRekap ? "Mengunduh..." : unitFilter !== "all" ? `Export Rekap: ${unitFilter}` : "Export Rekap Unit"}
+              </Button>
+            )}
+            {isFinance && (
+              <>
+                <Button variant="outline" onClick={sendBulkEmail} disabled={sendingBulkEmail} className="rounded-sm border-slate-200 h-10" data-testid="bulk-email-gaji-btn">
+                  <EnvelopeSimple size={16} weight="bold" className="mr-2 text-[#047857]" />
+                  {sendingBulkEmail ? "Mengirim..." : "Kirim Email Approved"}
+                </Button>
+                <BulkBonusDialog onDone={load} />
+                <BulkGajiDialog onDone={load} />
+                <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
+                  <Plus size={16} weight="bold" className="mr-2" /> Input Gaji / Bonus
+                </Button>
+              </>
+            )}
           </div>
         )}
       </div>

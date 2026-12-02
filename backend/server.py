@@ -511,6 +511,8 @@ class UserOut(BaseModel):
     unit: Optional[str] = ""
     dashboard_scope: str = "none"  # "all" | "unit" | "none"
     can_view_analytics: bool = False
+    employee_scope: str = "self"  # "all" | "unit" | "self"
+    can_edit_employees: bool = False
     email_verified: bool = False
     totp_enabled: bool = False
     must_change_password: bool = False
@@ -568,24 +570,44 @@ class Gaji(GajiBase):
     created_by: Optional[str] = ""
 
 
-def _compute_dashboard_access(role: str, jabatan: str, unit: str) -> tuple[str, str, bool]:
-    """Return (dashboard_scope, scoped_unit, can_view_analytics).
-    - Semua Kabid (role kabid_sdm/kabid_keuangan atau jabatan mengandung Kabid/Kepala Bidang): semua unit + analytics.
-    - Kepala Sekolah (jabatan mengandung Kepala Sekolah dan bukan Wakil): unitnya saja + analytics unitnya.
-    - Admin/Keuangan/Viewer lainnya: statistik semua unit (Admin juga analytics semua unit).
+def _compute_user_access(role: str, jabatan: str, unit: str) -> tuple[str, str, bool, str, bool]:
+    """Return (dashboard_scope, scoped_unit, can_view_analytics, employee_scope, can_edit_employees).
+    - Semua Kabid (role kabid_sdm/kabid_keuangan atau jabatan mengandung Kabid/Kepala Bidang): dashboard & analytics semua unit.
+    - Kepala Sekolah (jabatan mengandung Kepala Sekolah dan bukan Wakil): dashboard & analytics unitnya + hanya lihat data pegawai unitnya.
+    - Staff TU Unit (jabatan mengandung Staff/Staf TU / Tata Usaha Unit): akses dan edit data pegawai hanya di unit dia bertugas.
+    - Admin/Kabid SDM: akses & edit semua data pegawai.
     """
     jab_low = (jabatan or "").strip().lower()
+    clean_unit = (unit or "").strip()
     is_kabid = role in ("kabid_sdm", "kabid_keuangan") or ("kabid" in jab_low) or ("kepala bidang" in jab_low)
     is_kepsek = ("kepala sekolah" in jab_low) and ("wakil" not in jab_low)
+    is_staff_tu = ("staff tu" in jab_low) or ("staf tu" in jab_low) or ("tata usaha unit" in jab_low)
+
     if is_kabid:
-        return "all", "", True
-    if is_kepsek:
-        return "unit", (unit or "").strip(), True
-    if role == "admin":
-        return "all", "", True
-    if role in ("keuangan", "viewer"):
-        return "all", "", False
-    return "none", "", False
+        d_scope, d_unit, d_ana = "all", "", True
+    elif is_kepsek:
+        d_scope, d_unit, d_ana = "unit", clean_unit, True
+    elif role == "admin":
+        d_scope, d_unit, d_ana = "all", "", True
+    elif role in ("keuangan", "viewer"):
+        d_scope, d_unit, d_ana = "all", "", False
+    else:
+        d_scope, d_unit, d_ana = "none", "", False
+
+    if role == "kabid_sdm":
+        e_scope, e_edit = "all", True
+    elif is_staff_tu:
+        e_scope, e_edit = "unit", True
+    elif role == "admin":
+        e_scope, e_edit = "all", True
+    elif is_kepsek and role not in ("kabid_sdm", "kabid_keuangan", "keuangan"):
+        e_scope, e_edit = "unit", False
+    elif role in ("keuangan", "kabid_keuangan", "viewer"):
+        e_scope, e_edit = "all", False
+    else:
+        e_scope, e_edit = "self", False
+
+    return d_scope, d_unit, d_ana, e_scope, e_edit
 
 
 async def _enrich_user_dict(user_doc: dict) -> dict:
@@ -594,11 +616,13 @@ async def _enrich_user_dict(user_doc: dict) -> dict:
     emp = await db.employees.find_one({"id": emp_id}, {"_id": 0, "jabatan": 1, "unit": 1}) if emp_id else None
     jab = ((emp or {}).get("jabatan") or "").strip()
     unit = ((emp or {}).get("unit") or "").strip()
-    scope, _, can_analytics = _compute_dashboard_access(res.get("role", "viewer"), jab, unit)
+    d_scope, _, can_analytics, e_scope, can_edit_emp = _compute_user_access(res.get("role", "viewer"), jab, unit)
     res["jabatan"] = jab
     res["unit"] = unit
-    res["dashboard_scope"] = scope
+    res["dashboard_scope"] = d_scope
     res["can_view_analytics"] = can_analytics
+    res["employee_scope"] = e_scope
+    res["can_edit_employees"] = can_edit_emp
     return res
 
 
@@ -665,6 +689,22 @@ async def require_superadmin(user: UserOut = Depends(current_user)) -> UserOut:
     if user.role != "kabid_sdm":
         raise HTTPException(status_code=403, detail="Hanya Kabid SDM (Super Admin) yang berhak")
     return user
+
+
+async def require_employee_editor(user: UserOut = Depends(current_user)) -> UserOut:
+    """Allow Admin, Kabid SDM, or Staff TU Unit (scoped to their unit)."""
+    if not user.can_edit_employees:
+        raise HTTPException(status_code=403, detail="Akses edit data pegawai diperlukan")
+    if user.employee_scope == "unit" and not (user.unit or "").strip():
+        raise HTTPException(status_code=403, detail="Unit kerja akun Anda belum diatur pada data pegawai")
+    return user
+
+
+def _assert_unit_editable(user: UserOut, target_unit: Optional[str]):
+    if user.employee_scope == "unit":
+        my_u = (user.unit or "").strip()
+        if not my_u or (target_unit or "").strip() != my_u:
+            raise HTTPException(status_code=403, detail=f"Staff TU Unit hanya dapat mengelola data pegawai unit {my_u or '-'}")
 
 
 # ---------- Auth endpoints ----------
@@ -1521,9 +1561,10 @@ async def list_employees(
     jabatan: Optional[str] = Query(None),
     q_text: Optional[str] = Query(None, alias="q"),
 ):
-    q = _build_employee_filter_query(status_aktif, unit, status_kepegawaian, jabatan, q_text)
+    effective_unit = (user.unit or "__none__") if user.employee_scope == "unit" else unit
+    q = _build_employee_filter_query(status_aktif, effective_unit, status_kepegawaian, jabatan, q_text)
 
-    if user.role == "pegawai":
+    if user.employee_scope == "self":
         own = await db.employees.find({"id": user.employee_id or "-", **q}, {"_id": 0}).to_list(1)
         subs = await db.employees.find({"atasan_langsung": user.employee_id or "-", **q},
             {"_id": 0, "id": 1, "nama": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1, "status_aktif": 1, "status_kepegawaian": 1}).sort("nama", 1).to_list(500)
@@ -1542,29 +1583,41 @@ async def list_employees(
             d["status_aktif"] = "aktif"
         if user.role not in GAJI_ROLES:
             d.pop("gaji_template", None)
-        if user.role == "viewer":
+        if user.role == "viewer" and not user.can_edit_employees:
             # Projection for viewer: hide sensitive financial and personal family data
             d.pop("keluarga", None)
             d.pop("gaji_template", None)
     return docs
 
 
-def _only_self(user: UserOut, emp_id: str):
-    if user.role == "pegawai" and user.employee_id != emp_id:
+async def _check_emp_view_access(user: UserOut, emp_id: str, emp_doc: Optional[dict] = None):
+    if user.employee_scope == "all":
+        return
+    if user.employee_scope == "unit":
+        if not emp_id:
+            return
+        if emp_id == user.employee_id:
+            return
+        doc = emp_doc or await db.employees.find_one({"id": emp_id}, {"_id": 0, "unit": 1})
+        if doc and (doc.get("unit") or "").strip() == (user.unit or "").strip() and (user.unit or "").strip():
+            return
+        raise HTTPException(status_code=403, detail="Anda hanya dapat melihat data pegawai di unit Anda")
+    if user.employee_id != emp_id:
         raise HTTPException(status_code=403, detail="Pegawai hanya dapat melihat data dirinya sendiri")
 
 
 @api_router.get("/employees/{emp_id}")
 async def get_employee(emp_id: str, user: UserOut = Depends(current_user)):
-    _only_self(user, emp_id)
     doc = await db.employees.find_one({"id": emp_id}, {"_id": 0})
     if not doc:
+        await _check_emp_view_access(user, emp_id, None)
         raise HTTPException(status_code=404, detail="Not found")
+    await _check_emp_view_access(user, emp_id, doc)
     if not doc.get("status_aktif"):
         doc["status_aktif"] = "aktif"
     if user.role not in GAJI_ROLES:
         doc.pop("gaji_template", None)
-    if user.role == "viewer" and user.employee_id != emp_id:
+    if user.role == "viewer" and user.employee_id != emp_id and not user.can_edit_employees:
         doc.pop("keluarga", None)
         doc.pop("gaji_template", None)
     return doc
@@ -1628,10 +1681,11 @@ async def update_employee_self_history(emp_id: str, body: SelfHistoryUpdate, use
 
 
 @api_router.post("/employees/{emp_id}/resign")
-async def resign_employee(emp_id: str, body: ResignRequest, user: UserOut = Depends(require_admin)):
+async def resign_employee(emp_id: str, body: ResignRequest, user: UserOut = Depends(require_employee_editor)):
     emp = await db.employees.find_one({"id": emp_id})
     if not emp:
         raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
+    _assert_unit_editable(user, emp.get("unit"))
     if not body.tanggal_resign.strip():
         raise HTTPException(status_code=400, detail="Tanggal efektif resign wajib diisi")
     if not body.alasan_resign.strip():
@@ -1651,10 +1705,11 @@ async def resign_employee(emp_id: str, body: ResignRequest, user: UserOut = Depe
 
 
 @api_router.post("/employees/{emp_id}/activate")
-async def activate_employee(emp_id: str, user: UserOut = Depends(require_admin)):
+async def activate_employee(emp_id: str, user: UserOut = Depends(require_employee_editor)):
     emp = await db.employees.find_one({"id": emp_id})
     if not emp:
         raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
+    _assert_unit_editable(user, emp.get("unit"))
 
     await db.employees.update_one(
         {"id": emp_id},
@@ -1670,7 +1725,8 @@ async def activate_employee(emp_id: str, user: UserOut = Depends(require_admin))
 
 
 @api_router.post("/employees")
-async def create_employee(body: EmployeeBase, user: UserOut = Depends(require_admin)):
+async def create_employee(body: EmployeeBase, user: UserOut = Depends(require_employee_editor)):
+    _assert_unit_editable(user, body.unit)
     emp = Employee(**body.model_dump())
     doc = emp.model_dump()
     await db.employees.insert_one(doc)
@@ -1679,10 +1735,12 @@ async def create_employee(body: EmployeeBase, user: UserOut = Depends(require_ad
 
 
 @api_router.put("/employees/{emp_id}")
-async def update_employee(emp_id: str, body: EmployeeBase, user: UserOut = Depends(require_admin)):
+async def update_employee(emp_id: str, body: EmployeeBase, user: UserOut = Depends(require_employee_editor)):
     existing = await db.employees.find_one({"id": emp_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Not found")
+    _assert_unit_editable(user, existing.get("unit"))
+    _assert_unit_editable(user, body.unit)
     update = body.model_dump()
     update.pop("gaji_template", None)  # salary template managed only via /employees/{id}/template
     if update.get("penilai_tier2"):
@@ -1714,7 +1772,7 @@ async def delete_employee(emp_id: str, user: UserOut = Depends(require_admin)):
 
 
 @api_router.post("/employees/bulk-status")
-async def bulk_update_status(body: dict, user: UserOut = Depends(require_admin)):
+async def bulk_update_status(body: dict, user: UserOut = Depends(require_employee_editor)):
     """Change employment status for many employees at once (PTY/PTTY/PKWT/CAPEG/Freelance)."""
     ids = body.get("ids") or []
     status = (body.get("status_kepegawaian") or "").strip()
@@ -1722,6 +1780,10 @@ async def bulk_update_status(body: dict, user: UserOut = Depends(require_admin))
         raise HTTPException(status_code=400, detail="Tidak ada pegawai dipilih")
     if status not in STATUS_CODES:
         raise HTTPException(status_code=400, detail="Status harus salah satu: PTY, PTTY, PKWT, CAPEG, Freelance")
+    if user.employee_scope == "unit":
+        foreign = await db.employees.count_documents({"id": {"$in": ids}, "unit": {"$ne": user.unit}})
+        if foreign > 0:
+            raise HTTPException(status_code=403, detail=f"Hanya dapat mengubah status pegawai unit {user.unit}")
     res = await db.employees.update_many(
         {"id": {"$in": ids}},
         {"$set": {"status_kepegawaian": status, "updated_at": datetime.now(timezone.utc).isoformat()}})
@@ -1730,10 +1792,11 @@ async def bulk_update_status(body: dict, user: UserOut = Depends(require_admin))
 
 # ---------- Photo upload ----------
 @api_router.post("/employees/{emp_id}/photo")
-async def upload_photo(emp_id: str, file: UploadFile = File(...), user: UserOut = Depends(require_admin)):
+async def upload_photo(emp_id: str, file: UploadFile = File(...), user: UserOut = Depends(require_employee_editor)):
     existing = await db.employees.find_one({"id": emp_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Employee not found")
+    _assert_unit_editable(user, existing.get("unit"))
     ext = (file.filename or "img").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else "jpg"
     if ext not in ("jpg", "jpeg", "png", "webp"):
         raise HTTPException(status_code=400, detail="Only JPG/PNG/WEBP allowed")
@@ -2243,8 +2306,9 @@ async def export_csv(
     jabatan: Optional[str] = Query(None),
     q_text: Optional[str] = Query(None, alias="q"),
 ):
-    _only_self(user, "")
-    q = _build_employee_filter_query(status_aktif, unit, status_kepegawaian, jabatan, q_text)
+    await _check_emp_view_access(user, "")
+    effective_unit = (user.unit or "__none__") if user.employee_scope == "unit" else unit
+    q = _build_employee_filter_query(status_aktif, effective_unit, status_kepegawaian, jabatan, q_text)
     docs = await db.employees.find(q, {"_id": 0}).sort("nama", 1).to_list(5000)
     out = io.StringIO()
     writer = csv.writer(out)
@@ -2272,8 +2336,9 @@ async def export_xlsx(
     q_text: Optional[str] = Query(None, alias="q"),
 ):
     from openpyxl import Workbook
-    _only_self(user, "")
-    q = _build_employee_filter_query(status_aktif, unit, status_kepegawaian, jabatan, q_text)
+    await _check_emp_view_access(user, "")
+    effective_unit = (user.unit or "__none__") if user.employee_scope == "unit" else unit
+    q = _build_employee_filter_query(status_aktif, effective_unit, status_kepegawaian, jabatan, q_text)
     docs = await db.employees.find(q, {"_id": 0}).sort("nama", 1).to_list(5000)
     wb = Workbook()
     ws = wb.active
@@ -2564,20 +2629,35 @@ async def get_audit(gaji_id: str, user: UserOut = Depends(current_user)):
 
 
 @api_router.get("/reports/monthly-summary")
-async def monthly_summary(tahun: Optional[int] = None, unit: Optional[str] = None,
-                          jabatan: Optional[str] = None,
-                          user: UserOut = Depends(current_user)):
+async def monthly_summary(
+    tahun: Optional[int] = None,
+    bulan: Optional[int] = None,
+    unit: Optional[str] = None,
+    jabatan: Optional[str] = None,
+    status_slip: Optional[str] = Query(None, alias="status"),
+    jenis: Optional[str] = None,
+    user: UserOut = Depends(current_user),
+):
     if user.role not in GAJI_ROLES:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     tahun = tahun or datetime.now(timezone.utc).year
-    # Build employee filter
     emp_q = {}
-    if unit: emp_q["unit"] = unit
-    if jabatan: emp_q["jabatan"] = jabatan
+    if unit and unit != "all":
+        emp_q["unit"] = unit
+    if jabatan and jabatan != "all":
+        emp_q["jabatan"] = jabatan
     emp_ids_filter = None
     if emp_q:
         emp_ids_filter = [e["id"] for e in await db.employees.find(emp_q, {"_id": 0, "id": 1}).to_list(5000)]
-    gaji_q = {"tahun": tahun}
+    gaji_q: dict = {"tahun": tahun}
+    if bulan and 1 <= int(bulan) <= 12:
+        gaji_q["bulan"] = int(bulan)
+    if status_slip in ("draft", "approved"):
+        gaji_q["status"] = status_slip
+    if jenis == "bulanan":
+        gaji_q["$or"] = [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]
+    elif jenis in ("thr", "bonus"):
+        gaji_q["jenis"] = jenis
     if emp_ids_filter is not None:
         gaji_q["pegawai_id"] = {"$in": emp_ids_filter}
     docs = await db.gaji.find(gaji_q, {"_id": 0}).to_list(10000)
@@ -2589,54 +2669,105 @@ async def monthly_summary(tahun: Optional[int] = None, unit: Optional[str] = Non
     total_all = {"pendapatan": 0, "potongan": 0, "bersih": 0, "count": 0, "approved": 0}
     emp_ids = list({d["pegawai_id"] for d in docs})
     emps = {e["id"]: e for e in await db.employees.find({"id": {"$in": emp_ids}}, {"_id": 0}).to_list(5000)}
+    detail_pegawai = []
     for d in docs:
+        _normalize_gaji(d)
         b = d.get("bulan", 0)
+        pend = float(d.get("total_pendapatan", 0) or 0)
+        pot = float(d.get("total_potongan", 0) or 0)
+        bersih = float(d.get("gaji_bersih", 0) or 0)
+        pokok = float(d.get("gaji_pokok", 0) or 0)
+        tetap = float(d.get("tunjangan_tetap", 0) or 0)
+        is_app = d.get("status") == "approved"
         if b in by_bulan:
-            by_bulan[b]["total_pendapatan"] += float(d.get("total_pendapatan", 0) or 0)
-            by_bulan[b]["total_potongan"] += float(d.get("total_potongan", 0) or 0)
-            by_bulan[b]["total_bersih"] += float(d.get("gaji_bersih", 0) or 0)
+            by_bulan[b]["total_pendapatan"] += pend
+            by_bulan[b]["total_potongan"] += pot
+            by_bulan[b]["total_bersih"] += bersih
             by_bulan[b]["count"] += 1
-            if d.get("status") == "approved":
+            if is_app:
                 by_bulan[b]["approved"] += 1
-        total_all["pendapatan"] += float(d.get("total_pendapatan", 0) or 0)
-        total_all["potongan"] += float(d.get("total_potongan", 0) or 0)
-        total_all["bersih"] += float(d.get("gaji_bersih", 0) or 0)
+        total_all["pendapatan"] += pend
+        total_all["potongan"] += pot
+        total_all["bersih"] += bersih
         total_all["count"] += 1
-        if d.get("status") == "approved":
+        if is_app:
             total_all["approved"] += 1
         emp = emps.get(d["pegawai_id"], {})
         u = emp.get("unit") or "-"
         j = emp.get("jabatan") or "-"
-        by_unit.setdefault(u, {"unit": u, "total_bersih": 0, "count": 0})
-        by_unit[u]["total_bersih"] += float(d.get("gaji_bersih", 0) or 0)
-        by_unit[u]["count"] += 1
+        u_rec = by_unit.setdefault(u, {
+            "unit": u, "total_pokok": 0, "total_tetap": 0,
+            "total_pendapatan": 0, "total_potongan": 0, "total_bersih": 0, "count": 0, "approved": 0,
+        })
+        u_rec["total_pokok"] += pokok
+        u_rec["total_tetap"] += tetap
+        u_rec["total_pendapatan"] += pend
+        u_rec["total_potongan"] += pot
+        u_rec["total_bersih"] += bersih
+        u_rec["count"] += 1
+        if is_app:
+            u_rec["approved"] += 1
         by_jabatan.setdefault(j, {"jabatan": j, "total_bersih": 0, "count": 0})
-        by_jabatan[j]["total_bersih"] += float(d.get("gaji_bersih", 0) or 0)
+        by_jabatan[j]["total_bersih"] += bersih
         by_jabatan[j]["count"] += 1
+        pend_lain_total = sum(float(k.get("jumlah", 0) or 0) for k in (d.get("pendapatan_lain") or []))
+        detail_pegawai.append({
+            "id": d.get("id"),
+            "pegawai_id": d.get("pegawai_id"),
+            "nip": emp.get("nip") or "-",
+            "nama": emp.get("nama") or "-",
+            "unit": u,
+            "jabatan": j,
+            "status_kepegawaian": emp.get("status_kepegawaian") or "-",
+            "bulan": b,
+            "nama_bulan": BULAN_ID[b - 1] if 1 <= b <= 12 else "-",
+            "tahun": d.get("tahun"),
+            "jenis": d.get("jenis") or "bulanan",
+            "status": d.get("status") or "draft",
+            "gaji_pokok": pokok,
+            "tunjangan_jabatan": float(d.get("tunjangan_jabatan", 0) or 0),
+            "tunjangan_kesehatan": float(d.get("tunjangan_kesehatan", 0) or 0),
+            "tunjangan_keluarga": float(d.get("tunjangan_keluarga", 0) or 0),
+            "tkj": float(d.get("tkj", 0) or 0),
+            "tunjangan_tetap": tetap,
+            "pendapatan_lain_total": round(pend_lain_total, 2),
+            "total_pendapatan": pend,
+            "total_potongan": pot,
+            "gaji_bersih": bersih,
+        })
+    detail_pegawai.sort(key=lambda r: (r["unit"], r["nama"], r["bulan"] or 0))
     return {
         "tahun": tahun,
-        "filter": {"unit": unit or "", "jabatan": jabatan or ""},
+        "filter": {"unit": unit or "", "jabatan": jabatan or "", "bulan": bulan or "", "status": status_slip or "", "jenis": jenis or ""},
         "total": total_all,
         "per_bulan": list(by_bulan.values()),
         "per_unit": sorted(by_unit.values(), key=lambda x: -x["total_bersih"]),
         "per_jabatan": sorted(by_jabatan.values(), key=lambda x: -x["total_bersih"]),
+        "detail_pegawai": detail_pegawai,
     }
 
 
 @api_router.get("/reports/monthly-summary/export")
-async def export_rekap(tahun: Optional[int] = None, unit: Optional[str] = None,
-                        jabatan: Optional[str] = None,
-                        user: UserOut = Depends(current_user)):
+async def export_rekap(
+    tahun: Optional[int] = None,
+    bulan: Optional[int] = None,
+    unit: Optional[str] = None,
+    jabatan: Optional[str] = None,
+    status_slip: Optional[str] = Query(None, alias="status"),
+    jenis: Optional[str] = None,
+    user: UserOut = Depends(current_user),
+):
     if user.role not in GAJI_ROLES:
         raise HTTPException(status_code=403, detail="Tidak berhak")
-    summary = await monthly_summary(tahun, unit, jabatan, user)
+    summary = await monthly_summary(tahun, bulan, unit, jabatan, status_slip, jenis, user)
     from openpyxl import Workbook
+    from openpyxl.styles import Font
     wb = Workbook()
     ws = wb.active
-    ws.title = f"Rekap {summary['tahun']}"
-    ws.append([f"REKAP GAJI TAHUN {summary['tahun']}"])
-    if unit or jabatan:
-        ws.append([f"Filter: unit={unit or 'semua'} / jabatan={jabatan or 'semua'}"])
+    ws.title = f"Ringkasan {summary['tahun']}"
+    bulan_lbl = BULAN_ID[int(bulan) - 1] if bulan and 1 <= int(bulan) <= 12 else "Semua Bulan"
+    ws.append([f"REKAP GAJI TAHUN {summary['tahun']} ({bulan_lbl})"])
+    ws.append([f"Filter: Unit={unit or 'Semua'} | Jabatan={jabatan or 'Semua'} | Jenis={jenis or 'Semua'} | Status={status_slip or 'Semua'}"])
     ws.append([])
     ws.append(["Bulan", "Jumlah Slip", "Disetujui", "Total Pendapatan", "Total Potongan", "Total Gaji Bersih"])
     for m in summary["per_bulan"]:
@@ -2648,19 +2779,67 @@ async def export_rekap(tahun: Optional[int] = None, unit: Optional[str] = None,
                 summary["total"]["pendapatan"], summary["total"]["potongan"], summary["total"]["bersih"]])
     ws.append([])
     ws.append(["Ringkasan per Unit"])
-    ws.append(["Unit", "Jumlah Slip", "Total Gaji Bersih"])
+    ws.append(["Unit", "Jumlah Slip", "Disetujui", "Total Gaji Pokok", "Total Tunj. Tetap", "Total Pendapatan", "Total Potongan", "Total Gaji Bersih"])
     for u in summary["per_unit"]:
-        ws.append([u["unit"], u["count"], u["total_bersih"]])
+        ws.append([u["unit"], u["count"], u["approved"], u["total_pokok"], u["total_tetap"],
+                   u["total_pendapatan"], u["total_potongan"], u["total_bersih"]])
     ws.append([])
     ws.append(["Ringkasan per Jabatan"])
     ws.append(["Jabatan", "Jumlah Slip", "Total Gaji Bersih"])
     for j in summary["per_jabatan"]:
         ws.append([j["jabatan"], j["count"], j["total_bersih"]])
+
+    # Sheet 2: Rincian per Unit (with unit grouping & subtotals)
+    ws_det = wb.create_sheet(title="Rincian per Unit")
+    det_headers = [
+        "Unit", "NIP", "Nama Pegawai", "Jabatan", "Status Kepegawaian",
+        "Bulan", "Tahun", "Jenis", "Status Slip",
+        "Gaji Pokok", "Tunj. Jabatan", "Tunj. Kesehatan", "Tunj. Keluarga", "TKJ",
+        "Total Tunj. Tetap", "Pendapatan Lain", "Total Pendapatan", "Total Potongan", "Gaji Bersih",
+    ]
+    ws_det.append(det_headers)
+    for cell in ws_det[1]:
+        cell.font = Font(bold=True)
+    grouped: dict = {}
+    for r in summary["detail_pegawai"]:
+        grouped.setdefault(r["unit"], []).append(r)
+    for unit_name in sorted(grouped.keys()):
+        rows_u = grouped[unit_name]
+        u_pokok = u_jab = u_kes = u_kel = u_tkj = u_tetap = u_lain = u_pend = u_pot = u_bersih = 0.0
+        for r in rows_u:
+            ws_det.append([
+                r["unit"], r["nip"], r["nama"], r["jabatan"], r["status_kepegawaian"],
+                r["nama_bulan"], r["tahun"], r["jenis"].upper(),
+                "Disetujui" if r["status"] == "approved" else "Draft",
+                r["gaji_pokok"], r["tunjangan_jabatan"], r["tunjangan_kesehatan"], r["tunjangan_keluarga"], r["tkj"],
+                r["tunjangan_tetap"], r["pendapatan_lain_total"], r["total_pendapatan"], r["total_potongan"], r["gaji_bersih"],
+            ])
+            u_pokok += r["gaji_pokok"]; u_jab += r["tunjangan_jabatan"]; u_kes += r["tunjangan_kesehatan"]
+            u_kel += r["tunjangan_keluarga"]; u_tkj += r["tkj"]; u_tetap += r["tunjangan_tetap"]
+            u_lain += r["pendapatan_lain_total"]; u_pend += r["total_pendapatan"]
+            u_pot += r["total_potongan"]; u_bersih += r["gaji_bersih"]
+        ws_det.append([
+            f"SUBTOTAL — {unit_name}", "", f"{len(rows_u)} slip", "", "", "", "", "", "",
+            round(u_pokok, 2), round(u_jab, 2), round(u_kes, 2), round(u_kel, 2), round(u_tkj, 2),
+            round(u_tetap, 2), round(u_lain, 2), round(u_pend, 2), round(u_pot, 2), round(u_bersih, 2),
+        ])
+        for cell in ws_det[ws_det.max_row]:
+            cell.font = Font(bold=True)
+        ws_det.append([])
+
     buf = io.BytesIO()
     wb.save(buf); buf.seek(0)
     filename = f"rekap-gaji-{summary['tahun']}"
-    if unit: filename += f"-{unit}"
-    if jabatan: filename += f"-{jabatan}"
+    if bulan and 1 <= int(bulan) <= 12:
+        filename += f"-bln{int(bulan):02d}"
+    if unit and unit != "all":
+        safe_u = re.sub(r"[^A-Za-z0-9_-]+", "_", unit).strip("_")
+        if safe_u:
+            filename += f"-{safe_u}"
+    if jabatan and jabatan != "all":
+        safe_j = re.sub(r"[^A-Za-z0-9_-]+", "_", jabatan).strip("_")
+        if safe_j:
+            filename += f"-{safe_j}"
     return StreamingResponse(buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}.xlsx"})
@@ -3361,7 +3540,7 @@ async def _notify_kabid_pending_batch(bulan: int, tahun: int, created: int, back
 
 # ---------- Import CSV Pegawai ----------
 @api_router.post("/employees/import")
-async def import_employees(file: UploadFile = File(...), user: UserOut = Depends(require_admin)):
+async def import_employees(file: UploadFile = File(...), user: UserOut = Depends(require_employee_editor)):
     """Import employees from CSV. Required columns: nip, nama, gender, jabatan, unit.
     Optional: tempat_lahir, tanggal_lahir, agama, alamat, no_hp, email,
               status_pernikahan, status_kepegawaian, tanggal_masuk, tanggal_pengangkatan_pty"""
@@ -3374,6 +3553,12 @@ async def import_employees(file: UploadFile = File(...), user: UserOut = Depends
         gender = (row.get("gender") or "L").strip().upper()[:1]
         jabatan = (row.get("jabatan") or "").strip()
         unit = (row.get("unit") or "").strip()
+        if user.employee_scope == "unit":
+            if not unit:
+                unit = (user.unit or "").strip()
+            elif unit != (user.unit or "").strip():
+                errors.append(f"Baris {i}: Unit '{unit}' bukan unit Anda ({user.unit})")
+                continue
         if not (nip and nama and jabatan and unit):
             errors.append(f"Baris {i}: NIP/nama/jabatan/unit kosong")
             continue
@@ -3402,7 +3587,7 @@ async def import_employees(file: UploadFile = File(...), user: UserOut = Depends
 
 
 @api_router.get("/employees-csv-template")
-async def import_template(user: UserOut = Depends(require_admin)):
+async def import_template(user: UserOut = Depends(require_employee_editor)):
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["nip", "nama", "gender", "tempat_lahir", "tanggal_lahir", "agama",
@@ -3560,6 +3745,13 @@ async def startup():
     await db.login_attempts.create_index("identifier")
     await seed_initial_admin()
     await seed_demo_accounts()
+    if not await db.jabatans.find_one({"nama": "Staff TU Unit"}):
+        await db.jabatans.insert_one({
+            "id": str(uuid.uuid4()),
+            "nama": "Staff TU Unit",
+            "keterangan": "Akses dan edit data pegawai khusus unit tugasnya",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
     app_st = await db.settings.find_one({"_id": "app"})
     if not app_st:
         await db.settings.insert_one({
@@ -4151,9 +4343,11 @@ async def cuti_pending_count(user: UserOut = Depends(current_user)):
 
 @api_router.get("/employees/{emp_id}/struktur")
 async def employee_struktur(emp_id: str, user: UserOut = Depends(current_user)):
-    _only_self(user, emp_id)
     emp = await db.employees.find_one({"id": emp_id}, {"_id": 0})
-    if not emp: raise HTTPException(status_code=404, detail="Tidak ditemukan")
+    if not emp:
+        await _check_emp_view_access(user, emp_id, None)
+        raise HTTPException(status_code=404, detail="Tidak ditemukan")
+    await _check_emp_view_access(user, emp_id, emp)
     proj = {"_id": 0, "id": 1, "nama": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1}
     atasan = await db.employees.find_one({"id": emp.get("atasan_langsung")}, proj) if emp.get("atasan_langsung") else None
     atl_id = (emp.get("penilai_tier2") or "").strip() or (atasan.get("atasan_langsung") if atasan else None)

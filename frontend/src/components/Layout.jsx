@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 
 const navItems = [
   { to: "/dashboard", label: "Dashboard", icon: ChartPieSlice, testid: "nav-dashboard", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
-  { to: "/pegawai", label: "Data Pegawai", icon: Users, testid: "nav-pegawai", roles: ["admin", "viewer", "keuangan", "kabid_sdm", "kabid_keuangan"] },
+  { to: "/pegawai", label: "Data Pegawai", icon: Users, testid: "nav-pegawai", roles: ["admin", "viewer", "keuangan", "kabid_sdm", "kabid_keuangan"], allowEmployeeView: true },
   { to: "/pegawai/me", label: "Profil Saya", icon: IdentificationCard, testid: "nav-profil-saya", roles: ["pegawai"] },
   { to: "/gaji", label: "Data Gaji", icon: Money, testid: "nav-gaji", roles: ["keuangan", "kabid_sdm", "kabid_keuangan"], showPending: true },
   { to: "/gaji", label: "Slip Gaji Saya", icon: Receipt, testid: "nav-slip-saya", roles: ["pegawai", "admin"] },
@@ -94,7 +94,11 @@ export default function Layout() {
         <nav className="flex-1 p-3 space-y-1">
           <div className="px-3 py-2 text-[10px] font-mono tracking-[0.2em] uppercase text-slate-400">Menu</div>
           {navItems.map((it) => {
-            if (!it.roles.includes(user?.role) && !(it.allowAnalytics && user?.can_view_analytics)) return null;
+            const allowed =
+              it.roles.includes(user?.role) ||
+              (it.allowAnalytics && user?.can_view_analytics) ||
+              (it.allowEmployeeView && user?.employee_scope && user.employee_scope !== "self");
+            if (!allowed) return null;
             if (it.atasanOnly?.includes(user?.role) && !isAtasan) return null;
             const Icon = it.icon;
             const gajiBadge = it.showPending && user?.role === "kabid_sdm" && pendingCount > 0;

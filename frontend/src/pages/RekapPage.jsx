@@ -1,53 +1,103 @@
 import { useEffect, useState } from "react";
-import { api, BACKEND_URL } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Tooltip, CartesianGrid } from "recharts";
-import { ArrowDown, Money, CheckCircle, FileXls, X } from "@phosphor-icons/react";
+import { ArrowDown, Money, CheckCircle, FileXls, X, DownloadSimple } from "@phosphor-icons/react";
+import { toast } from "sonner";
 
+const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 const rupiahCompact = (n) => new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
 
 export default function RekapPage() {
   const [tahun, setTahun] = useState(new Date().getFullYear());
+  const [bulan, setBulan] = useState("all");
   const [unit, setUnit] = useState("all");
   const [jabatan, setJabatan] = useState("all");
+  const [jenis, setJenis] = useState("all");
+  const [statusSlip, setStatusSlip] = useState("all");
   const [data, setData] = useState(null);
   const [units, setUnits] = useState([]);
   const [jabatans, setJabatans] = useState([]);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     (async () => {
       const params = { tahun };
+      if (bulan !== "all") params.bulan = parseInt(bulan, 10);
       if (unit !== "all") params.unit = unit;
       if (jabatan !== "all") params.jabatan = jabatan;
+      if (jenis !== "all") params.jenis = jenis;
+      if (statusSlip !== "all") params.status = statusSlip;
       const { data } = await api.get("/reports/monthly-summary", { params });
       setData(data);
     })();
-  }, [tahun, unit, jabatan]);
+  }, [tahun, bulan, unit, jabatan, jenis, statusSlip]);
 
   useEffect(() => {
     (async () => {
       try {
-        const [u, j] = await Promise.all([api.get("/stats/dashboard"), api.get("/stats/dashboard")]);
-        setUnits(u.data.unit.map(x => x.name));
-        setJabatans(j.data.jabatan.map(x => x.name));
+        const [uRes, jRes, sRes] = await Promise.all([
+          api.get("/master/units").catch(() => ({ data: [] })),
+          api.get("/master/jabatans").catch(() => ({ data: [] })),
+          api.get("/stats/dashboard").catch(() => ({ data: { unit: [], jabatan: [] } })),
+        ]);
+        const uSet = new Set([
+          ...(uRes.data || []).map(x => x.nama).filter(Boolean),
+          ...(sRes.data?.unit || []).map(x => x.name).filter(Boolean),
+        ]);
+        const jSet = new Set([
+          ...(jRes.data || []).map(x => x.nama).filter(Boolean),
+          ...(sRes.data?.jabatan || []).map(x => x.name).filter(Boolean),
+        ]);
+        setUnits([...uSet].sort((a, b) => a.localeCompare(b, "id")));
+        setJabatans([...jSet].sort((a, b) => a.localeCompare(b, "id")));
       } catch {}
     })();
   }, []);
 
   const years = [tahun - 1, tahun, tahun + 1];
 
-  const exportExcel = () => {
-    const p = new URLSearchParams({ tahun: String(tahun) });
-    if (unit !== "all") p.append("unit", unit);
-    if (jabatan !== "all") p.append("jabatan", jabatan);
-    window.open(`${BACKEND_URL}/api/reports/monthly-summary/export?${p.toString()}`, "_blank");
+  const exportExcel = async (unitOverride = null) => {
+    setExporting(true);
+    try {
+      const targetUnit = unitOverride || (unit !== "all" ? unit : null);
+      const params = { tahun };
+      if (bulan !== "all") params.bulan = parseInt(bulan, 10);
+      if (targetUnit) params.unit = targetUnit;
+      if (jabatan !== "all") params.jabatan = jabatan;
+      if (jenis !== "all") params.jenis = jenis;
+      if (statusSlip !== "all") params.status = statusSlip;
+      const res = await api.get("/reports/monthly-summary/export", { params, responseType: "blob" });
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement("a");
+      const safeUnit = targetUnit ? `_${targetUnit.replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
+      const safeBulan = bulan !== "all" ? `_bln${String(bulan).padStart(2, "0")}` : "";
+      link.href = blobUrl;
+      link.download = `rekap_gaji_${tahun}${safeBulan}${safeUnit}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+      toast.success(targetUnit ? `Rekap unit ${targetUnit} diunduh` : "Rekap gaji Excel diunduh");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengunduh rekap Excel");
+    } finally {
+      setExporting(false);
+    }
   };
 
-  const resetFilter = () => { setUnit("all"); setJabatan("all"); };
+  const resetFilter = () => {
+    setBulan("all");
+    setUnit("all");
+    setJabatan("all");
+    setJenis("all");
+    setStatusSlip("all");
+  };
 
   if (!data) return <div className="p-10 font-mono text-sm text-slate-500">Memuat rekap...</div>;
 
@@ -58,7 +108,7 @@ export default function RekapPage() {
     { label: "Slip Disetujui", value: `${data.total.approved} / ${data.total.count}`, icon: CheckCircle, color: "text-[#16A34A]" },
   ];
 
-  const filterActive = unit !== "all" || jabatan !== "all";
+  const filterActive = bulan !== "all" || unit !== "all" || jabatan !== "all" || jenis !== "all" || statusSlip !== "all";
 
   return (
     <div className="p-8 lg:p-12 max-w-[1600px]">
@@ -66,22 +116,32 @@ export default function RekapPage() {
         <div>
           <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 006 — Laporan</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Rekap Gaji {tahun}</h1>
-          <p className="text-slate-600 mt-2">Ringkasan penggajian institusi untuk laporan Yayasan</p>
+          <p className="text-slate-600 mt-2">Ringkasan penggajian institusi &amp; ekspor rekap gaji per unit</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Select value={String(tahun)} onValueChange={v => setTahun(parseInt(v))}>
             <SelectTrigger className="w-28 rounded-sm h-10" data-testid="rekap-year"><SelectValue /></SelectTrigger>
             <SelectContent>{years.map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}</SelectContent>
           </Select>
-          <Button data-testid="export-excel-btn" onClick={exportExcel} variant="outline" className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10">
-            <FileXls size={16} weight="bold" className="mr-2" /> Export Excel
+          <Button data-testid="export-excel-btn" onClick={() => exportExcel()} disabled={exporting} variant="outline" className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10">
+            <FileXls size={16} weight="bold" className="mr-2" /> {exporting ? "Menyiapkan..." : unit !== "all" ? `Export Unit: ${unit}` : "Export Excel"}
           </Button>
         </div>
       </div>
 
       {/* Filters */}
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-4 mb-6 flex items-end gap-3 flex-wrap">
-        <div className="flex-1 min-w-40">
+        <div className="flex-1 min-w-36">
+          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1.5">Filter Bulan</p>
+          <Select value={bulan} onValueChange={setBulan}>
+            <SelectTrigger data-testid="filter-bulan" className="rounded-sm h-9"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Semua Bulan</SelectItem>
+              {BULAN.map((b, idx) => <SelectItem key={idx + 1} value={String(idx + 1)}>{b}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex-1 min-w-44">
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1.5">Filter Unit</p>
           <Select value={unit} onValueChange={setUnit}>
             <SelectTrigger data-testid="filter-unit" className="rounded-sm h-9"><SelectValue /></SelectTrigger>
@@ -98,6 +158,29 @@ export default function RekapPage() {
             <SelectContent>
               <SelectItem value="all">Semua Jabatan</SelectItem>
               {jabatans.map(j => <SelectItem key={j} value={j}>{j}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex-1 min-w-36">
+          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1.5">Jenis Slip</p>
+          <Select value={jenis} onValueChange={setJenis}>
+            <SelectTrigger data-testid="filter-jenis" className="rounded-sm h-9"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Semua Jenis</SelectItem>
+              <SelectItem value="bulanan">Gaji Bulanan</SelectItem>
+              <SelectItem value="thr">THR</SelectItem>
+              <SelectItem value="bonus">Bonus / Insentif</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex-1 min-w-36">
+          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1.5">Status Slip</p>
+          <Select value={statusSlip} onValueChange={setStatusSlip}>
+            <SelectTrigger data-testid="filter-status" className="rounded-sm h-9"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Semua Status</SelectItem>
+              <SelectItem value="approved">Disetujui</SelectItem>
+              <SelectItem value="draft">Draft</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -180,9 +263,12 @@ export default function RekapPage() {
       </Card>
 
       {/* Per Unit + Per Jabatan */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
-          <div className="p-4 border-b border-[#E4E4E7]"><h3 className="font-display text-lg font-bold">Ringkasan per Unit</h3></div>
+          <div className="p-4 border-b border-[#E4E4E7] flex items-center justify-between gap-2">
+            <h3 className="font-display text-lg font-bold">Ringkasan per Unit</h3>
+            <span className="text-[11px] font-mono text-slate-500">{data.per_unit.length} unit</span>
+          </div>
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
@@ -190,16 +276,30 @@ export default function RekapPage() {
                   <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Unit</TableHead>
                   <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Slip</TableHead>
                   <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Gaji Bersih</TableHead>
+                  <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Aksi</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {data.per_unit.length === 0 ? (
-                  <TableRow><TableCell colSpan={3} className="text-center py-8 text-slate-400 font-mono text-xs">Tidak ada data.</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={4} className="text-center py-8 text-slate-400 font-mono text-xs">Tidak ada data.</TableCell></TableRow>
                 ) : data.per_unit.map(u => (
                   <TableRow key={u.unit} className="border-[#E4E4E7] hover:bg-slate-50">
                     <TableCell className="font-medium">{u.unit}</TableCell>
                     <TableCell className="text-right tabular font-mono">{u.count}</TableCell>
                     <TableCell className="text-right tabular font-mono font-semibold text-[#047857]">Rp {rupiah(u.total_bersih)}</TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={exporting}
+                        onClick={() => exportExcel(u.unit)}
+                        data-testid={`export-unit-${u.unit}`}
+                        className="h-7 px-2 rounded-sm text-xs text-[#047857] hover:bg-emerald-50"
+                        title={`Export rekap gaji unit ${u.unit}`}
+                      >
+                        <DownloadSimple size={13} weight="bold" className="mr-1" /> Excel
+                      </Button>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -232,6 +332,61 @@ export default function RekapPage() {
           </div>
         </Card>
       </div>
+
+      {/* Rincian Pegawai per Unit */}
+      <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
+        <div className="p-4 border-b border-[#E4E4E7] flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h3 className="font-display text-lg font-bold">Rincian Gaji Pegawai per Unit</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {(data.detail_pegawai || []).length} baris slip{unit !== "all" ? ` · Unit ${unit}` : ""}{bulan !== "all" ? ` · ${BULAN[parseInt(bulan, 10) - 1]}` : ""}
+            </p>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="border-[#E4E4E7] bg-slate-50/80 hover:bg-slate-50/80">
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Unit</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Pegawai</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Jabatan</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Periode</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Pokok</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Tunj. Tetap</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Pendapatan</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Potongan</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Gaji Bersih</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {!data.detail_pegawai?.length ? (
+                <TableRow><TableCell colSpan={10} className="text-center py-8 text-slate-400 font-mono text-xs">Tidak ada rincian slip sesuai filter.</TableCell></TableRow>
+              ) : data.detail_pegawai.map(r => (
+                <TableRow key={r.id || `${r.pegawai_id}-${r.bulan}-${r.jenis}`} className="border-[#E4E4E7] hover:bg-slate-50">
+                  <TableCell className="text-xs font-medium">{r.unit}</TableCell>
+                  <TableCell>
+                    <p className="font-medium text-sm">{r.nama}</p>
+                    <p className="font-mono text-[11px] text-slate-500">{r.nip}</p>
+                  </TableCell>
+                  <TableCell className="text-xs text-slate-600">{r.jabatan}</TableCell>
+                  <TableCell className="text-xs font-mono">{r.nama_bulan} {r.tahun} · {r.jenis}</TableCell>
+                  <TableCell className="text-right tabular font-mono text-xs">Rp {rupiah(r.gaji_pokok)}</TableCell>
+                  <TableCell className="text-right tabular font-mono text-xs">Rp {rupiah(r.tunjangan_tetap)}</TableCell>
+                  <TableCell className="text-right tabular font-mono text-xs">Rp {rupiah(r.total_pendapatan)}</TableCell>
+                  <TableCell className="text-right tabular font-mono text-xs text-[#DC2626]">− Rp {rupiah(r.total_potongan)}</TableCell>
+                  <TableCell className="text-right tabular font-mono font-semibold text-sm text-[#047857]">Rp {rupiah(r.gaji_bersih)}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className={`rounded-sm text-[10px] font-mono uppercase ${r.status === "approved" ? "border-[#16A34A] text-[#16A34A]" : "border-slate-300 text-slate-600"}`}>
+                      {r.status === "approved" ? "Disetujui" : "Draft"}
+                    </Badge>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </Card>
     </div>
   );
 }

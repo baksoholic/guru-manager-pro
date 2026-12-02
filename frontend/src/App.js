@@ -24,11 +24,13 @@ import SecurityPage from "@/pages/SecurityPage";
 import CalendarPage from "@/pages/CalendarPage";
 import Layout from "@/components/Layout";
 
-function ProtectedRoute({ children, roles, allowAnalytics }) {
+function ProtectedRoute({ children, roles, allowAnalytics, allowEmployeeView, allowEmployeeEdit }) {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-slate-500 font-mono text-sm">Memuat...</div>;
   if (!user) return <Navigate to="/login" replace />;
   if (allowAnalytics && user.can_view_analytics) return children;
+  if (allowEmployeeView && user.employee_scope && user.employee_scope !== "self") return children;
+  if (allowEmployeeEdit && user.can_edit_employees) return children;
   if (roles && !roles.includes(user.role)) return <Navigate to="/dashboard" replace />;
   return children;
 }
@@ -42,10 +44,10 @@ function AppRouter() {
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route path="/dashboard" element={<Dashboard />} />
-        <Route path="/pegawai" element={<ProtectedRoute roles={["admin", "viewer", "keuangan", "kabid_sdm", "kabid_keuangan"]}><EmployeeList /></ProtectedRoute>} />
-        <Route path="/pegawai/baru" element={<ProtectedRoute roles={["admin", "kabid_sdm"]}><EmployeeForm /></ProtectedRoute>} />
-        <Route path="/pegawai/:id" element={<ProtectedRoute roles={["admin", "viewer", "keuangan", "kabid_sdm", "kabid_keuangan", "pegawai"]}><EmployeeDetail /></ProtectedRoute>} />
-        <Route path="/pegawai/:id/edit" element={<ProtectedRoute roles={["admin", "kabid_sdm"]}><EmployeeForm /></ProtectedRoute>} />
+        <Route path="/pegawai" element={<ProtectedRoute roles={["admin", "viewer", "keuangan", "kabid_sdm", "kabid_keuangan"]} allowEmployeeView><EmployeeList /></ProtectedRoute>} />
+        <Route path="/pegawai/baru" element={<ProtectedRoute roles={["admin", "kabid_sdm"]} allowEmployeeEdit><EmployeeForm /></ProtectedRoute>} />
+        <Route path="/pegawai/:id" element={<ProtectedRoute roles={["admin", "viewer", "keuangan", "kabid_sdm", "kabid_keuangan", "pegawai"]} allowEmployeeView><EmployeeDetail /></ProtectedRoute>} />
+        <Route path="/pegawai/:id/edit" element={<ProtectedRoute roles={["admin", "kabid_sdm"]} allowEmployeeEdit><EmployeeForm /></ProtectedRoute>} />
         <Route path="/gaji" element={<GajiList />} />
         <Route path="/gaji/baru" element={<ProtectedRoute roles={["keuangan", "kabid_sdm"]}><GajiForm /></ProtectedRoute>} />
         <Route path="/gaji/:id" element={<GajiDetail />} />

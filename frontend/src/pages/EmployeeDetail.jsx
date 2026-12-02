@@ -244,12 +244,16 @@ export default function EmployeeDetail() {
   if (!emp) return <div className="p-10 font-mono text-sm text-slate-500">Memuat...</div>;
 
   const isAdmin = ["admin", "kabid_sdm"].includes(user?.role);
+  const canEditEmp =
+    isAdmin ||
+    (Boolean(user?.can_edit_employees) &&
+      (user?.employee_scope !== "unit" || emp.unit === user?.unit));
   const isFinance = ["keuangan", "kabid_sdm"].includes(user?.role);
   const canViewTrend =
     ["keuangan", "kabid_sdm", "kabid_keuangan"].includes(user?.role) ||
     (user?.role === "pegawai" && user?.employee_id === emp.id);
   const isSelf = user?.employee_id === emp.id;
-  const canEditSelf = isSelf || isAdmin;
+  const canEditSelf = isSelf || canEditEmp;
   const canViewPresensi = ["admin", "kabid_sdm"].includes(user?.role) || isSelf;
   const isResigned = emp.status_aktif === "resign";
 
@@ -259,7 +263,7 @@ export default function EmployeeDetail() {
       <div className="flex items-start justify-between mb-6 no-print gap-4 flex-wrap">
         <Button
           variant="ghost"
-          onClick={() => navigate(user?.role === "pegawai" ? "/dashboard" : "/pegawai")}
+          onClick={() => navigate(user?.employee_scope && user.employee_scope !== "self" ? "/pegawai" : user?.role === "pegawai" ? "/dashboard" : "/pegawai")}
           className="rounded-sm -ml-3"
         >
           <ArrowLeft size={16} weight="bold" className="mr-2" /> Kembali
@@ -278,7 +282,7 @@ export default function EmployeeDetail() {
             <EmployeeTemplateDialog empId={emp.id} empName={emp.nama} status={emp.status_kepegawaian} />
           )}
 
-          {isAdmin && (
+          {canEditEmp && (
             <>
               {!isResigned ? (
                 <Button
@@ -334,7 +338,7 @@ export default function EmployeeDetail() {
               )}
             </div>
           </div>
-          {isAdmin && (
+          {canEditEmp && (
             <Button
               variant="outline"
               size="sm"
@@ -357,7 +361,7 @@ export default function EmployeeDetail() {
                 {emp.nama?.slice(0, 2).toUpperCase()}
               </AvatarFallback>
             </Avatar>
-            {isAdmin && (
+            {canEditEmp && (
               <>
                 <input
                   ref={fileRef}

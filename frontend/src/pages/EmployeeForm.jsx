@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { useSettings } from "@/context/SettingsContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,11 +38,19 @@ export default function EmployeeForm() {
   const { id } = useParams();
   const navigate = useNavigate();
   const isEdit = !!id;
+  const { user } = useAuth();
   const { settings } = useSettings();
+  const isUnitLocked = user?.employee_scope === "unit" && Boolean(user?.unit);
   const [form, setForm] = useState(empty);
   const [saving, setSaving] = useState(false);
   const [masters, setMasters] = useState({ units: [], jabatans: [] });
   const [employees, setEmployees] = useState([]);
+
+  useEffect(() => {
+    if (!isEdit && isUnitLocked) {
+      setForm(f => ({ ...f, unit: user.unit }));
+    }
+  }, [isEdit, isUnitLocked, user?.unit]);
 
   useEffect(() => {
     (async () => {
@@ -159,7 +168,12 @@ export default function EmployeeForm() {
                 )}
               </Field>
               <Field label="Unit Kerja" required>
-                {masters.units.length > 0 ? (
+                {isUnitLocked ? (
+                  <div>
+                    <Input data-testid="input-unit" value={form.unit || user.unit} disabled className="rounded-sm bg-slate-50 text-slate-700" />
+                    <p className="text-[11px] text-slate-500 mt-1 font-mono">Terkunci sesuai unit penugasan Anda ({user.unit})</p>
+                  </div>
+                ) : masters.units.length > 0 ? (
                   <Select value={form.unit || undefined} onValueChange={v => set("unit", v)}>
                     <SelectTrigger data-testid="input-unit" className="rounded-sm"><SelectValue placeholder="Pilih unit" /></SelectTrigger>
                     <SelectContent>{masters.units.map(u => <SelectItem key={u.id} value={u.nama}>{u.nama}</SelectItem>)}</SelectContent>
