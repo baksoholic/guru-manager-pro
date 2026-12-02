@@ -192,14 +192,24 @@ def _assert_safe_email(subject: str, html: str) -> None:
                 raise ValueError(f"Anchor text {m.group(1)!r} ≠ real link host {real!r} (G3)")
 
 
+def _clean_smtp_pass(host: str, raw_pass: str) -> str:
+    p = str(raw_pass or "").strip()
+    if (host or "").strip().lower().endswith(("gmail.com", "googlemail.com")):
+        # Google displays 16-char App Passwords grouped by spaces ("xxxx xxxx xxxx xxxx")
+        p = re.sub(r"\s+", "", p)
+    return p
+
+
 async def _get_email_cfg() -> dict:
     s = await db.settings.find_one({"_id": "app"}) or {}
+    host = (s.get("smtp_host") or SMTP_HOST or "").strip()
+    raw_pass = s.get("smtp_pass") or SMTP_PASS or ""
     return {
         "from_name": s.get("institution_name") or EMAIL_FROM_NAME,
-        "smtp_host": (s.get("smtp_host") or SMTP_HOST or "").strip(),
+        "smtp_host": host,
         "smtp_port": int(s.get("smtp_port") or SMTP_PORT or 587),
         "smtp_user": (s.get("smtp_user") or SMTP_USER or "").strip(),
-        "smtp_pass": s.get("smtp_pass") or SMTP_PASS or "",
+        "smtp_pass": _clean_smtp_pass(host, raw_pass),
         "smtp_from_email": (s.get("smtp_from_email") or SMTP_FROM_EMAIL or s.get("smtp_user") or SMTP_USER or "").strip(),
         "smtp_use_tls": s.get("smtp_use_tls", SMTP_USE_TLS),
         "email_key": EMAIL_KEY or "",
@@ -224,16 +234,20 @@ def _send_smtp_sync(cfg: dict, to: str, subject: str, html: str, text: str = "")
     msg.attach(MIMEText(html, "html", "utf-8"))
     port = int(cfg.get("smtp_port") or 587)
     host = cfg["smtp_host"]
+    smtp_pass = _clean_smtp_pass(host, cfg["smtp_pass"])
     if port == 465:
         ctx = ssl.create_default_context()
         with smtplib.SMTP_SSL(host, port, timeout=20, context=ctx) as server:
-            server.login(cfg["smtp_user"], cfg["smtp_pass"])
+            server.ehlo()
+            server.login(cfg["smtp_user"], smtp_pass)
             server.sendmail(cfg["smtp_from_email"], [to], msg.as_string())
     else:
         with smtplib.SMTP(host, port, timeout=20) as server:
+            server.ehlo()
             if cfg.get("smtp_use_tls", True):
                 server.starttls(context=ssl.create_default_context())
-            server.login(cfg["smtp_user"], cfg["smtp_pass"])
+                server.ehlo()
+            server.login(cfg["smtp_user"], smtp_pass)
             server.sendmail(cfg["smtp_from_email"], [to], msg.as_string())
     return f"smtp:{uuid.uuid4().hex[:10]}"
 
@@ -1447,7 +1461,7 @@ async def get_settings(user: UserOut = Depends(current_user)):
         "smtp_pass_set": bool(smtp_pass or SMTP_PASS),
         "smtp_from_email": s.get("smtp_from_email", "") or SMTP_FROM_EMAIL,
         "smtp_use_tls": bool(s.get("smtp_use_tls", SMTP_USE_TLS)),
-        "smtp_configured": _cfg_has_email(s),
+        "smtp_configured": _cfg_has_email(await _get_email_cfg()),
         "payroll_cutoff_start_day": int(s.get("payroll_cutoff_start_day") or 21),
         "payroll_cutoff_end_day": int(s.get("payroll_cutoff_end_day") or 20),
         "payroll_cutoff_mode": s.get("payroll_cutoff_mode") or "curr_to_next",
@@ -1555,7 +1569,8 @@ async def put_settings(body: dict, user: UserOut = Depends(require_superadmin)):
     ]
     update = {k: body[k] for k in allowed if k in body}
     if "smtp_pass" in body and body["smtp_pass"] not in (None, "********"):
-        update["smtp_pass"] = str(body["smtp_pass"])
+        host_hint = str(body.get("smtp_host") or SMTP_HOST or "")
+        update["smtp_pass"] = _clean_smtp_pass(host_hint, str(body["smtp_pass"]))
     if "smtp_port" in update:
         try:
             update["smtp_port"] = int(update["smtp_port"] or 587)
@@ -1580,21 +1595,45 @@ async def put_settings(body: dict, user: UserOut = Depends(require_superadmin)):
     return await get_settings(user)
 
 
+def _format_smtp_error(ex: Exception, host: str, port: int) -> str:
+    if isinstance(ex, smtplib.SMTPAuthenticationError):
+        raw_err = ex.smtp_error.decode("utf-8", errors="ignore") if isinstance(ex.smtp_error, bytes) else str(ex.smtp_error)
+        return (
+            f"Autentikasi SMTP ditolak ({ex.smtp_code}: {raw_err.strip()}). "
+            f"Pastikan SMTP Username adalah alamat email penuh, Verifikasi 2 Langkah Google aktif, "
+            f"dan SMTP Password menggunakan 16 karakter Google App Password (bukan password akun biasa)."
+        )
+    if isinstance(ex, ssl.SSLError):
+        return f"Kesalahan SSL/TLS ke {host}:{port} ({ex}). Untuk Port 587 centang STARTTLS; untuk Port 465 matikan STARTTLS."
+    if isinstance(ex, (TimeoutError, OSError)):
+        return (
+            f"Koneksi ke {host}:{port} gagal/timeout ({type(ex).__name__}: {ex}). "
+            f"Cek firewall VPS (sebagian VPS memblokir port 587/465 keluar) atau coba ganti antara port 465 (SSL) dan 587 (STARTTLS)."
+        )
+    return f"Gagal mengirim via SMTP ({host}:{port}): {type(ex).__name__}: {ex}"
+
+
 @api_router.post("/settings/test-email")
 async def test_email_settings(body: dict, user: UserOut = Depends(require_superadmin)):
     to = (body.get("to") or user.email or "").strip()
     if not to or "@" not in to:
         raise HTTPException(status_code=400, detail="Alamat email tujuan tidak valid")
-    if not await _email_configured():
-        raise HTTPException(status_code=400, detail="Konfigurasi email (SMTP / EMERGENT_EMAIL_KEY) belum diisi")
-    res = await send_email(
-        to=to,
-        subject="Uji Coba Email Notifikasi HRMS",
-        html="<div style='font-family:sans-serif'><h3>Konfigurasi Email Berhasil</h3><p>Email ini dikirim dari pengaturan SMTP HRMS Anda.</p></div>",
-        text="Konfigurasi email notifikasi HRMS berhasil.",
-    )
+    cfg = await _get_email_cfg()
+    if not _cfg_has_email(cfg):
+        raise HTTPException(status_code=400, detail="Konfigurasi email (SMTP Host, Username, Password / EMERGENT_EMAIL_KEY) belum lengkap")
+    subj = "Uji Coba Email Notifikasi HRMS"
+    html = "<div style='font-family:sans-serif'><h3>Konfigurasi Email Berhasil</h3><p>Email ini dikirim dari pengaturan SMTP HRMS Anda.</p></div>"
+    txt = "Konfigurasi email notifikasi HRMS berhasil."
+    if cfg.get("smtp_host") and cfg.get("smtp_user") and cfg.get("smtp_pass"):
+        try:
+            res = await asyncio.to_thread(_send_smtp_sync, cfg, to, subj, html, txt)
+            return {"ok": True, "to": to, "transport": res}
+        except Exception as ex:
+            logger.error(f"Test SMTP failed ({cfg.get('smtp_host')}:{cfg.get('smtp_port')}): {ex}")
+            raise HTTPException(status_code=502, detail=_format_smtp_error(ex, cfg["smtp_host"], int(cfg.get("smtp_port") or 587)))
+    res = await send_email(to=to, subject=subj, html=html, text=txt)
     if res is None:
-        raise HTTPException(status_code=502, detail="Pengiriman email gagal. Periksa kembali host, port, username, sandi aplikasi, dan TLS/SSL SMTP Anda.")
+        raise HTTPException(status_code=502, detail="Pengiriman email melalui EMERGENT_EMAIL_KEY gagal.")
     return {"ok": True, "to": to, "transport": res}
 
 

@@ -53,12 +53,13 @@ function InstitutionSettings() {
   const [uploadingBg, setUploadingBg] = useState(false);
   const [testEmailTo, setTestEmailTo] = useState("");
   const [testingEmail, setTestingEmail] = useState(false);
+  const [smtpTestMsg, setSmtpTestMsg] = useState(null);
 
   useEffect(() => { setForm(settings); }, [settings]);
   const save = async () => {
     setBusy(true);
     try {
-      await api.put("/settings", form);
+      await api.put("/settings", { ...form, smtp_use_tls: form.smtp_use_tls !== false });
       toast.success("Pengaturan institusi disimpan");
       refresh();
     } catch (e) { toast.error(e.response?.data?.detail || "Gagal menyimpan"); }
@@ -66,13 +67,18 @@ function InstitutionSettings() {
   };
   const sendTestEmail = async () => {
     setTestingEmail(true);
+    setSmtpTestMsg(null);
     try {
-      await api.put("/settings", form);
+      await api.put("/settings", { ...form, smtp_use_tls: form.smtp_use_tls !== false });
       refresh();
       const { data } = await api.post("/settings/test-email", { to: testEmailTo.trim() });
-      toast.success(`Email uji coba berhasil dikirim ke ${data.to} (${data.transport})`);
+      const msg = `Email uji coba berhasil dikirim ke ${data.to} (${data.transport})`;
+      setSmtpTestMsg({ ok: true, text: msg });
+      toast.success(msg);
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Pengiriman email uji coba gagal");
+      const msg = e.response?.data?.detail || "Pengiriman email uji coba gagal";
+      setSmtpTestMsg({ ok: false, text: msg });
+      toast.error(msg, { duration: 8000 });
     } finally {
       setTestingEmail(false);
     }
@@ -423,6 +429,11 @@ function InstitutionSettings() {
           </Button>
           <span className="text-[11px] text-slate-500">Pengaturan SMTP akan otomatis disimpan sebelum mengirim email uji coba.</span>
         </div>
+        {smtpTestMsg && (
+          <div className={`p-3 rounded-sm text-xs border ${smtpTestMsg.ok ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-red-50 border-red-200 text-red-800"}`}>
+            <strong>{smtpTestMsg.ok ? "Berhasil: " : "Detail Error SMTP: "}</strong>{smtpTestMsg.text}
+          </div>
+        )}
       </div>
 
       {/* Aturan Default Periode Penghitungan Gaji */}
