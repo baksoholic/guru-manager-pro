@@ -9,8 +9,7 @@ import { FloppyDisk, Plus, Trash, Sliders, PlusCircle } from "@phosphor-icons/re
 import { toast } from "sonner";
 
 const PRESET_PENDAPATAN = ["Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
-  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas", "Honor Ekstrakurikuler",
-  "Tunjangan Keluarga"];
+  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas", "Honor Ekstrakurikuler"];
 const PRESET_POTONGAN = ["BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
   "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan", "Zakat/Infak"];
 
@@ -59,23 +58,44 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
   const labelPokok = /PKWT|FREELANCE/i.test(status || "") ? "Tunjangan Pokok" : "Gaji Pokok";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [tpl, setTpl] = useState({ gaji_pokok: 0, tunjangan_tetap: 0, transport_harian: 0, tarif_jam: 0, pendapatan_lain: [], potongan: [] });
+  const [tpl, setTpl] = useState({
+    gaji_pokok: 0, tunjangan_tetap: 0,
+    tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0,
+    transport_harian: 0, tarif_jam: 0, pendapatan_lain: [], potongan: [],
+  });
 
   useEffect(() => {
     if (!open) return;
     (async () => {
       try {
         const { data } = await api.get(`/employees/${empId}/template`);
-        setTpl({ gaji_pokok: data.gaji_pokok || 0, tunjangan_tetap: data.tunjangan_tetap || 0, transport_harian: data.transport_harian || 0, tarif_jam: data.tarif_jam || 0,
-          pendapatan_lain: data.pendapatan_lain || [], potongan: data.potongan || [] });
+        const jab = data.tunjangan_jabatan || 0;
+        const kes = data.tunjangan_kesehatan || 0;
+        const kel = data.tunjangan_keluarga || 0;
+        const tkj = data.tkj || 0;
+        const fallbackJab = jab + kes + kel + tkj === 0 && (data.tunjangan_tetap || 0) > 0 ? data.tunjangan_tetap : jab;
+        setTpl({
+          gaji_pokok: data.gaji_pokok || 0,
+          tunjangan_tetap: data.tunjangan_tetap || 0,
+          tunjangan_jabatan: fallbackJab || 0,
+          tunjangan_kesehatan: kes,
+          tunjangan_keluarga: kel,
+          tkj,
+          transport_harian: data.transport_harian || 0,
+          tarif_jam: data.tarif_jam || 0,
+          pendapatan_lain: data.pendapatan_lain || [],
+          potongan: data.potongan || [],
+        });
       } catch { /* new */ }
     })();
   }, [open, empId]);
 
+  const tetapSum = (parseFloat(tpl.tunjangan_jabatan) || 0) + (parseFloat(tpl.tunjangan_kesehatan) || 0) + (parseFloat(tpl.tunjangan_keluarga) || 0) + (parseFloat(tpl.tkj) || 0);
+
   const save = async () => {
     setBusy(true);
     try {
-      await api.put(`/employees/${empId}/template`, tpl);
+      await api.put(`/employees/${empId}/template`, { ...tpl, tunjangan_tetap: tetapSum });
       toast.success("Template gaji tersimpan");
       setOpen(false);
       onDone?.();
@@ -105,8 +125,30 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
                 : <Input data-testid="tpl-pokok" type="number" value={tpl.gaji_pokok} onChange={e => setTpl(t => ({ ...t, gaji_pokok: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />}
             </div>
             <div>
-              <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Tunjangan Tetap</Label>
-              <Input type="number" value={tpl.tunjangan_tetap} onChange={e => setTpl(t => ({ ...t, tunjangan_tetap: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
+              <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Total Tunjangan Tetap</Label>
+              <Input readOnly value={`Rp ${rupiah(tetapSum)}`} className="rounded-sm font-mono bg-slate-50" />
+            </div>
+          </div>
+
+          <div className="p-3 rounded-sm border border-emerald-100 bg-emerald-50/30 space-y-3">
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857]">Breakdown Pendapatan Tetap</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label className="text-[10px] font-mono uppercase text-slate-600 mb-1 block">Tunjangan Jabatan</Label>
+                <Input type="number" value={tpl.tunjangan_jabatan} onChange={e => setTpl(t => ({ ...t, tunjangan_jabatan: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono bg-white h-9" />
+              </div>
+              <div>
+                <Label className="text-[10px] font-mono uppercase text-slate-600 mb-1 block">Tunjangan Kesehatan</Label>
+                <Input type="number" value={tpl.tunjangan_kesehatan} onChange={e => setTpl(t => ({ ...t, tunjangan_kesehatan: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono bg-white h-9" />
+              </div>
+              <div>
+                <Label className="text-[10px] font-mono uppercase text-slate-600 mb-1 block">Tunjangan Keluarga</Label>
+                <Input type="number" value={tpl.tunjangan_keluarga} onChange={e => setTpl(t => ({ ...t, tunjangan_keluarga: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono bg-white h-9" />
+              </div>
+              <div>
+                <Label className="text-[10px] font-mono uppercase text-slate-600 mb-1 block">TKJ (Kelebihan Jabatan)</Label>
+                <Input type="number" value={tpl.tkj} onChange={e => setTpl(t => ({ ...t, tkj: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono bg-white h-9" />
+              </div>
             </div>
           </div>
 

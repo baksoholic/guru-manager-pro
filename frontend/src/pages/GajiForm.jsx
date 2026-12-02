@@ -17,7 +17,7 @@ const PRESET_PENDAPATAN = [
   "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
   "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas",
   "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
-  "Tunjangan Hari Raya", "Tunjangan Keluarga",
+  "Tunjangan Hari Raya",
 ];
 const PRESET_POTONGAN = [
   "BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
@@ -28,9 +28,28 @@ const PRESET_POTONGAN = [
 const emptyForm = {
   pegawai_id: "", bulan: new Date().getMonth() + 1, tahun: new Date().getFullYear(),
   jenis: "bulanan", judul_khusus: "", periode_awal: "", periode_akhir: "",
-  gaji_pokok: 0, tunjangan_tetap: 0, transport_harian: 0, tarif_jam: 0,
+  gaji_pokok: 0, tunjangan_tetap: 0,
+  tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0,
+  transport_harian: 0, tarif_jam: 0,
   pendapatan_lain: [], potongan: [],
   catatan: "",
+};
+
+const normalizeTetapBreakdown = (src) => {
+  const jab = parseFloat(src?.tunjangan_jabatan) || 0;
+  const kes = parseFloat(src?.tunjangan_kesehatan) || 0;
+  const kel = parseFloat(src?.tunjangan_keluarga) || 0;
+  const tkj = parseFloat(src?.tkj) || 0;
+  const sum = jab + kes + kel + tkj;
+  if (sum === 0 && (parseFloat(src?.tunjangan_tetap) || 0) > 0) {
+    return {
+      tunjangan_jabatan: parseFloat(src.tunjangan_tetap) || 0,
+      tunjangan_kesehatan: 0,
+      tunjangan_keluarga: 0,
+      tkj: 0,
+    };
+  }
+  return { tunjangan_jabatan: jab, tunjangan_kesehatan: kes, tunjangan_keluarga: kel, tkj };
 };
 
 function Field({ label, children, required }) {
@@ -145,6 +164,7 @@ export default function GajiForm() {
         setForm({
           ...emptyForm,
           ...g,
+          ...normalizeTetapBreakdown(g),
           pendapatan_lain: (g.pendapatan_lain || []).filter(k => !(k.nama || "").startsWith("Tunjangan Transport (")),
           potongan: g.potongan || [],
         });
@@ -170,6 +190,7 @@ export default function GajiForm() {
           periode_akhir: data.periode_akhir || f.periode_akhir,
           gaji_pokok: t.gaji_pokok || 0,
           tunjangan_tetap: t.tunjangan_tetap || 0,
+          ...normalizeTetapBreakdown(t),
           transport_harian: t.transport_harian || 0,
           tarif_jam: t.tarif_jam || 0,
           pendapatan_lain: t.pendapatan_lain || [],
@@ -185,8 +206,14 @@ export default function GajiForm() {
   const pokokEff = isTM ? (info.jam_mengajar || 0) * (parseFloat(form.tarif_jam) || 0) : (parseFloat(form.gaji_pokok) || 0);
   const transport = isBulanan ? (info.hari_hadir || 0) * (parseFloat(form.transport_harian) || 0) : 0;
 
+  const tetapBreakdownTotal =
+    (parseFloat(form.tunjangan_jabatan) || 0) +
+    (parseFloat(form.tunjangan_kesehatan) || 0) +
+    (parseFloat(form.tunjangan_keluarga) || 0) +
+    (parseFloat(form.tkj) || 0);
+
   const totalPendapatan = pokokEff + transport +
-    (parseFloat(form.tunjangan_tetap) || 0) +
+    tetapBreakdownTotal +
     form.pendapatan_lain.reduce((s, it) => s + (parseFloat(it.jumlah) || 0), 0);
   const totalPotongan = form.potongan.reduce((s, it) => s + (parseFloat(it.jumlah) || 0), 0);
   const gajiBersih = totalPendapatan - totalPotongan;
@@ -195,7 +222,7 @@ export default function GajiForm() {
     try {
       const { data } = await api.post("/gaji/compute-pph21", {
         gaji_pokok: pokokEff + transport,
-        tunjangan_tetap: form.tunjangan_tetap,
+        tunjangan_tetap: tetapBreakdownTotal,
       });
       // Update existing PPh21 row or add
       const idx = form.potongan.findIndex(p => (p.nama || "").toLowerCase() === "pph21");
@@ -212,6 +239,7 @@ export default function GajiForm() {
     // Filter out empty rows
     const payload = {
       ...form,
+      tunjangan_tetap: tetapBreakdownTotal,
       pendapatan_lain: form.pendapatan_lain.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
       potongan: form.potongan.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
     };
@@ -298,14 +326,20 @@ export default function GajiForm() {
 
           {/* Komponen Tetap */}
           <div className="pt-4 border-t border-slate-100">
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">{isBulanan ? "Komponen Tetap (Pendapatan)" : (form.judul_khusus || "Nominal THR / Bonus")}</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">{isBulanan ? "Pendapatan Tetap" : (form.judul_khusus || "Nominal THR / Bonus")}</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {isTM ? (
                 <Field label={`Tarif Tatap Muka / Jam (× ${info.jam_mengajar || 0} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
               ) : (
                 <Field label={isBulanan ? (info.label_pokok || "Gaji Pokok") : (form.jenis === "thr" ? "Nominal THR Pokok" : "Nominal Bonus Pokok")}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
               )}
-              <Field label="Tunjangan Tetap"><Input data-testid="input-tunjangan-tetap" type="number" value={form.tunjangan_tetap} onChange={e => num("tunjangan_tetap", e.target.value)} className="rounded-sm font-mono" /></Field>
+              <Field label="Total Tunjangan Tetap (otomatis)"><Input data-testid="input-tunjangan-tetap" readOnly value={`Rp ${rupiah(tetapBreakdownTotal)}`} className="rounded-sm font-mono bg-slate-50" /></Field>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4 p-4 rounded-sm border border-emerald-100 bg-emerald-50/30">
+              <Field label="Tunjangan Jabatan"><Input data-testid="input-tunjangan-jabatan" type="number" value={form.tunjangan_jabatan} onChange={e => num("tunjangan_jabatan", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
+              <Field label="Tunjangan Kesehatan"><Input data-testid="input-tunjangan-kesehatan" type="number" value={form.tunjangan_kesehatan} onChange={e => num("tunjangan_kesehatan", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
+              <Field label="Tunjangan Keluarga"><Input data-testid="input-tunjangan-keluarga" type="number" value={form.tunjangan_keluarga} onChange={e => num("tunjangan_keluarga", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
+              <Field label="TKJ (Tunjangan Kelebihan Jabatan)"><Input data-testid="input-tkj" type="number" value={form.tkj} onChange={e => num("tkj", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
             </div>
             {isBulanan && (
               <>
@@ -376,9 +410,33 @@ export default function GajiForm() {
               <span className="font-mono tabular text-slate-900">Rp {rupiah(transport)}</span>
             </div>
             <div className="flex justify-between text-sm">
-              <span className="text-slate-600">Tunj. Tetap</span>
-              <span className="font-mono tabular text-slate-900">Rp {rupiah(form.tunjangan_tetap)}</span>
+              <span className="text-slate-600">Tunjangan Tetap</span>
+              <span className="font-mono tabular text-slate-900">Rp {rupiah(tetapBreakdownTotal)}</span>
             </div>
+            {(parseFloat(form.tunjangan_jabatan) || 0) > 0 && (
+              <div className="flex justify-between text-xs pl-3 text-slate-500">
+                <span>• Tunj. Jabatan</span>
+                <span className="font-mono tabular">Rp {rupiah(form.tunjangan_jabatan)}</span>
+              </div>
+            )}
+            {(parseFloat(form.tunjangan_kesehatan) || 0) > 0 && (
+              <div className="flex justify-between text-xs pl-3 text-slate-500">
+                <span>• Tunj. Kesehatan</span>
+                <span className="font-mono tabular">Rp {rupiah(form.tunjangan_kesehatan)}</span>
+              </div>
+            )}
+            {(parseFloat(form.tunjangan_keluarga) || 0) > 0 && (
+              <div className="flex justify-between text-xs pl-3 text-slate-500">
+                <span>• Tunj. Keluarga</span>
+                <span className="font-mono tabular">Rp {rupiah(form.tunjangan_keluarga)}</span>
+              </div>
+            )}
+            {(parseFloat(form.tkj) || 0) > 0 && (
+              <div className="flex justify-between text-xs pl-3 text-slate-500">
+                <span>• TKJ (Kelebihan Jabatan)</span>
+                <span className="font-mono tabular">Rp {rupiah(form.tkj)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-sm">
               <span className="text-slate-600">Pendapatan Lain ({form.pendapatan_lain.length})</span>
               <span className="font-mono tabular text-slate-900">Rp {rupiah(form.pendapatan_lain.reduce((s,i) => s + (parseFloat(i.jumlah)||0), 0))}</span>

@@ -24,6 +24,10 @@ export default function BulkGajiDialog({ onDone }) {
     template: {
       gaji_pokok: 4000000,
       tunjangan_tetap: 800000,
+      tunjangan_jabatan: 800000,
+      tunjangan_kesehatan: 0,
+      tunjangan_keluarga: 0,
+      tkj: 0,
       tunjangan_transport: 500000,
       potongan_bpjs: 160000,
       potongan_lainnya: 0,
@@ -121,7 +125,10 @@ export default function BulkGajiDialog({ onDone }) {
               <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Template Manual (semua pegawai)</p>
               <div className="grid grid-cols-2 gap-2">
                 <div><Label className="text-xs">Gaji Pokok</Label><Input type="number" value={form.template.gaji_pokok} onChange={e => setT("gaji_pokok", e.target.value)} className="rounded-sm font-mono h-9" /></div>
-                <div><Label className="text-xs">Tunjangan Tetap</Label><Input type="number" value={form.template.tunjangan_tetap} onChange={e => setT("tunjangan_tetap", e.target.value)} className="rounded-sm font-mono h-9" /></div>
+                <div><Label className="text-xs">Tunjangan Jabatan</Label><Input type="number" value={form.template.tunjangan_jabatan} onChange={e => setT("tunjangan_jabatan", e.target.value)} className="rounded-sm font-mono h-9" /></div>
+                <div><Label className="text-xs">Tunjangan Kesehatan</Label><Input type="number" value={form.template.tunjangan_kesehatan} onChange={e => setT("tunjangan_kesehatan", e.target.value)} className="rounded-sm font-mono h-9" /></div>
+                <div><Label className="text-xs">Tunjangan Keluarga</Label><Input type="number" value={form.template.tunjangan_keluarga} onChange={e => setT("tunjangan_keluarga", e.target.value)} className="rounded-sm font-mono h-9" /></div>
+                <div><Label className="text-xs">TKJ (Kelebihan Jabatan)</Label><Input type="number" value={form.template.tkj} onChange={e => setT("tkj", e.target.value)} className="rounded-sm font-mono h-9" /></div>
                 <div><Label className="text-xs">Tunjangan Transport</Label><Input type="number" value={form.template.tunjangan_transport} onChange={e => setT("tunjangan_transport", e.target.value)} className="rounded-sm font-mono h-9" /></div>
                 <div><Label className="text-xs">BPJS</Label><Input type="number" value={form.template.potongan_bpjs} onChange={e => setT("potongan_bpjs", e.target.value)} className="rounded-sm font-mono h-9" /></div>
               </div>

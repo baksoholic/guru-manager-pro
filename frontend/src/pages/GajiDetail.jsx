@@ -178,11 +178,17 @@ export default function GajiDetail() {
           <div>
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-3 pb-2 border-b border-[#047857]">Pendapatan</p>
             <LineRow label={g.label_pokok === "Tunjangan Tatap Muka" ? `Tunjangan Tatap Muka (${g.jam_mengajar || 0} jam × Rp ${rupiah(g.tarif_jam)})` : (g.label_pokok || "Gaji Pokok")} value={g.gaji_pokok} />
-            {(g.tunjangan_tetap || 0) > 0 && <LineRow label="Tunjangan Tetap" value={g.tunjangan_tetap} />}
+            {(g.tunjangan_jabatan || 0) > 0 && <LineRow label="Tunjangan Jabatan" value={g.tunjangan_jabatan} />}
+            {(g.tunjangan_kesehatan || 0) > 0 && <LineRow label="Tunjangan Kesehatan" value={g.tunjangan_kesehatan} />}
+            {(g.tunjangan_keluarga || 0) > 0 && <LineRow label="Tunjangan Keluarga" value={g.tunjangan_keluarga} />}
+            {(g.tkj || 0) > 0 && <LineRow label="TKJ (Tunjangan Kelebihan Jabatan)" value={g.tkj} />}
+            {(g.tunjangan_jabatan || 0) === 0 && (g.tunjangan_kesehatan || 0) === 0 && (g.tunjangan_keluarga || 0) === 0 && (g.tkj || 0) === 0 && (g.tunjangan_tetap || 0) > 0 && (
+              <LineRow label="Tunjangan Tetap" value={g.tunjangan_tetap} />
+            )}
             {pendapatan_lain.map((k, i) => (
               <LineRow key={i} label={k.nama} value={k.jumlah} />
             ))}
-            {pendapatan_lain.length === 0 && (g.tunjangan_tetap || 0) === 0 && (
+            {pendapatan_lain.length === 0 && (g.tunjangan_tetap || 0) === 0 && (g.tunjangan_jabatan || 0) === 0 && (g.tunjangan_kesehatan || 0) === 0 && (g.tunjangan_keluarga || 0) === 0 && (g.tkj || 0) === 0 && (
               <p className="text-xs text-slate-400 py-2 font-mono">Tidak ada tambahan</p>
             )}
             <TotalRow label="Total Pendapatan" value={g.total_pendapatan} />
