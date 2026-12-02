@@ -27,6 +27,7 @@ const PRESET_POTONGAN = [
 
 const emptyForm = {
   pegawai_id: "", bulan: new Date().getMonth() + 1, tahun: new Date().getFullYear(),
+  jenis: "bulanan", judul_khusus: "", periode_awal: "", periode_akhir: "",
   gaji_pokok: 0, tunjangan_tetap: 0, transport_harian: 0, tarif_jam: 0,
   pendapatan_lain: [], potongan: [],
   catatan: "",
@@ -154,23 +155,35 @@ export default function GajiForm() {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
   const num = (k, v) => set(k, parseFloat(v) || 0);
 
-  const [info, setInfo] = useState({ label_pokok: "Gaji Pokok", hari_hadir: 0, jam_mengajar: 0 });
+  const [info, setInfo] = useState({ label_pokok: "Gaji Pokok", hari_hadir: 0, jam_mengajar: 0, periode_awal: "", periode_akhir: "" });
   const lastPegawai = useRef("");
+  const isBulanan = (form.jenis || "bulanan") === "bulanan";
   useEffect(() => {
     if (!form.pegawai_id) return;
     api.get("/gaji-prefill", { params: { pegawai_id: form.pegawai_id, bulan: form.bulan, tahun: form.tahun } }).then(({ data }) => {
       setInfo(data);
-      if (!isEdit && lastPegawai.current !== form.pegawai_id) {
+      if (!isEdit && isBulanan && lastPegawai.current !== form.pegawai_id) {
         const t = data.template || {};
-        setForm(f => ({ ...f, gaji_pokok: t.gaji_pokok || 0, tunjangan_tetap: t.tunjangan_tetap || 0, transport_harian: t.transport_harian || 0,
-          tarif_jam: t.tarif_jam || 0, pendapatan_lain: t.pendapatan_lain || [], potongan: t.potongan || [] }));
+        setForm(f => ({
+          ...f,
+          periode_awal: data.periode_awal || f.periode_awal,
+          periode_akhir: data.periode_akhir || f.periode_akhir,
+          gaji_pokok: t.gaji_pokok || 0,
+          tunjangan_tetap: t.tunjangan_tetap || 0,
+          transport_harian: t.transport_harian || 0,
+          tarif_jam: t.tarif_jam || 0,
+          pendapatan_lain: t.pendapatan_lain || [],
+          potongan: t.potongan || [],
+        }));
+      } else if (!isEdit && isBulanan) {
+        setForm(f => ({ ...f, periode_awal: data.periode_awal || f.periode_awal, periode_akhir: data.periode_akhir || f.periode_akhir }));
       }
       lastPegawai.current = form.pegawai_id;
     }).catch(() => {});
-  }, [form.pegawai_id, form.bulan, form.tahun, isEdit]);
-  const isTM = info.label_pokok === "Tunjangan Tatap Muka";
+  }, [form.pegawai_id, form.bulan, form.tahun, isEdit, isBulanan]);
+  const isTM = isBulanan && info.label_pokok === "Tunjangan Tatap Muka";
   const pokokEff = isTM ? (info.jam_mengajar || 0) * (parseFloat(form.tarif_jam) || 0) : (parseFloat(form.gaji_pokok) || 0);
-  const transport = (info.hari_hadir || 0) * (parseFloat(form.transport_harian) || 0);
+  const transport = isBulanan ? (info.hari_hadir || 0) * (parseFloat(form.transport_harian) || 0) : 0;
 
   const totalPendapatan = pokokEff + transport +
     (parseFloat(form.tunjangan_tetap) || 0) +
@@ -258,25 +271,51 @@ export default function GajiForm() {
               <Field label="Tahun" required>
                 <Input type="number" value={form.tahun} onChange={e => set("tahun", parseInt(e.target.value) || form.tahun)} className="rounded-sm font-mono" />
               </Field>
+              <Field label="Jenis Slip">
+                <Select value={form.jenis || "bulanan"} onValueChange={v => setForm(f => ({ ...f, jenis: v, judul_khusus: v === "bulanan" ? "" : (f.judul_khusus || (v === "thr" ? "THR Keagamaan" : "Bonus Kinerja")) }))} disabled={isEdit}>
+                  <SelectTrigger data-testid="select-jenis-gaji" className="rounded-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="bulanan">Gaji Bulanan</SelectItem>
+                    <SelectItem value="thr">THR (Non-Gaji Bulanan)</SelectItem>
+                    <SelectItem value="bonus">Bonus / Insentif</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              {!isBulanan && (
+                <div className="md:col-span-3">
+                  <Field label="Judul / Nama Bonus atau THR" required>
+                    <Input value={form.judul_khusus || ""} onChange={e => set("judul_khusus", e.target.value)} placeholder="Mis. THR Idul Fitri 1447 H / Bonus Kinerja" className="rounded-sm" />
+                  </Field>
+                </div>
+              )}
+              {isBulanan && (info.periode_awal || form.periode_awal) && (
+                <div className="md:col-span-3 text-xs font-mono text-[#047857] bg-emerald-50 border border-emerald-200 rounded-sm px-3 py-2">
+                  Periode Penghitungan Kehadiran: <strong>{info.periode_awal || form.periode_awal} s/d {info.periode_akhir || form.periode_akhir}</strong> ({info.hari_hadir || 0} hari hadir)
+                </div>
+              )}
             </div>
           </div>
 
           {/* Komponen Tetap */}
           <div className="pt-4 border-t border-slate-100">
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">Komponen Tetap (Pendapatan)</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">{isBulanan ? "Komponen Tetap (Pendapatan)" : (form.judul_khusus || "Nominal THR / Bonus")}</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {isTM ? (
                 <Field label={`Tarif Tatap Muka / Jam (× ${info.jam_mengajar || 0} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
               ) : (
-                <Field label={info.label_pokok || "Gaji Pokok"}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
+                <Field label={isBulanan ? (info.label_pokok || "Gaji Pokok") : (form.jenis === "thr" ? "Nominal THR Pokok" : "Nominal Bonus Pokok")}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
               )}
               <Field label="Tunjangan Tetap"><Input data-testid="input-tunjangan-tetap" type="number" value={form.tunjangan_tetap} onChange={e => num("tunjangan_tetap", e.target.value)} className="rounded-sm font-mono" /></Field>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-              <Field label={`Tunjangan Transport / Hari (× ${info.hari_hadir || 0} hari hadir)`}><Input data-testid="input-transport-harian" type="number" value={form.transport_harian} onChange={e => num("transport_harian", e.target.value)} className="rounded-sm font-mono" /></Field>
-              <Field label="Total Transport"><Input data-testid="transport-total" readOnly value={`Rp ${rupiah(transport)}`} className="rounded-sm font-mono bg-slate-50" /></Field>
-            </div>
-            <p className="text-[10px] font-mono text-slate-400 mt-2">Hari hadir{isTM ? " & jam mengajar" : ""} diisi Admin SDM di menu Presensi. Komponen ini menjadi dasar perhitungan PPh21.</p>
+            {isBulanan && (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                  <Field label={`Tunjangan Transport / Hari (× ${info.hari_hadir || 0} hari hadir)`}><Input data-testid="input-transport-harian" type="number" value={form.transport_harian} onChange={e => num("transport_harian", e.target.value)} className="rounded-sm font-mono" /></Field>
+                  <Field label="Total Transport"><Input data-testid="transport-total" readOnly value={`Rp ${rupiah(transport)}`} className="rounded-sm font-mono bg-slate-50" /></Field>
+                </div>
+                <p className="text-[10px] font-mono text-slate-400 mt-2">Hari hadir{isTM ? " & jam mengajar" : ""} diisi Admin SDM di menu Presensi. Komponen ini menjadi dasar perhitungan PPh21.</p>
+              </>
+            )}
           </div>
 
           {/* Pendapatan Dinamis */}

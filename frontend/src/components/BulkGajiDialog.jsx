@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
-import { Lightning, Calculator } from "@phosphor-icons/react";
+import { Lightning, Calculator, CalendarBlank } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
@@ -14,6 +14,7 @@ const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus
 export default function BulkGajiDialog({ onDone }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [periodeInfo, setPeriodeInfo] = useState(null);
   const [form, setForm] = useState({
     bulan: new Date().getMonth() + 1,
     tahun: new Date().getFullYear(),
@@ -28,6 +29,13 @@ export default function BulkGajiDialog({ onDone }) {
       potongan_lainnya: 0,
     },
   });
+
+  useEffect(() => {
+    if (!open) return;
+    api.get("/gaji/periode", { params: { bulan: form.bulan, tahun: form.tahun } })
+      .then(({ data }) => setPeriodeInfo(data))
+      .catch(() => setPeriodeInfo(null));
+  }, [open, form.bulan, form.tahun]);
 
   const setT = (k, v) => setForm(f => ({ ...f, template: { ...f.template, [k]: parseFloat(v) || 0 } }));
 
@@ -71,6 +79,18 @@ export default function BulkGajiDialog({ onDone }) {
               <Input type="number" value={form.tahun} onChange={e => setForm(f => ({ ...f, tahun: parseInt(e.target.value) || f.tahun }))} className="rounded-sm font-mono" />
             </div>
           </div>
+
+          {periodeInfo && (
+            <div className="p-2.5 rounded-sm border border-emerald-200 bg-emerald-50/60 text-xs flex items-center justify-between gap-2 text-emerald-950">
+              <span className="flex items-center gap-1.5">
+                <CalendarBlank size={14} weight="bold" className="text-[#047857]" />
+                Periode Kehadiran: <strong className="font-mono">{periodeInfo.tanggal_mulai} s/d {periodeInfo.tanggal_selesai}</strong>
+              </span>
+              <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-sm bg-white border border-emerald-200">
+                {periodeInfo.is_custom ? "Kustom" : "Default"}
+              </span>
+            </div>
+          )}
 
           <div className="rounded-sm border border-[#E4E4E7] p-3 space-y-3">
             <label className="flex items-start gap-3 cursor-pointer">

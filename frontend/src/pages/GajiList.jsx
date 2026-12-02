@@ -10,13 +10,119 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle } from "@phosphor-icons/react";
+import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle, CalendarBlank, EnvelopeSimple, ArrowCounterClockwise } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import BulkGajiDialog from "@/components/BulkGajiDialog";
+import BulkBonusDialog from "@/components/BulkBonusDialog";
 import { Checkbox } from "@/components/ui/checkbox";
 
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
 const rupiah = (n) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
+
+function PayrollPeriodBar() {
+  const now = new Date();
+  const [bulan, setBulan] = useState(now.getMonth() + 1);
+  const [tahun, setTahun] = useState(now.getFullYear());
+  const [per, setPer] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({ tanggal_mulai: "", tanggal_selesai: "", catatan: "" });
+  const [saving, setSaving] = useState(false);
+
+  const loadPeriode = async (b = bulan, t = tahun) => {
+    try {
+      const { data } = await api.get("/gaji/periode", { params: { bulan: b, tahun: t } });
+      setPer(data);
+      setForm({
+        tanggal_mulai: data.tanggal_mulai || "",
+        tanggal_selesai: data.tanggal_selesai || "",
+        catatan: data.catatan || "",
+      });
+    } catch { setPer(null); }
+  };
+
+  useEffect(() => { loadPeriode(bulan, tahun); }, [bulan, tahun]);
+
+  const save = async () => {
+    if (!form.tanggal_mulai || !form.tanggal_selesai) return toast.error("Tanggal mulai & akhir wajib diisi");
+    setSaving(true);
+    try {
+      const { data } = await api.put("/gaji/periode", { bulan, tahun, ...form });
+      setPer(data);
+      setEditing(false);
+      toast.success(`Periode gaji ${BULAN[bulan - 1]} ${tahun} disimpan (${data.tanggal_mulai} s/d ${data.tanggal_selesai})`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal menyimpan periode");
+    } finally { setSaving(false); }
+  };
+
+  const resetDefault = async () => {
+    setSaving(true);
+    try {
+      const { data } = await api.delete("/gaji/periode", { params: { bulan, tahun } });
+      setPer(data);
+      setForm({ tanggal_mulai: data.tanggal_mulai, tanggal_selesai: data.tanggal_selesai, catatan: "" });
+      setEditing(false);
+      toast.success(`Periode ${BULAN[bulan - 1]} ${tahun} dikembalikan ke default`);
+    } catch { toast.error("Gagal mereset periode"); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-4 mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <CalendarBlank size={18} weight="bold" className="text-[#047857]" />
+          <span className="text-xs font-mono uppercase tracking-wider text-slate-600">Periode Hitung Gaji:</span>
+          <Select value={String(bulan)} onValueChange={(v) => setBulan(parseInt(v))}>
+            <SelectTrigger className="w-36 h-8 rounded-sm text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>{BULAN.map((b, i) => <SelectItem key={i} value={String(i + 1)}>{b}</SelectItem>)}</SelectContent>
+          </Select>
+          <Input type="number" value={tahun} onChange={(e) => setTahun(parseInt(e.target.value) || tahun)} className="w-20 h-8 rounded-sm font-mono text-xs" />
+          {per && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-mono font-semibold text-slate-900 bg-slate-100 px-2.5 py-1 rounded-sm">
+                {per.tanggal_mulai} s/d {per.tanggal_selesai}
+              </span>
+              <Badge variant="outline" className={`rounded-sm text-[10px] font-mono ${per.is_custom ? "border-amber-300 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-[#047857]"}`}>
+                {per.is_custom ? (per.catatan || "Kustom") : "Default"}
+              </Badge>
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {per?.is_custom && (
+            <Button size="sm" variant="ghost" onClick={resetDefault} disabled={saving} className="h-8 text-xs rounded-sm text-slate-500">
+              <ArrowCounterClockwise size={13} className="mr-1" /> Reset Default
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => setEditing(!editing)} className="h-8 text-xs rounded-sm">
+            {editing ? "Tutup" : "Atur Periode Kustom (mis. Idul Fitri)"}
+          </Button>
+        </div>
+      </div>
+
+      {editing && (
+        <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div>
+            <span className="text-[10px] font-mono uppercase text-slate-500 block mb-1">Tanggal Mulai Hitung</span>
+            <Input type="date" value={form.tanggal_mulai} onChange={(e) => setForm({ ...form, tanggal_mulai: e.target.value })} className="h-9 rounded-sm font-mono text-xs" />
+          </div>
+          <div>
+            <span className="text-[10px] font-mono uppercase text-slate-500 block mb-1">Tanggal Akhir Hitung</span>
+            <Input type="date" value={form.tanggal_selesai} onChange={(e) => setForm({ ...form, tanggal_selesai: e.target.value })} className="h-9 rounded-sm font-mono text-xs" />
+          </div>
+          <div>
+            <span className="text-[10px] font-mono uppercase text-slate-500 block mb-1">Keterangan (Opsional)</span>
+            <Input value={form.catatan} onChange={(e) => setForm({ ...form, catatan: e.target.value })} placeholder="Mis. Cutoff Awal Idul Fitri" className="h-9 rounded-sm text-xs" />
+          </div>
+          <Button size="sm" onClick={save} disabled={saving} className="h-9 rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
+            {saving ? "Menyimpan..." : "Simpan Periode Bulan Ini"}
+          </Button>
+        </div>
+      )}
+    </Card>
+  );
+}
 
 export default function GajiList() {
   const { user } = useAuth();
@@ -28,16 +134,20 @@ export default function GajiList() {
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
   const [tahun, setTahun] = useState("all");
+  const [jenis, setJenis] = useState("all");
   const [toDelete, setToDelete] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [approving, setApproving] = useState(false);
+  const [sendingBulkEmail, setSendingBulkEmail] = useState(false);
 
   const load = async () => {
-    const params = tahun !== "all" ? { tahun: parseInt(tahun) } : {};
+    const params = {};
+    if (tahun !== "all") params.tahun = parseInt(tahun);
+    if (jenis !== "all") params.jenis = jenis;
     const { data } = await api.get("/gaji", { params });
     setItems(data);
   };
-  useEffect(() => { load(); }, [tahun]);
+  useEffect(() => { load(); }, [tahun, jenis]);
 
   const filtered = useMemo(() => {
     const s = q.toLowerCase().trim();
@@ -79,6 +189,19 @@ export default function GajiList() {
     finally { setApproving(false); }
   };
 
+  const sendBulkEmail = async () => {
+    setSendingBulkEmail(true);
+    try {
+      const payload = {};
+      if (tahun !== "all") payload.tahun = parseInt(tahun);
+      if (jenis !== "all") payload.jenis = jenis;
+      const { data } = await api.post("/gaji/send-bulk-email", payload);
+      toast.success(`${data.queued} email slip disiapkan untuk dikirim${data.no_email ? ` (${data.no_email} tanpa email)` : ""}`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengirim email massal");
+    } finally { setSendingBulkEmail(false); }
+  };
+
   return (
     <div className="p-8 lg:p-12 max-w-[1600px]">
       <div className="flex items-start justify-between mb-8 flex-wrap gap-4">
@@ -87,19 +210,26 @@ export default function GajiList() {
             / 004 — {isOwnView ? "Slip Gaji Saya" : "Manajemen"}
           </p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">
-            {isOwnView ? "Slip Gaji Saya" : "Data Gaji Pegawai"}
+            {isOwnView ? "Slip Gaji Saya" : "Data Gaji & Bonus Pegawai"}
           </h1>
-          <p className="text-slate-600 mt-2 tabular"><span className="font-mono text-sm">{filtered.length}</span> slip gaji</p>
+          <p className="text-slate-600 mt-2 tabular"><span className="font-mono text-sm">{filtered.length}</span> slip</p>
         </div>
         {isFinance && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button variant="outline" onClick={sendBulkEmail} disabled={sendingBulkEmail} className="rounded-sm border-slate-200 h-10" data-testid="bulk-email-gaji-btn">
+              <EnvelopeSimple size={16} weight="bold" className="mr-2 text-[#047857]" />
+              {sendingBulkEmail ? "Mengirim..." : "Kirim Email Approved"}
+            </Button>
+            <BulkBonusDialog onDone={load} />
             <BulkGajiDialog onDone={load} />
             <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
-              <Plus size={16} weight="bold" className="mr-2" /> Input Gaji
+              <Plus size={16} weight="bold" className="mr-2" /> Input Gaji / Bonus
             </Button>
           </div>
         )}
       </div>
+
+      {(isFinance || canApprove) && <PayrollPeriodBar />}
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
         {canApprove && selected.size > 0 && (
@@ -121,6 +251,15 @@ export default function GajiList() {
             <MagnifyingGlass size={16} weight="bold" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <Input data-testid="search-gaji" placeholder="Cari nama atau NIP pegawai..." value={q} onChange={e => setQ(e.target.value)} className="pl-9 rounded-sm border-slate-200" />
           </div>
+          <Select value={jenis} onValueChange={setJenis}>
+            <SelectTrigger className="w-44 rounded-sm" data-testid="filter-jenis-gaji"><SelectValue placeholder="Semua Jenis" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Semua Jenis Slip</SelectItem>
+              <SelectItem value="bulanan">Gaji Bulanan</SelectItem>
+              <SelectItem value="thr">THR</SelectItem>
+              <SelectItem value="bonus">Bonus / Insentif</SelectItem>
+            </SelectContent>
+          </Select>
           <Select value={tahun} onValueChange={setTahun}>
             <SelectTrigger className="w-40 rounded-sm"><SelectValue placeholder="Semua Tahun" /></SelectTrigger>
             <SelectContent>
@@ -171,7 +310,23 @@ export default function GajiList() {
                     </TableCell>
                   )}
                   <TableCell>
-                    <p className="font-medium">{BULAN[g.bulan - 1]} <span className="tabular font-mono">{g.tahun}</span></p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="font-medium">{BULAN[g.bulan - 1]} <span className="tabular font-mono">{g.tahun}</span></p>
+                      {g.jenis === "thr" && (
+                        <span className="px-1.5 py-0.5 text-[9px] font-mono uppercase rounded-sm bg-amber-100 text-amber-800 border border-amber-200">
+                          THR
+                        </span>
+                      )}
+                      {g.jenis === "bonus" && (
+                        <span className="px-1.5 py-0.5 text-[9px] font-mono uppercase rounded-sm bg-sky-100 text-sky-800 border border-sky-200">
+                          Bonus
+                        </span>
+                      )}
+                    </div>
+                    {g.judul_khusus && <p className="text-[11px] text-slate-600">{g.judul_khusus}</p>}
+                    {g.periode_awal && g.periode_akhir && (
+                      <p className="text-[10px] font-mono text-slate-400">{g.periode_awal} s/d {g.periode_akhir}</p>
+                    )}
                   </TableCell>
                   {!isPegawai && (
                     <TableCell>

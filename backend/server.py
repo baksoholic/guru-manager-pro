@@ -16,15 +16,26 @@ import re
 import uuid
 import secrets
 import bcrypt
+import hmac
+import hashlib
+import base64
+import struct
+import time
+import smtplib
+import ssl
+import calendar
 import ipaddress
 import logging
 import asyncio
 import requests
 import httpx
 import mimetypes
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.utils import formataddr
 from html import escape
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import List, Optional, Literal
@@ -54,10 +65,59 @@ storage_key = None
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
-# Email (Emergent Resend)
+# Email (SMTP / Emergent Resend)
 EMAIL_BASE_URL = "https://integrations.emergentagent.com"
 EMAIL_KEY = os.environ.get("EMERGENT_EMAIL_KEY")
-EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "HRMS Institusi")
+EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "HRMS YPI Tunas Harapan Ilahi")
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("SMTP_PORT") or 587)
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASS = os.environ.get("SMTP_PASS", "")
+SMTP_FROM_EMAIL = os.environ.get("SMTP_FROM_EMAIL", "").strip()
+SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+
+
+# ---------- 2FA / TOTP Helpers (RFC 6238) ----------
+def _generate_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _totp_code(secret_b32: str, counter: int) -> str:
+    pad = "=" * ((8 - len(secret_b32) % 8) % 8)
+    key = base64.b32decode(secret_b32.upper() + pad, casefold=True)
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000
+    return f"{code_int:06d}"
+
+
+def _verify_totp(secret_b32: str, code: str, window: int = 1) -> bool:
+    clean = re.sub(r"\s+", "", str(code or ""))
+    if not re.fullmatch(r"\d{6}", clean) or not secret_b32:
+        return False
+    now_step = int(time.time() // 30)
+    for offset in range(-window, window + 1):
+        if hmac.compare_digest(_totp_code(secret_b32, now_step + offset), clean):
+            return True
+    return False
+
+
+def _totp_uri(secret: str, email: str, issuer: str) -> str:
+    return f"otpauth://totp/{quote(issuer)}:{quote(email)}?secret={secret}&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period=30"
+
+
+def _totp_qr_svg(uri: str) -> str:
+    try:
+        import qrcode
+        import qrcode.image.svg
+        img = qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
+        buf = io.BytesIO()
+        img.save(buf)
+        return buf.getvalue().decode("utf-8")
+    except Exception:
+        return ""
 
 # ---------- Email guardrails ----------
 _SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "goo.gl", "rebrand.ly")
@@ -132,21 +192,84 @@ def _assert_safe_email(subject: str, html: str) -> None:
                 raise ValueError(f"Anchor text {m.group(1)!r} ≠ real link host {real!r} (G3)")
 
 
+async def _get_email_cfg() -> dict:
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    return {
+        "from_name": s.get("institution_name") or EMAIL_FROM_NAME,
+        "smtp_host": (s.get("smtp_host") or SMTP_HOST or "").strip(),
+        "smtp_port": int(s.get("smtp_port") or SMTP_PORT or 587),
+        "smtp_user": (s.get("smtp_user") or SMTP_USER or "").strip(),
+        "smtp_pass": s.get("smtp_pass") or SMTP_PASS or "",
+        "smtp_from_email": (s.get("smtp_from_email") or SMTP_FROM_EMAIL or s.get("smtp_user") or SMTP_USER or "").strip(),
+        "smtp_use_tls": s.get("smtp_use_tls", SMTP_USE_TLS),
+        "email_key": EMAIL_KEY or "",
+    }
+
+
+def _cfg_has_email(cfg: dict) -> bool:
+    return bool((cfg.get("smtp_host") and cfg.get("smtp_user") and cfg.get("smtp_pass")) or cfg.get("email_key"))
+
+
+async def _email_configured() -> bool:
+    return _cfg_has_email(await _get_email_cfg())
+
+
+def _send_smtp_sync(cfg: dict, to: str, subject: str, html: str) -> str:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = formataddr((cfg.get("from_name") or EMAIL_FROM_NAME, cfg["smtp_from_email"]))
+    msg["To"] = to
+    msg.attach(MIMEText(html, "html", "utf-8"))
+    port = int(cfg.get("smtp_port") or 587)
+    host = cfg["smtp_host"]
+    if port == 465:
+        ctx = ssl.create_default_context()
+        with smtplib.SMTP_SSL(host, port, timeout=20, context=ctx) as server:
+            server.login(cfg["smtp_user"], cfg["smtp_pass"])
+            server.sendmail(cfg["smtp_from_email"], [to], msg.as_string())
+    else:
+        with smtplib.SMTP(host, port, timeout=20) as server:
+            if cfg.get("smtp_use_tls", True):
+                server.starttls(context=ssl.create_default_context())
+            server.login(cfg["smtp_user"], cfg["smtp_pass"])
+            server.sendmail(cfg["smtp_from_email"], [to], msg.as_string())
+    return f"smtp:{uuid.uuid4().hex[:10]}"
+
+
 async def send_email(*, to: str, subject: str, html: str) -> Optional[str]:
-    if not EMAIL_KEY:
-        logger.warning("EMERGENT_EMAIL_KEY not configured — skipping email send")
+    cfg = await _get_email_cfg()
+    if not _cfg_has_email(cfg):
+        logger.warning("SMTP / EMERGENT_EMAIL_KEY not configured — skipping email send")
         return None
     _assert_safe_email(subject, html)
-    payload = {"to": [to], "subject": subject, "html": html, "from_name": EMAIL_FROM_NAME}
-    try:
-        async with httpx.AsyncClient(timeout=30) as c:
-            resp = await c.post(f"{EMAIL_BASE_URL}/api/v1/email/send",
-                                 headers={"X-Email-Key": EMAIL_KEY}, json=payload)
-        resp.raise_for_status()
-        return resp.json().get("id")
-    except Exception as e:
-        logger.error(f"Email send failed: {e}")
-        return None
+    if cfg.get("smtp_host") and cfg.get("smtp_user") and cfg.get("smtp_pass"):
+        try:
+            return await asyncio.to_thread(_send_smtp_sync, cfg, to, subject, html)
+        except Exception as e:
+            logger.error(f"SMTP send failed ({to}): {e}")
+            if not cfg.get("email_key"):
+                return None
+    if cfg.get("email_key"):
+        payload = {"to": [to], "subject": subject, "html": html, "from_name": cfg.get("from_name") or EMAIL_FROM_NAME}
+        try:
+            async with httpx.AsyncClient(timeout=30) as c:
+                resp = await c.post(f"{EMAIL_BASE_URL}/api/v1/email/send",
+                                     headers={"X-Email-Key": cfg["email_key"]}, json=payload)
+            resp.raise_for_status()
+            return resp.json().get("id")
+        except Exception as e:
+            logger.error(f"Email API send failed ({to}): {e}")
+    return None
+
+
+async def _resolve_emp_email(emp: dict) -> str:
+    if not emp:
+        return ""
+    e = (emp.get("email") or "").strip()
+    if e and "@" in e:
+        return e
+    u = await db.users.find_one({"employee_id": emp.get("id")}, {"_id": 0, "email": 1})
+    return (u or {}).get("email", "").strip()
 
 
 # ---------- PPh21 Progressive Tax (Indonesia) ----------
@@ -306,6 +429,8 @@ class UserOut(BaseModel):
     picture: Optional[str] = ""
     role: Literal["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"]
     employee_id: Optional[str] = ""
+    email_verified: bool = False
+    totp_enabled: bool = False
 
 
 class GajiTemplate(BaseModel):
@@ -324,6 +449,10 @@ class GajiBase(BaseModel):
     pegawai_id: str
     bulan: int  # 1-12
     tahun: int
+    jenis: Literal["bulanan", "thr", "bonus"] = "bulanan"
+    judul_khusus: Optional[str] = ""
+    periode_awal: Optional[str] = ""
+    periode_akhir: Optional[str] = ""
     gaji_pokok: float = 0
     tunjangan_tetap: float = 0  # Tunjangan tetap (jabatan/keluarga/dsb)
     transport_harian: float = 0
@@ -497,6 +626,145 @@ async def logout(request: Request, response: Response):
     return {"ok": True}
 
 
+def _sanitize_user(u: dict) -> dict:
+    res = dict(u or {})
+    for k in ("_id", "password_hash", "totp_secret", "totp_pending_secret", "totp_backup_codes", "email_verification_code", "email_verification_expires"):
+        res.pop(k, None)
+    res.setdefault("email_verified", False)
+    res.setdefault("totp_enabled", False)
+    return res
+
+
+async def _issue_login_session(u: dict, request: Request, response: Response) -> dict:
+    now = datetime.now(timezone.utc)
+    token = secrets.token_urlsafe(32)
+    await db.user_sessions.insert_one({
+        "user_id": u["user_id"], "session_token": token,
+        "expires_at": (now + timedelta(days=7)).isoformat(), "created_at": now.isoformat(),
+    })
+    response.set_cookie(key="session_token", value=token, max_age=7 * 24 * 3600,
+                        httponly=True, secure=is_request_secure(request), samesite="lax", path="/")
+    return _sanitize_user(u)
+
+
+async def _send_verification_otp(user_doc: dict) -> str:
+    code = f"{secrets.randbelow(900000) + 100000:06d}"
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+    await db.users.update_one(
+        {"user_id": user_doc["user_id"]},
+        {"$set": {"email_verification_code": code, "email_verification_expires": expires}}
+    )
+    inst = await db.settings.find_one({"_id": "app"}) or {}
+    inst_name = inst.get("institution_name") or EMAIL_FROM_NAME
+    html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#F4F4F5">
+<tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7">
+<tr><td style="padding:24px;border-bottom:2px solid #047857"><p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Verifikasi Email</p><h1 style="margin:4px 0 0;font-size:20px;color:#0F172A">{escape(inst_name)}</h1></td></tr>
+<tr><td style="padding:24px;color:#334155;line-height:1.7">
+  <p style="margin:0 0 12px">Halo <strong>{escape(user_doc.get("name") or user_doc["email"])}</strong>,</p>
+  <p style="margin:0 0 16px">Gunakan kode OTP berikut pada layar verifikasi aplikasi HRMS Anda (berlaku 15 menit):</p>
+  <div style="background:#ECFDF5;border:1px solid #A7F3D0;padding:16px;text-align:center;font-size:28px;font-weight:800;letter-spacing:6px;color:#047857;font-family:monospace">{code}</div>
+</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Email otomatis dari {escape(inst_name)}.</td></tr>
+</table></td></tr></table>'''
+    await send_email(to=user_doc["email"], subject=f"Kode Verifikasi Email — {inst_name}", html=html)
+    return code
+
+
+async def _create_auth_challenge(user_id: str, kind: str) -> str:
+    ctok = secrets.token_urlsafe(32)
+    await db.auth_challenges.insert_one({
+        "token": ctok,
+        "user_id": user_id,
+        "kind": kind,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return ctok
+
+
+async def _pop_valid_challenge(ctok: str, expected_kind: str) -> dict:
+    ch = await db.auth_challenges.find_one({"token": ctok, "kind": expected_kind}, {"_id": 0})
+    if not ch:
+        raise HTTPException(status_code=401, detail="Sesi tantangan login tidak valid atau kedaluwarsa")
+    exp = datetime.fromisoformat(ch["expires_at"])
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < datetime.now(timezone.utc):
+        await db.auth_challenges.delete_one({"token": ctok})
+        raise HTTPException(status_code=401, detail="Waktu verifikasi habis, silakan login ulang")
+    u = await db.users.find_one({"user_id": ch["user_id"]}, {"_id": 0})
+    if not u:
+        raise HTTPException(status_code=401, detail="Pengguna tidak ditemukan")
+    return u
+
+
+async def _verify_google_id_token(id_token_str: str, expected_client_id: str) -> dict:
+    try:
+        from google.oauth2 import id_token as g_id_token
+        from google.auth.transport import requests as g_requests
+        return await asyncio.to_thread(g_id_token.verify_oauth2_token, id_token_str, g_requests.Request(), expected_client_id)
+    except ImportError:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.get("https://oauth2.googleapis.com/tokeninfo", params={"id_token": id_token_str})
+        if r.status_code != 200:
+            raise HTTPException(status_code=401, detail="Token Google tidak valid")
+        info = r.json()
+        if info.get("aud") != expected_client_id:
+            raise HTTPException(status_code=401, detail="Google Client ID tidak cocok")
+        return info
+    except Exception as ex:
+        raise HTTPException(status_code=401, detail=f"Verifikasi Google gagal: {ex}")
+
+
+@api_router.post("/auth/google")
+async def google_login(body: dict, request: Request, response: Response):
+    cred = (body.get("credential") or "").strip()
+    if not cred:
+        raise HTTPException(status_code=400, detail="Credential Google wajib disertakan")
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    client_id = (st.get("google_client_id") or GOOGLE_CLIENT_ID or "").strip()
+    if not client_id:
+        raise HTTPException(status_code=400, detail="Google Client ID belum dikonfigurasi oleh Super Admin di Data Master")
+
+    info = await _verify_google_id_token(cred, client_id)
+    email = (info.get("email") or "").strip().lower()
+    if not email or not info.get("email_verified"):
+        raise HTTPException(status_code=401, detail="Email Google belum terverifikasi")
+
+    existing = await db.users.find_one({"email": email}, {"_id": 0})
+    if existing:
+        user_id = existing["user_id"]
+        updates = {"email_verified": True}
+        if info.get("picture"):
+            updates["picture"] = info["picture"]
+        if info.get("name") and not existing.get("name"):
+            updates["name"] = info["name"]
+        await db.users.update_one({"user_id": user_id}, {"$set": updates})
+        u = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        emp = await db.employees.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 0})
+        role = "pegawai" if emp else "viewer"
+        employee_id = emp["id"] if emp else ""
+        u = {
+            "user_id": user_id,
+            "email": email,
+            "name": info.get("name") or email.split("@")[0],
+            "picture": info.get("picture", ""),
+            "role": role,
+            "employee_id": employee_id,
+            "email_verified": True,
+            "totp_enabled": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.users.insert_one(dict(u))
+
+    if u.get("totp_enabled") and u.get("totp_secret"):
+        ctok = await _create_auth_challenge(u["user_id"], "2fa")
+        return {"requires_2fa": True, "challenge_token": ctok, "email": u["email"]}
+    return await _issue_login_session(u, request, response)
+
+
 @api_router.post("/auth/login")
 async def password_login(body: dict, request: Request, response: Response):
     email = (body.get("email") or "").strip().lower()
@@ -514,15 +782,159 @@ async def password_login(body: dict, request: Request, response: Response):
             "count": cnt, "locked_until": (now + timedelta(minutes=15)).isoformat() if cnt >= 5 else ""}}, upsert=True)
         raise HTTPException(status_code=401, detail="Email atau kata sandi salah")
     await db.login_attempts.delete_one({"identifier": ident})
-    token = secrets.token_urlsafe(32)
-    await db.user_sessions.insert_one({
-        "user_id": u["user_id"], "session_token": token,
-        "expires_at": (now + timedelta(days=7)).isoformat(), "created_at": now.isoformat(),
-    })
-    response.set_cookie(key="session_token", value=token, max_age=7 * 24 * 3600,
-                        httponly=True, secure=is_request_secure(request), samesite="lax", path="/")
-    u.pop("password_hash", None)
-    return u
+
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    req_verif = bool(st.get("require_email_verification", False))
+    is_system_exempt = u.get("is_demo") or u.get("email") == ADMIN_EMAIL.strip().lower()
+    if req_verif and not u.get("email_verified") and not is_system_exempt and await _email_configured():
+        await _send_verification_otp(u)
+        ctok = await _create_auth_challenge(u["user_id"], "verify_email")
+        return {"requires_email_verification": True, "challenge_token": ctok, "email": u["email"]}
+
+    if u.get("totp_enabled") and u.get("totp_secret"):
+        ctok = await _create_auth_challenge(u["user_id"], "2fa")
+        return {"requires_2fa": True, "challenge_token": ctok, "email": u["email"]}
+
+    return await _issue_login_session(u, request, response)
+
+
+@api_router.post("/auth/login/verify-email")
+async def verify_login_email(body: dict, request: Request, response: Response):
+    ctok = (body.get("challenge_token") or "").strip()
+    code = re.sub(r"\s+", "", str(body.get("code") or ""))
+    u = await _pop_valid_challenge(ctok, "verify_email")
+    exp_str = u.get("email_verification_expires") or ""
+    if not u.get("email_verification_code") or not exp_str or datetime.fromisoformat(exp_str) < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Kode verifikasi sudah kedaluwarsa, kirim ulang kode baru")
+    if not hmac.compare_digest(str(u["email_verification_code"]), code):
+        raise HTTPException(status_code=400, detail="Kode verifikasi email salah")
+
+    await db.auth_challenges.delete_one({"token": ctok})
+    await db.users.update_one(
+        {"user_id": u["user_id"]},
+        {"$set": {"email_verified": True, "email_verification_code": "", "email_verification_expires": ""}}
+    )
+    u["email_verified"] = True
+    if u.get("totp_enabled") and u.get("totp_secret"):
+        ctok2 = await _create_auth_challenge(u["user_id"], "2fa")
+        return {"requires_2fa": True, "challenge_token": ctok2, "email": u["email"]}
+    return await _issue_login_session(u, request, response)
+
+
+@api_router.post("/auth/login/resend-verification")
+async def resend_login_verification(body: dict):
+    ctok = (body.get("challenge_token") or "").strip()
+    u = await _pop_valid_challenge(ctok, "verify_email")
+    if not await _email_configured():
+        raise HTTPException(status_code=400, detail="Layanan email/SMTP belum dikonfigurasi")
+    await _send_verification_otp(u)
+    return {"ok": True, "message": f"Kode verifikasi baru telah dikirim ke {u['email']}"}
+
+
+@api_router.post("/auth/login/2fa")
+async def verify_login_2fa(body: dict, request: Request, response: Response):
+    ctok = (body.get("challenge_token") or "").strip()
+    code = re.sub(r"[\s-]+", "", str(body.get("code") or "")).upper()
+    u = await _pop_valid_challenge(ctok, "2fa")
+    secret = u.get("totp_secret") or ""
+    valid = _verify_totp(secret, code)
+    used_backup = None
+    if not valid and u.get("totp_backup_codes"):
+        for bh in u["totp_backup_codes"]:
+            if bcrypt.checkpw(code.encode(), bh.encode()):
+                valid = True
+                used_backup = bh
+                break
+    if not valid:
+        raise HTTPException(status_code=401, detail="Kode Authenticator (2FA) tidak valid")
+    await db.auth_challenges.delete_one({"token": ctok})
+    if used_backup:
+        await db.users.update_one({"user_id": u["user_id"]}, {"$pull": {"totp_backup_codes": used_backup}})
+    return await _issue_login_session(u, request, response)
+
+
+@api_router.get("/auth/security")
+async def get_security_status(user: UserOut = Depends(current_user)):
+    u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0}) or {}
+    return {
+        "email": u.get("email", user.email),
+        "email_verified": bool(u.get("email_verified", False)),
+        "totp_enabled": bool(u.get("totp_enabled", False)),
+        "has_password": bool(u.get("password_hash")),
+        "backup_codes_remaining": len(u.get("totp_backup_codes") or []),
+        "email_configured": await _email_configured(),
+    }
+
+
+@api_router.post("/auth/send-verification")
+async def send_self_verification(user: UserOut = Depends(current_user)):
+    if not await _email_configured():
+        raise HTTPException(status_code=400, detail="SMTP / layanan email belum dikonfigurasi oleh Super Admin")
+    u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    if not u:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+    await _send_verification_otp(u)
+    return {"ok": True, "email": u["email"]}
+
+
+@api_router.post("/auth/verify-email")
+async def verify_self_email(body: dict, user: UserOut = Depends(current_user)):
+    code = re.sub(r"\s+", "", str(body.get("code") or ""))
+    u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0}) or {}
+    exp_str = u.get("email_verification_expires") or ""
+    if not u.get("email_verification_code") or not exp_str or datetime.fromisoformat(exp_str) < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Kode verifikasi sudah kedaluwarsa")
+    if not hmac.compare_digest(str(u["email_verification_code"]), code):
+        raise HTTPException(status_code=400, detail="Kode verifikasi salah")
+    await db.users.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"email_verified": True, "email_verification_code": "", "email_verification_expires": ""}}
+    )
+    return {"ok": True, "email_verified": True}
+
+
+@api_router.post("/auth/2fa/setup")
+async def setup_2fa(user: UserOut = Depends(current_user)):
+    secret = _generate_totp_secret()
+    await db.users.update_one({"user_id": user.user_id}, {"$set": {"totp_pending_secret": secret}})
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    issuer = st.get("institution_name") or DEFAULT_INSTITUTION_NAME
+    uri = _totp_uri(secret, user.email, issuer)
+    qr_svg = _totp_qr_svg(uri)
+    return {"secret": secret, "otpauth_url": uri, "qr_svg": qr_svg}
+
+
+@api_router.post("/auth/2fa/enable")
+async def enable_2fa(body: dict, user: UserOut = Depends(current_user)):
+    code = str(body.get("code") or "").strip()
+    u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0}) or {}
+    pending = u.get("totp_pending_secret") or ""
+    if not pending:
+        raise HTTPException(status_code=400, detail="Silakan klik Mulai Setup 2FA terlebih dahulu")
+    if not _verify_totp(pending, code):
+        raise HTTPException(status_code=400, detail="Kode Authenticator salah, pastikan jam perangkat akurat")
+    plain_codes = [f"{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}" for _ in range(6)]
+    hashed_codes = [bcrypt.hashpw(c.replace("-", "").encode(), bcrypt.gensalt()).decode() for c in plain_codes]
+    await db.users.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"totp_enabled": True, "totp_secret": pending, "totp_pending_secret": "", "totp_backup_codes": hashed_codes}}
+    )
+    return {"ok": True, "totp_enabled": True, "backup_codes": plain_codes}
+
+
+@api_router.post("/auth/2fa/disable")
+async def disable_2fa(body: dict, user: UserOut = Depends(current_user)):
+    code = str(body.get("code") or "").strip()
+    u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0}) or {}
+    if not u.get("totp_enabled"):
+        return {"ok": True, "totp_enabled": False}
+    if not _verify_totp(u.get("totp_secret") or "", code):
+        raise HTTPException(status_code=400, detail="Kode Authenticator (6 digit) diperlukan untuk menonaktifkan 2FA")
+    await db.users.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"totp_enabled": False, "totp_secret": "", "totp_pending_secret": "", "totp_backup_codes": []}}
+    )
+    return {"ok": True, "totp_enabled": False}
 
 
 async def seed_initial_admin():
@@ -601,8 +1013,33 @@ class UserCreate(BaseModel):
 
 @api_router.get("/users")
 async def list_users(user: UserOut = Depends(require_superadmin)):
-    users = await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
+    users = await db.users.find({}, {
+        "_id": 0, "password_hash": 0, "totp_secret": 0, "totp_pending_secret": 0,
+        "totp_backup_codes": 0, "email_verification_code": 0, "email_verification_expires": 0
+    }).to_list(1000)
     return users
+
+
+@api_router.post("/users/{user_id}/reset-2fa")
+async def admin_reset_2fa(user_id: str, user: UserOut = Depends(require_superadmin)):
+    res = await db.users.update_one(
+        {"user_id": user_id},
+        {"$set": {"totp_enabled": False, "totp_secret": "", "totp_pending_secret": "", "totp_backup_codes": []}}
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+    return {"ok": True}
+
+
+@api_router.post("/users/{user_id}/verify-email")
+async def admin_verify_user_email(user_id: str, user: UserOut = Depends(require_superadmin)):
+    res = await db.users.update_one(
+        {"user_id": user_id},
+        {"$set": {"email_verified": True, "email_verification_code": "", "email_verification_expires": ""}}
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+    return {"ok": True}
 
 
 @api_router.post("/users")
@@ -693,11 +1130,18 @@ async def update_user_profile(user_id: str, body: dict, user: UserOut = Depends(
     if conflict:
         raise HTTPException(status_code=400, detail="Email ini sudah digunakan oleh akun pengguna lain")
 
+    email_changed = clean_email != (target.get("email") or "").strip().lower()
+    updates = {"email": clean_email, "name": clean_name}
+    if email_changed:
+        updates["email_verified"] = False
     await db.users.update_one(
         {"user_id": user_id},
-        {"$set": {"email": clean_email, "name": clean_name}}
+        {"$set": updates}
     )
-    updated = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
+    updated = await db.users.find_one(
+        {"user_id": user_id},
+        {"_id": 0, "password_hash": 0, "totp_secret": 0, "totp_pending_secret": 0, "totp_backup_codes": 0, "email_verification_code": 0}
+    )
     return updated
 
 
@@ -980,6 +1424,7 @@ DEFAULT_BRAND_COLOR = os.environ.get("BRAND_COLOR", "#047857")
 async def get_settings(user: UserOut = Depends(current_user)):
     s = await db.settings.find_one({"_id": "app"}) or {}
     s.pop("_id", None)
+    smtp_pass = s.get("smtp_pass") or ""
     return {
         "institution_name": s.get("institution_name", DEFAULT_INSTITUTION_NAME),
         "institution_subtitle": s.get("institution_subtitle", "Guru & Pegawai"),
@@ -989,7 +1434,21 @@ async def get_settings(user: UserOut = Depends(current_user)):
         "custom_employee_fields": s.get("custom_employee_fields", []),
         "aspek_penilaian": s.get("aspek_penilaian") or DEFAULT_ASPEK,
         "jam_masuk_jabatan": s.get("jam_masuk_jabatan") or {},
+        "aturan_presensi_jabatan": s.get("aturan_presensi_jabatan") or {},
         "qris_path": s.get("qris_path", ""),
+        "google_client_id": s.get("google_client_id") or GOOGLE_CLIENT_ID,
+        "require_email_verification": bool(s.get("require_email_verification", False)),
+        "smtp_host": s.get("smtp_host", "") or SMTP_HOST,
+        "smtp_port": int(s.get("smtp_port") or SMTP_PORT or 587),
+        "smtp_user": s.get("smtp_user", "") or SMTP_USER,
+        "smtp_pass": "********" if smtp_pass else "",
+        "smtp_pass_set": bool(smtp_pass or SMTP_PASS),
+        "smtp_from_email": s.get("smtp_from_email", "") or SMTP_FROM_EMAIL,
+        "smtp_use_tls": bool(s.get("smtp_use_tls", SMTP_USE_TLS)),
+        "smtp_configured": _cfg_has_email(s),
+        "payroll_cutoff_start_day": int(s.get("payroll_cutoff_start_day") or 21),
+        "payroll_cutoff_end_day": int(s.get("payroll_cutoff_end_day") or 20),
+        "payroll_cutoff_mode": s.get("payroll_cutoff_mode") or "curr_to_next",
     }
 
 
@@ -1002,6 +1461,9 @@ async def get_public_settings():
         "logo_path": s.get("logo_path", ""),
         "brand_color": s.get("brand_color", DEFAULT_BRAND_COLOR),
         "login_bg_path": s.get("login_bg_path", ""),
+        "google_client_id": s.get("google_client_id") or GOOGLE_CLIENT_ID,
+        "require_email_verification": bool(s.get("require_email_verification", False)),
+        "smtp_configured": _cfg_has_email(s),
     }
 
 
@@ -1045,12 +1507,93 @@ async def put_jam_masuk(body: dict, user: UserOut = Depends(require_approver)):
     return {"jam_masuk_jabatan": out}
 
 
+@api_router.put("/presensi-aturan")
+async def put_aturan_presensi(body: dict, user: UserOut = Depends(require_approver)):
+    jm_out = {}
+    aturan_out = {}
+    for jab, raw in (body.get("jam_masuk_jabatan") or {}).items():
+        v = str(raw or "").strip()
+        if v:
+            if not re.match(r"^\d{2}:\d{2}$", v):
+                raise HTTPException(status_code=400, detail="Format jam masuk harus HH:MM")
+            jm_out[str(jab).strip()] = v
+    for jab, cfg in (body.get("aturan_presensi_jabatan") or {}).items():
+        if not isinstance(cfg, dict):
+            continue
+        k = str(jab).strip()
+        if not k:
+            continue
+        cleaned = {}
+        for fld in ("jam_masuk", "batas_cutoff", "jam_pulang"):
+            val = str(cfg.get(fld) or "").strip()
+            if val:
+                if not re.match(r"^\d{2}:\d{2}$", val):
+                    raise HTTPException(status_code=400, detail=f"Format {fld} harus HH:MM")
+                cleaned[fld] = val
+        if cleaned:
+            aturan_out[k] = cleaned
+            if cleaned.get("jam_masuk") and k != "__default__":
+                jm_out[k] = cleaned["jam_masuk"]
+    await db.settings.update_one(
+        {"_id": "app"},
+        {"$set": {"jam_masuk_jabatan": jm_out, "aturan_presensi_jabatan": aturan_out}},
+        upsert=True,
+    )
+    return {"jam_masuk_jabatan": jm_out, "aturan_presensi_jabatan": aturan_out}
+
+
 @api_router.put("/settings")
 async def put_settings(body: dict, user: UserOut = Depends(require_superadmin)):
-    allowed = ["institution_name", "institution_subtitle", "logo_path", "brand_color", "login_bg_path", "custom_employee_fields", "qris_path"]
+    allowed = [
+        "institution_name", "institution_subtitle", "logo_path", "brand_color",
+        "login_bg_path", "custom_employee_fields", "qris_path",
+        "google_client_id", "require_email_verification",
+        "smtp_host", "smtp_port", "smtp_user", "smtp_from_email", "smtp_use_tls",
+        "payroll_cutoff_start_day", "payroll_cutoff_end_day", "payroll_cutoff_mode",
+    ]
     update = {k: body[k] for k in allowed if k in body}
-    await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
+    if "smtp_pass" in body and body["smtp_pass"] not in (None, "********"):
+        update["smtp_pass"] = str(body["smtp_pass"])
+    if "smtp_port" in update:
+        try:
+            update["smtp_port"] = int(update["smtp_port"] or 587)
+        except Exception:
+            update["smtp_port"] = 587
+    for day_key in ("payroll_cutoff_start_day", "payroll_cutoff_end_day"):
+        if day_key in update:
+            try:
+                update[day_key] = max(1, min(31, int(update[day_key])))
+            except Exception:
+                raise HTTPException(status_code=400, detail="Tanggal batas periode gaji harus 1–31")
+    if "google_client_id" in update:
+        update["google_client_id"] = str(update["google_client_id"] or "").strip()
+    if "smtp_host" in update:
+        update["smtp_host"] = str(update["smtp_host"] or "").strip()
+    if "smtp_user" in update:
+        update["smtp_user"] = str(update["smtp_user"] or "").strip()
+    if "smtp_from_email" in update:
+        update["smtp_from_email"] = str(update["smtp_from_email"] or "").strip()
+    if update:
+        await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
     return await get_settings(user)
+
+
+@api_router.post("/settings/test-email")
+async def test_email_settings(body: dict, user: UserOut = Depends(require_superadmin)):
+    to = (body.get("to") or user.email or "").strip()
+    if not to or "@" not in to:
+        raise HTTPException(status_code=400, detail="Alamat email tujuan tidak valid")
+    if not await _email_configured():
+        raise HTTPException(status_code=400, detail="Konfigurasi email (SMTP / EMERGENT_EMAIL_KEY) belum diisi")
+    res = await send_email(
+        to=to,
+        subject="Uji Coba Email Notifikasi HRMS",
+        html="<div style='font-family:sans-serif'><h3>Konfigurasi Email Berhasil</h3><p>Email ini dikirim dari pengaturan SMTP HRMS Anda.</p></div>",
+        text="Konfigurasi email notifikasi HRMS berhasil.",
+    )
+    if res is None:
+        raise HTTPException(status_code=502, detail="Pengiriman email gagal. Periksa kembali host, port, username, sandi aplikasi, dan TLS/SSL SMTP Anda.")
+    return {"ok": True, "to": to, "transport": res}
 
 
 @api_router.post("/settings/login-bg")
@@ -1200,6 +1743,10 @@ async def export_xlsx(user: UserOut = Depends(current_user)):
 # ---------- Gaji (Salary) ----------
 def _normalize_gaji(g: dict) -> dict:
     """Migrate legacy flat fields → dynamic arrays. Idempotent."""
+    if not g.get("jenis"):
+        g["jenis"] = "bulanan"
+    if "judul_khusus" not in g:
+        g["judul_khusus"] = ""
     if "tunjangan_tetap" not in g and "tunjangan_jabatan" in g:
         g["tunjangan_tetap"] = float(g.pop("tunjangan_jabatan", 0) or 0)
     if "pendapatan_lain" not in g or not isinstance(g.get("pendapatan_lain"), list):
@@ -1218,19 +1765,142 @@ def _normalize_gaji(g: dict) -> dict:
     return g
 
 
+def _gaji_jenis_label(g: dict) -> str:
+    j = (g.get("jenis") or "bulanan").lower()
+    judul = (g.get("judul_khusus") or "").strip()
+    if j == "thr":
+        return f"Slip THR{f' — {judul}' if judul else ''}"
+    if j == "bonus":
+        return f"Slip Bonus{f' — {judul}' if judul else ''}"
+    return "Slip Gaji"
+
+
+def _compute_default_payroll_period(bulan: int, tahun: int, s: dict) -> tuple[str, str, str, int, int]:
+    from datetime import date as _date
+    start_day = max(1, min(31, int(s.get("payroll_cutoff_start_day") or 21)))
+    end_day = max(1, min(31, int(s.get("payroll_cutoff_end_day") or 20)))
+    mode = s.get("payroll_cutoff_mode") or "curr_to_next"
+    if mode == "calendar_month":
+        last_d = calendar.monthrange(tahun, bulan)[1]
+        d1 = _date(tahun, bulan, 1)
+        d2 = _date(tahun, bulan, last_d)
+    elif mode == "prev_to_curr":
+        pm, py = (bulan - 1, tahun) if bulan > 1 else (12, tahun - 1)
+        d1 = _date(py, pm, min(start_day, calendar.monthrange(py, pm)[1]))
+        d2 = _date(tahun, bulan, min(end_day, calendar.monthrange(tahun, bulan)[1]))
+    else:  # curr_to_next: tanggal 21 bulan ini s/d tanggal 20 bulan berikutnya
+        nm, ny = (bulan + 1, tahun) if bulan < 12 else (1, tahun + 1)
+        d1 = _date(tahun, bulan, min(start_day, calendar.monthrange(tahun, bulan)[1]))
+        d2 = _date(ny, nm, min(end_day, calendar.monthrange(ny, nm)[1]))
+    return d1.isoformat(), d2.isoformat(), mode, start_day, end_day
+
+
+async def _get_payroll_period(bulan: int, tahun: int) -> dict:
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    d1, d2, mode, s_day, e_day = _compute_default_payroll_period(bulan, tahun, s)
+    custom = await db.payroll_periods.find_one({"bulan": int(bulan), "tahun": int(tahun)}, {"_id": 0})
+    if custom and custom.get("tanggal_mulai") and custom.get("tanggal_selesai"):
+        return {
+            "bulan": int(bulan),
+            "tahun": int(tahun),
+            "tanggal_mulai": custom["tanggal_mulai"],
+            "tanggal_selesai": custom["tanggal_selesai"],
+            "is_custom": True,
+            "catatan": custom.get("catatan", ""),
+            "mode": mode,
+            "start_day": s_day,
+            "end_day": e_day,
+        }
+    return {
+        "bulan": int(bulan),
+        "tahun": int(tahun),
+        "tanggal_mulai": d1,
+        "tanggal_selesai": d2,
+        "is_custom": False,
+        "catatan": "",
+        "mode": mode,
+        "start_day": s_day,
+        "end_day": e_day,
+    }
+
+
+@api_router.get("/gaji/periode")
+async def get_payroll_periode(bulan: int, tahun: int, user: UserOut = Depends(current_user)):
+    if not (1 <= bulan <= 12) or tahun < 2000:
+        raise HTTPException(status_code=400, detail="Bulan/Tahun tidak valid")
+    return await _get_payroll_period(bulan, tahun)
+
+
+@api_router.put("/gaji/periode")
+async def put_payroll_periode(body: dict, user: UserOut = Depends(require_approver)):
+    bulan = int(body.get("bulan", 0) or 0)
+    tahun = int(body.get("tahun", 0) or 0)
+    t1 = str(body.get("tanggal_mulai") or "").strip()
+    t2 = str(body.get("tanggal_selesai") or "").strip()
+    catatan = str(body.get("catatan") or "").strip()
+    if not (1 <= bulan <= 12) or tahun < 2000:
+        raise HTTPException(status_code=400, detail="Bulan/Tahun tidak valid")
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", t1) or not re.match(r"^\d{4}-\d{2}-\d{2}$", t2):
+        raise HTTPException(status_code=400, detail="Format tanggal periode harus YYYY-MM-DD")
+    if t1 > t2:
+        raise HTTPException(status_code=400, detail="Tanggal mulai tidak boleh melebihi tanggal selesai")
+    await db.payroll_periods.update_one(
+        {"bulan": bulan, "tahun": tahun},
+        {"$set": {
+            "bulan": bulan, "tahun": tahun,
+            "tanggal_mulai": t1, "tanggal_selesai": t2,
+            "catatan": catatan, "updated_by": user.user_id,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }},
+        upsert=True,
+    )
+    return await _get_payroll_period(bulan, tahun)
+
+
+@api_router.delete("/gaji/periode")
+async def reset_payroll_periode(bulan: int, tahun: int, user: UserOut = Depends(require_approver)):
+    await db.payroll_periods.delete_one({"bulan": int(bulan), "tahun": int(tahun)})
+    return await _get_payroll_period(int(bulan), int(tahun))
+
+
 TRANSPORT_PREFIX = "Tunjangan Transport ("
 
 
-async def _kehadiran(emp_id: str, bulan: int, tahun: int) -> dict:
+async def _kehadiran(emp_id: str, bulan: int, tahun: int,
+                     periode_awal: Optional[str] = None, periode_akhir: Optional[str] = None) -> dict:
     inp = await db.gaji_input.find_one({"pegawai_id": emp_id, "bulan": bulan, "tahun": tahun}, {"_id": 0}) or {}
-    auto = await db.presensi.count_documents({"pegawai_id": emp_id, "tanggal": {"$regex": f"^{tahun}-{bulan:02d}"}})
+    if not periode_awal or not periode_akhir:
+        per = await _get_payroll_period(bulan, tahun)
+        periode_awal, periode_akhir = per["tanggal_mulai"], per["tanggal_selesai"]
+    auto = await db.presensi.count_documents({
+        "pegawai_id": emp_id,
+        "tanggal": {"$gte": periode_awal, "$lte": periode_akhir},
+    })
     hari = inp.get("hari_hadir")
-    return {"hari_presensi": auto, "hari_hadir": auto if hari is None else hari,
-            "jam_mengajar": inp.get("jam_mengajar") or 0, "manual": hari is not None}
+    return {
+        "hari_presensi": auto,
+        "hari_hadir": auto if hari is None else hari,
+        "jam_mengajar": inp.get("jam_mengajar") or 0,
+        "manual": hari is not None,
+        "periode_awal": periode_awal,
+        "periode_akhir": periode_akhir,
+    }
 
 
 async def _apply_struktur(g: dict, emp: dict) -> dict:
-    k = await _kehadiran(g["pegawai_id"], g["bulan"], g["tahun"])
+    jenis = (g.get("jenis") or "bulanan").lower()
+    g["jenis"] = jenis
+    if jenis != "bulanan":
+        default_lbl = "THR" if jenis == "thr" else "Bonus / Insentif"
+        g["label_pokok"] = g.get("label_pokok") or (g.get("judul_khusus") or default_lbl)
+        g["hari_hadir"] = int(g.get("hari_hadir") or 0)
+        g["jam_mengajar"] = float(g.get("jam_mengajar") or 0)
+        return g
+    if not g.get("periode_awal") or not g.get("periode_akhir"):
+        per = await _get_payroll_period(g["bulan"], g["tahun"])
+        g["periode_awal"] = per["tanggal_mulai"]
+        g["periode_akhir"] = per["tanggal_selesai"]
+    k = await _kehadiran(g["pegawai_id"], g["bulan"], g["tahun"], g.get("periode_awal"), g.get("periode_akhir"))
     g["label_pokok"] = _label_pokok(emp.get("status_kepegawaian"))
     g["hari_hadir"], g["jam_mengajar"] = k["hari_hadir"], k["jam_mengajar"]
     th, tj = float(g.get("transport_harian", 0) or 0), float(g.get("tarif_jam", 0) or 0)
@@ -1286,6 +1956,7 @@ async def bulk_approve(body: dict, background: BackgroundTasks, user: UserOut = 
         raise HTTPException(status_code=400, detail="Tidak ada slip dipilih")
     approved = 0
     now = datetime.now(timezone.utc).isoformat()
+    can_email = await _email_configured()
     for gid in ids:
         g = await db.gaji.find_one({"id": gid, "status": "draft"}, {"_id": 0})
         if not g:
@@ -1294,10 +1965,11 @@ async def bulk_approve(body: dict, background: BackgroundTasks, user: UserOut = 
             {"$set": {"status": "approved", "approved_by": user.user_id, "approved_at": now}})
         await _log_audit(gid, "approved", user, {"bulk": True})
         emp = await db.employees.find_one({"id": g["pegawai_id"]}, {"_id": 0})
-        if emp and emp.get("email") and EMAIL_KEY:
+        to_email = await _resolve_emp_email(emp) if emp else ""
+        if emp and to_email and can_email:
             _normalize_gaji(g)
             g["status"] = "approved"
-            background.add_task(_send_slip_email, emp, g)
+            background.add_task(_send_slip_email, emp, g, to_email)
         approved += 1
     return {"approved": approved, "total_selected": len(ids)}
 
@@ -1415,7 +2087,8 @@ async def export_rekap(tahun: Optional[int] = None, unit: Optional[str] = None,
 
 @api_router.get("/gaji")
 async def list_gaji(pegawai_id: Optional[str] = None, tahun: Optional[int] = None,
-                     bulan: Optional[int] = None, user: UserOut = Depends(current_user)):
+                     bulan: Optional[int] = None, jenis: Optional[str] = None,
+                     user: UserOut = Depends(current_user)):
     q: dict = {}
     if user.role not in GAJI_ROLES:
         if not user.employee_id:
@@ -1426,12 +2099,18 @@ async def list_gaji(pegawai_id: Optional[str] = None, tahun: Optional[int] = Non
         q["pegawai_id"] = pegawai_id
     if tahun: q["tahun"] = tahun
     if bulan: q["bulan"] = bulan
-    docs = await db.gaji.find(q, {"_id": 0}).sort([("tahun", -1), ("bulan", -1)]).to_list(2000)
+    if jenis == "bulanan":
+        q["$or"] = [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]
+    elif jenis in ("thr", "bonus"):
+        q["jenis"] = jenis
+    elif jenis == "non_bulanan":
+        q["jenis"] = {"$in": ["thr", "bonus"]}
+    docs = await db.gaji.find(q, {"_id": 0}).sort([("tahun", -1), ("bulan", -1), ("created_at", -1)]).to_list(2000)
     for d in docs:
         _normalize_gaji(d)
     # attach pegawai info
     emp_ids = list({d["pegawai_id"] for d in docs})
-    emps = {e["id"]: e for e in await db.employees.find({"id": {"$in": emp_ids}}, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1, "status_kepegawaian": 1}).to_list(2000)}
+    emps = {e["id"]: e for e in await db.employees.find({"id": {"$in": emp_ids}}, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1, "status_kepegawaian": 1, "email": 1}).to_list(2000)}
     for d in docs:
         d["pegawai"] = emps.get(d["pegawai_id"])
     return docs
@@ -1476,16 +2155,30 @@ async def create_gaji(body: GajiBase, background: BackgroundTasks, user: UserOut
     emp = await db.employees.find_one({"id": body.pegawai_id}, {"_id": 0})
     if not emp:
         raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
-    exists = await db.gaji.find_one({"pegawai_id": body.pegawai_id, "bulan": body.bulan, "tahun": body.tahun})
-    if exists:
-        raise HTTPException(status_code=400, detail="Slip untuk pegawai & periode ini sudah ada")
+    jenis = (body.jenis or "bulanan").lower()
+    if jenis == "bulanan":
+        exists = await db.gaji.find_one({
+            "pegawai_id": body.pegawai_id, "bulan": body.bulan, "tahun": body.tahun,
+            "$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}],
+        })
+        if exists:
+            raise HTTPException(status_code=400, detail="Slip gaji bulanan untuk pegawai & periode ini sudah ada")
+    else:
+        exists = await db.gaji.find_one({
+            "pegawai_id": body.pegawai_id, "bulan": body.bulan, "tahun": body.tahun,
+            "jenis": jenis, "judul_khusus": (body.judul_khusus or "").strip(),
+        })
+        if exists:
+            raise HTTPException(status_code=400, detail=f"Slip {jenis.upper()} dengan judul yang sama untuk periode ini sudah ada")
     g = Gaji(**body.model_dump(), created_by=user.user_id)
     doc = g.model_dump()
+    doc["jenis"] = jenis
+    doc["judul_khusus"] = (body.judul_khusus or "").strip()
     await _apply_struktur(doc, emp)
     _compute_totals(doc)
     await db.gaji.insert_one(doc)
     doc.pop("_id", None)
-    await _log_audit(doc["id"], "created", user, {"bulan": doc["bulan"], "tahun": doc["tahun"], "gaji_bersih": doc["gaji_bersih"]})
+    await _log_audit(doc["id"], "created", user, {"bulan": doc["bulan"], "tahun": doc["tahun"], "jenis": jenis, "gaji_bersih": doc["gaji_bersih"]})
     return doc
 
 
@@ -1499,9 +2192,19 @@ def _rupiah(n) -> str:
         return "Rp 0"
 
 
-async def _send_slip_email(emp: dict, gaji: dict):
+async def _send_slip_email(emp: dict, gaji: dict, to_email: Optional[str] = None):
     _normalize_gaji(gaji)
-    subject = f"Slip Gaji {BULAN_ID[gaji['bulan']-1]} {gaji['tahun']} — {EMAIL_FROM_NAME}"
+    target_email = (to_email or await _resolve_emp_email(emp)).strip()
+    if not target_email:
+        return
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    inst_name = s.get("institution_name") or EMAIL_FROM_NAME
+    slip_title = _gaji_jenis_label(gaji)
+    periode_txt = f"{BULAN_ID[gaji['bulan']-1]} {gaji['tahun']}"
+    p_range = ""
+    if gaji.get("periode_awal") and gaji.get("periode_akhir"):
+        p_range = f" <span style='color:#64748B;font-size:13px'>({escape(gaji['periode_awal'])} s/d {escape(gaji['periode_akhir'])})</span>"
+    subject = f"{slip_title} {periode_txt} — {inst_name}"
     rows_pendapatan = f'<tr><td style="padding:6px 0;color:#64748B">{escape(gaji.get("label_pokok") or "Gaji Pokok")}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(gaji.get("gaji_pokok",0))}</td></tr>'
     if gaji.get("tunjangan_tetap"):
         rows_pendapatan += f'<tr><td style="padding:6px 0;color:#64748B">Tunjangan Tetap</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(gaji["tunjangan_tetap"])}</td></tr>'
@@ -1516,12 +2219,12 @@ async def _send_slip_email(emp: dict, gaji: dict):
 <tr><td style="padding:24px">
   <table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7">
     <tr><td style="padding:24px;border-bottom:2px solid #047857">
-      <p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Slip Gaji</p>
-      <h1 style="margin:4px 0 0;font-size:24px;color:#0F172A">{escape(BULAN_ID[gaji['bulan']-1])} {gaji['tahun']}</h1>
+      <p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">{escape(slip_title)}</p>
+      <h1 style="margin:4px 0 0;font-size:24px;color:#0F172A">{escape(periode_txt)}</h1>
     </td></tr>
     <tr><td style="padding:24px">
       <p style="margin:0 0 8px;color:#0F172A">Halo <strong>{escape(emp.get('nama',''))}</strong>,</p>
-      <p style="margin:0 0 20px;color:#334155;line-height:1.6">Berikut rincian slip gaji Anda untuk periode <strong>{escape(BULAN_ID[gaji['bulan']-1])} {gaji['tahun']}</strong>:</p>
+      <p style="margin:0 0 20px;color:#334155;line-height:1.6">Berikut rincian {escape(slip_title.lower())} Anda untuk periode <strong>{escape(periode_txt)}</strong>{p_range}:</p>
       <p style="margin:16px 0 6px;font-size:11px;letter-spacing:2px;color:#047857;text-transform:uppercase;border-bottom:1px solid #047857;padding-bottom:4px">Pendapatan</p>
       <table role="presentation" width="100%" style="border-collapse:collapse">{rows_pendapatan}
         <tr><td style="padding:10px 0;border-top:1px solid #0F172A;font-weight:700">Total Pendapatan</td><td style="padding:10px 0;border-top:1px solid #0F172A;text-align:right;font-weight:700">{_rupiah(gaji['total_pendapatan'])}</td></tr>
@@ -1532,18 +2235,18 @@ async def _send_slip_email(emp: dict, gaji: dict):
       </table>
       <table role="presentation" width="100%" style="background:#047857;color:#fff;margin-top:24px">
         <tr><td style="padding:20px">
-          <p style="margin:0;font-size:11px;letter-spacing:2px;opacity:0.75;text-transform:uppercase">Gaji Bersih Diterima</p>
+          <p style="margin:0;font-size:11px;letter-spacing:2px;opacity:0.75;text-transform:uppercase">Total Bersih Diterima</p>
           <p style="margin:4px 0 0;font-size:28px;font-weight:800">{_rupiah(gaji['gaji_bersih'])}</p>
         </td></tr>
       </table>
-      <p style="margin:24px 0 0;color:#64748B;font-size:13px;line-height:1.6">Buka akun Anda pada aplikasi {escape(EMAIL_FROM_NAME)} untuk melihat rincian lengkap.</p>
+      <p style="margin:24px 0 0;color:#64748B;font-size:13px;line-height:1.6">Buka akun Anda pada aplikasi {escape(inst_name)} untuk melihat rincian lengkap.</p>
     </td></tr>
     <tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">
-      Email otomatis dari {escape(EMAIL_FROM_NAME)}. Kami tidak pernah meminta password atau data kartu melalui email.
+      Email otomatis dari {escape(inst_name)}. Kami tidak pernah meminta password atau data kartu melalui email.
     </td></tr>
   </table>
 </td></tr></table>'''
-    await send_email(to=emp["email"], subject=subject, html=html)
+    await send_email(to=target_email, subject=subject, html=html)
 
 
 @api_router.post("/gaji/{gaji_id}/approve")
@@ -1559,10 +2262,12 @@ async def approve_gaji(gaji_id: str, background: BackgroundTasks, user: UserOut 
     await _log_audit(gaji_id, "approved", user)
     # After approval, auto-send email
     emp = await db.employees.find_one({"id": g["pegawai_id"]}, {"_id": 0})
-    if emp and emp.get("email") and EMAIL_KEY:
+    to_email = await _resolve_emp_email(emp) if emp else ""
+    can_email = await _email_configured()
+    if emp and to_email and can_email:
         _normalize_gaji(g)
-        background.add_task(_send_slip_email, emp, g)
-    return {"ok": True, "status": "approved", "email_queued": bool(emp and emp.get("email") and EMAIL_KEY)}
+        background.add_task(_send_slip_email, emp, g, to_email)
+    return {"ok": True, "status": "approved", "email_queued": bool(emp and to_email and can_email)}
 
 
 @api_router.post("/gaji/{gaji_id}/unapprove")
@@ -1604,9 +2309,11 @@ async def list_kehadiran_bulanan(bulan: str, user: UserOut = Depends(current_use
     if user.role not in GAJI_ROLES and user.role not in HR_ROLES:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     tahun, bl = _parse_bulan(bulan)
+    per = await _get_payroll_period(bl, tahun)
     out = []
     for e in await db.employees.find({}, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1, "status_kepegawaian": 1}).sort("nama", 1).to_list(5000):
-        out.append({**e, "label_pokok": _label_pokok(e.get("status_kepegawaian")), **(await _kehadiran(e["id"], bl, tahun))})
+        out.append({**e, "label_pokok": _label_pokok(e.get("status_kepegawaian")),
+                    **(await _kehadiran(e["id"], bl, tahun, per["tanggal_mulai"], per["tanggal_selesai"]))})
     return out
 
 
@@ -1626,7 +2333,7 @@ async def put_kehadiran_bulanan(body: dict, user: UserOut = Depends(require_appr
     key = {"pegawai_id": emp["id"], "bulan": bl, "tahun": tahun}
     await db.gaji_input.update_one(key, {"$set": {"hari_hadir": hari, "jam_mengajar": jam, "updated_by": user.user_id,
                                                   "updated_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
-    g = await db.gaji.find_one({**key, "status": "draft"}, {"_id": 0})
+    g = await db.gaji.find_one({**key, "status": "draft", "$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]}, {"_id": 0})
     if g:
         await _apply_struktur(g, emp)
         _compute_totals(g)
@@ -1663,16 +2370,20 @@ async def gaji_trend(emp_id: str, tahun: Optional[int] = None, user: UserOut = D
     if user.role not in GAJI_ROLES:
         q["status"] = "approved"
     docs = await db.gaji.find(q, {"_id": 0}).sort("bulan", 1).to_list(200)
-    by_bulan = {d["bulan"]: d for d in docs}
+    by_bulan = {i: {"gaji_pokok": 0, "total_pendapatan": 0, "total_potongan": 0, "gaji_bersih": 0} for i in range(1, 13)}
+    for d in docs:
+        b = int(d.get("bulan") or 0)
+        if b in by_bulan:
+            by_bulan[b]["gaji_pokok"] += float(d.get("gaji_pokok", 0) or 0)
+            by_bulan[b]["total_pendapatan"] += float(d.get("total_pendapatan", 0) or 0)
+            by_bulan[b]["total_potongan"] += float(d.get("total_potongan", 0) or 0)
+            by_bulan[b]["gaji_bersih"] += float(d.get("gaji_bersih", 0) or 0)
     return {
         "tahun": tahun,
         "data": [{
             "bulan": i,
             "nama_bulan": BULAN_ID[i-1][:3],
-            "gaji_pokok": (by_bulan.get(i, {}).get("gaji_pokok", 0) or 0),
-            "total_pendapatan": (by_bulan.get(i, {}).get("total_pendapatan", 0) or 0),
-            "total_potongan": (by_bulan.get(i, {}).get("total_potongan", 0) or 0),
-            "gaji_bersih": (by_bulan.get(i, {}).get("gaji_bersih", 0) or 0),
+            **by_bulan[i],
         } for i in range(1, 13)]
     }
 
@@ -1683,21 +2394,49 @@ async def send_gaji_email(gaji_id: str, background: BackgroundTasks, user: UserO
     if not g:
         raise HTTPException(status_code=404, detail="Slip tidak ditemukan")
     emp = await db.employees.find_one({"id": g["pegawai_id"]}, {"_id": 0})
-    if not emp or not emp.get("email"):
-        raise HTTPException(status_code=400, detail="Pegawai tidak memiliki email")
-    if not EMAIL_KEY:
-        raise HTTPException(status_code=503, detail="Email belum dikonfigurasi (EMERGENT_EMAIL_KEY)")
-    background.add_task(_send_slip_email, emp, g)
-    return {"queued": True, "to": emp["email"]}
+    to_email = await _resolve_emp_email(emp) if emp else ""
+    if not emp or not to_email:
+        raise HTTPException(status_code=400, detail="Pegawai tidak memiliki alamat email (di Data Pegawai maupun Akun Pengguna)")
+    if not await _email_configured():
+        raise HTTPException(status_code=503, detail="Email belum dikonfigurasi. Atur SMTP di Master Data -> Pengaturan Sistem atau EMERGENT_EMAIL_KEY.")
+    background.add_task(_send_slip_email, emp, g, to_email)
+    return {"queued": True, "to": to_email}
+
+
+@api_router.post("/gaji/send-bulk-email")
+async def send_bulk_gaji_email(body: dict, background: BackgroundTasks, user: UserOut = Depends(require_finance)):
+    if not await _email_configured():
+        raise HTTPException(status_code=503, detail="Email belum dikonfigurasi. Atur SMTP di Master Data -> Pengaturan Sistem.")
+    q: dict = {"status": "approved"}
+    ids = body.get("ids") or []
+    if ids:
+        q["id"] = {"$in": ids}
+    else:
+        if body.get("bulan"):
+            q["bulan"] = int(body["bulan"])
+        if body.get("tahun"):
+            q["tahun"] = int(body["tahun"])
+        j = (body.get("jenis") or "").strip()
+        if j == "bulanan":
+            q["$or"] = [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]
+        elif j in ("thr", "bonus"):
+            q["jenis"] = j
+    docs = await db.gaji.find(q, {"_id": 0}).to_list(5000)
+    queued, no_email = 0, 0
+    for g in docs:
+        emp = await db.employees.find_one({"id": g["pegawai_id"]}, {"_id": 0})
+        to_email = await _resolve_emp_email(emp) if emp else ""
+        if emp and to_email:
+            background.add_task(_send_slip_email, emp, g, to_email)
+            queued += 1
+        else:
+            no_email += 1
+    return {"queued": queued, "no_email": no_email, "total": len(docs)}
 
 
 @api_router.post("/gaji/bulk")
 async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Depends(require_finance)):
-    """Generate slips for all employees for a given period.
-    body: { bulan, tahun, template: { gaji_pokok?, tunjangan_jabatan?, tunjangan_lainnya?,
-                                       potongan_bpjs?, potongan_lainnya? },
-             auto_pph21: bool, use_jabatan_defaults: bool, send_email: bool }
-    """
+    """Generate slips for all employees for a given period."""
     bulan = int(body.get("bulan", 0))
     tahun = int(body.get("tahun", 0))
     if not (1 <= bulan <= 12) or tahun < 2000:
@@ -1705,7 +2444,9 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
     template = body.get("template") or {}
     auto_pph21 = bool(body.get("auto_pph21", True))
     use_defaults = bool(body.get("use_jabatan_defaults", False))
-    do_email = bool(body.get("send_email", False))
+    per = await _get_payroll_period(bulan, tahun)
+    p_awal = body.get("periode_awal") or per["tanggal_mulai"]
+    p_akhir = body.get("periode_akhir") or per["tanggal_selesai"]
 
     emps = await db.employees.find({}, {"_id": 0}).to_list(5000)
     created, skipped = 0, 0
@@ -1713,7 +2454,10 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
         if emp.get("status_aktif") == "resign":
             skipped += 1
             continue
-        exists = await db.gaji.find_one({"pegawai_id": emp["id"], "bulan": bulan, "tahun": tahun})
+        exists = await db.gaji.find_one({
+            "pegawai_id": emp["id"], "bulan": bulan, "tahun": tahun,
+            "$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}],
+        })
         if exists:
             skipped += 1
             continue
@@ -1721,7 +2465,7 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
         tpl = emp.get("gaji_template") or {}
         th = float(tpl.get("transport_harian", 0) or 0)
         tj = float(tpl.get("tarif_jam", 0) or 0)
-        kh = await _kehadiran(emp["id"], bulan, tahun)
+        kh = await _kehadiran(emp["id"], bulan, tahun, p_awal, p_akhir)
         if tpl and (tpl.get("gaji_pokok") or tj):
             pokok = kh["jam_mengajar"] * tj if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else float(tpl.get("gaji_pokok", 0) or 0)
             tetap = float(tpl.get("tunjangan_tetap", 0))
@@ -1776,6 +2520,8 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
             "id": str(uuid.uuid4()),
             "pegawai_id": emp["id"],
             "bulan": bulan, "tahun": tahun,
+            "jenis": "bulanan", "judul_khusus": "",
+            "periode_awal": p_awal, "periode_akhir": p_akhir,
             "gaji_pokok": pokok, "tunjangan_tetap": tetap,
             "transport_harian": th, "tarif_jam": tj,
             "pendapatan_lain": pendapatan_lain,
@@ -1790,18 +2536,143 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
         await db.gaji.insert_one(doc)
         created += 1
     return {"created": created, "skipped": skipped, "total_pegawai": len(emps),
-            "email_queued": False, "note": "Slip berstatus DRAFT. Perlu approval oleh Kabid SDM sebelum email dikirim.",
+            "periode_awal": p_awal, "periode_akhir": p_akhir,
+            "email_queued": False, "note": "Slip berstatus DRAFT. Perlu approval sebelum email dikirim.",
             "kabid_notified": await _notify_kabid_pending_batch(bulan, tahun, created, background)}
 
 
-async def _notify_kabid_pending_batch(bulan: int, tahun: int, created: int, background: BackgroundTasks) -> bool:
-    """Send email to all Kabid SDM users when a new batch of drafts is created."""
-    if not EMAIL_KEY or created == 0:
+def _calc_months_service(tanggal_masuk: str, ref_date_str: str) -> float:
+    from datetime import date as _date
+    try:
+        d1 = _date.fromisoformat(str(tanggal_masuk)[:10])
+        d2 = _date.fromisoformat(str(ref_date_str)[:10])
+        months = (d2.year - d1.year) * 12 + (d2.month - d1.month) + ((d2.day - d1.day) / 30.0)
+        return max(0.0, months)
+    except Exception:
+        return 12.0
+
+
+@api_router.post("/gaji/bulk-bonus")
+async def bulk_bonus(body: dict, background: BackgroundTasks, user: UserOut = Depends(require_finance)):
+    """Generate THR atau Bonus non-gaji bulanan secara massal."""
+    bulan = int(body.get("bulan", 0) or 0)
+    tahun = int(body.get("tahun", 0) or 0)
+    if not (1 <= bulan <= 12) or tahun < 2000:
+        raise HTTPException(status_code=400, detail="Bulan/Tahun tidak valid")
+    jenis = (body.get("jenis") or "thr").strip().lower()
+    if jenis not in ("thr", "bonus"):
+        raise HTTPException(status_code=400, detail="Jenis harus 'thr' atau 'bonus'")
+    judul_khusus = (body.get("judul_khusus") or ("THR Keagamaan" if jenis == "thr" else "Bonus Kinerja")).strip()
+    formula = (body.get("formula") or "pokok_tetap").strip()  # pokok | pokok_tetap | nominal
+    multiplier = float(body.get("multiplier", 1.0) or 1.0)
+    nominal_flat = float(body.get("nominal", 0) or 0)
+    prorata = bool(body.get("prorata_masa_kerja", jenis == "thr"))
+    ref_date = str(body.get("tanggal_patokan") or f"{tahun}-{bulan:02d}-{calendar.monthrange(tahun, bulan)[1]:02d}").strip()
+    unit_filter = (body.get("unit") or "").strip()
+    catatan_base = (body.get("catatan") or "").strip()
+    extra_lain = [{"nama": k.get("nama", ""), "jumlah": float(k.get("jumlah", 0) or 0)}
+                  for k in (body.get("pendapatan_lain") or []) if k.get("nama")]
+    extra_pot = [{"nama": k.get("nama", ""), "jumlah": float(k.get("jumlah", 0) or 0)}
+                 for k in (body.get("potongan") or []) if k.get("nama")]
+
+    emp_q = {}
+    if unit_filter:
+        emp_q["unit"] = unit_filter
+    emps = await db.employees.find(emp_q, {"_id": 0}).to_list(5000)
+    created, skipped = 0, 0
+    for emp in emps:
+        if emp.get("status_aktif") == "resign":
+            skipped += 1
+            continue
+        exists = await db.gaji.find_one({
+            "pegawai_id": emp["id"], "bulan": bulan, "tahun": tahun,
+            "jenis": jenis, "judul_khusus": judul_khusus,
+        })
+        if exists:
+            skipped += 1
+            continue
+        tpl = emp.get("gaji_template") or {}
+        base_pokok = float(tpl.get("gaji_pokok", 0) or 0)
+        base_tetap = float(tpl.get("tunjangan_tetap", 0) or 0)
+        if base_pokok == 0:
+            j = (emp.get("jabatan") or "").lower()
+            if "kepala sekolah" in j and "wakil" not in j:
+                base_pokok = 8_000_000
+            elif "wakil" in j:
+                base_pokok = 6_500_000
+            elif "guru" in j:
+                base_pokok = 5_000_000
+            elif "pustakawan" in j or "staf" in j or "tata usaha" in j:
+                base_pokok = 3_500_000
+            else:
+                base_pokok = 4_000_000
+
+        if formula == "nominal":
+            amount = nominal_flat * multiplier
+        elif formula == "pokok":
+            amount = base_pokok * multiplier
+        else:  # pokok_tetap
+            amount = (base_pokok + base_tetap) * multiplier
+
+        factor = 1.0
+        prorata_note = ""
+        if prorata and emp.get("tanggal_masuk"):
+            mos = _calc_months_service(emp["tanggal_masuk"], ref_date)
+            if mos < 1.0:
+                factor = 0.0
+                prorata_note = f"Masa kerja {mos:.1f} bln (< 1 bln)"
+            elif mos < 12.0:
+                mos_int = max(1, int(round(mos)))
+                factor = min(1.0, mos_int / 12.0)
+                prorata_note = f"Pro-rata {mos_int}/12 bln"
+
+        final_amount = round(amount * factor, 2)
+        if final_amount <= 0 and not extra_lain:
+            skipped += 1
+            continue
+
+        note_parts = [p for p in [catatan_base, prorata_note] if p]
+        doc = {
+            "id": str(uuid.uuid4()),
+            "pegawai_id": emp["id"],
+            "bulan": bulan, "tahun": tahun,
+            "jenis": jenis,
+            "judul_khusus": judul_khusus,
+            "label_pokok": judul_khusus,
+            "periode_awal": "", "periode_akhir": "",
+            "gaji_pokok": final_amount,
+            "tunjangan_tetap": 0,
+            "transport_harian": 0, "tarif_jam": 0,
+            "pendapatan_lain": [dict(x) for x in extra_lain],
+            "potongan": [dict(x) for x in extra_pot],
+            "catatan": " • ".join(note_parts),
+            "status": "draft",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_by": user.user_id,
+        }
+        _compute_totals(doc)
+        await db.gaji.insert_one(doc)
+        created += 1
+
+    return {
+        "created": created, "skipped": skipped, "total_pegawai": len(emps),
+        "jenis": jenis, "judul_khusus": judul_khusus,
+        "note": f"Slip {judul_khusus} berstatus DRAFT. Perlu approval sebelum email dikirim.",
+        "kabid_notified": await _notify_kabid_pending_batch(bulan, tahun, created, background, label=judul_khusus),
+    }
+
+
+async def _notify_kabid_pending_batch(bulan: int, tahun: int, created: int, background: BackgroundTasks, label: Optional[str] = None) -> bool:
+    """Send email to Kabid Keuangan/SDM when a new batch of drafts is created."""
+    if not await _email_configured() or created == 0:
         return False
     kabids = await db.users.find({"role": {"$in": ["kabid_keuangan", "admin"]}}, {"_id": 0}).to_list(200)
     if not kabids:
         return False
-    subject = f"[{EMAIL_FROM_NAME}] {created} Slip Gaji {BULAN_ID[bulan-1]} {tahun} Menunggu Persetujuan Anda"
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    inst_name = s.get("institution_name") or EMAIL_FROM_NAME
+    kind_txt = label or "Slip Gaji"
+    subject = f"[{inst_name}] {created} {kind_txt} {BULAN_ID[bulan-1]} {tahun} Menunggu Persetujuan Anda"
     html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#F4F4F5">
 <tr><td style="padding:24px">
   <table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7">
@@ -2092,17 +2963,51 @@ async def list_announcements(active_only: bool = False, user: UserOut = Depends(
     return docs
 
 
+async def _collect_announcement_emails() -> list[str]:
+    emails = []
+    seen = set()
+    async for emp in db.employees.find({"status_aktif": {"$ne": "resign"}}, {"_id": 0, "id": 1, "email": 1}):
+        e = (emp.get("email") or "").strip().lower()
+        if e and "@" in e and e not in seen:
+            seen.add(e)
+            emails.append(e)
+    async for u in db.users.find({}, {"_id": 0, "email": 1}):
+        e = (u.get("email") or "").strip().lower()
+        if e and "@" in e and e not in seen:
+            seen.add(e)
+            emails.append(e)
+    return emails
+
+
+def _announcement_email_html(inst_name: str, title: str, message: str, author_name: str) -> str:
+    return (
+        f'<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;background:#F4F4F5">'
+        f'<tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7">'
+        f'<tr><td style="padding:24px;border-bottom:2px solid #047857">'
+        f'<p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Pengumuman {escape(inst_name)}</p>'
+        f'<h1 style="margin:8px 0 0;font-size:22px;color:#0F172A">{escape(title)}</h1></td></tr>'
+        f'<tr><td style="padding:24px;color:#334155;line-height:1.7;white-space:pre-wrap">{escape(message)}</td></tr>'
+        f'<tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Dari {escape(author_name)}. Login ke aplikasi untuk detail.</td></tr>'
+        f'</table></td></tr></table>'
+    )
+
+
 @api_router.post("/announcements")
-async def create_announcement(body: dict, background: BackgroundTasks, user: UserOut = Depends(require_superadmin)):
+async def create_announcement(body: dict, background: BackgroundTasks, user: UserOut = Depends(require_admin)):
     title = (body.get("title") or "").strip()
     message = (body.get("message") or "").strip()
     if not title or not message:
         raise HTTPException(status_code=400, detail="Judul & pesan wajib diisi")
+    want_email = bool(body.get("send_email", False))
+    can_email = await _email_configured() if want_email else False
+    recipients = await _collect_announcement_emails() if (want_email and can_email) else []
     doc = {
         "id": str(uuid.uuid4()),
         "title": title, "message": message,
         "level": body.get("level", "info"),  # info / warning / success
-        "send_email": bool(body.get("send_email", False)),
+        "send_email": want_email,
+        "email_queued": bool(recipients),
+        "email_recipients_count": len(recipients),
         "expires_at": body.get("expires_at", ""),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "created_by": user.user_id,
@@ -2110,16 +3015,39 @@ async def create_announcement(body: dict, background: BackgroundTasks, user: Use
     }
     await db.announcements.insert_one(doc)
     doc.pop("_id", None)
-    if doc["send_email"] and EMAIL_KEY:
-        emps = await db.employees.find({"email": {"$ne": ""}}, {"_id": 0, "nama": 1, "email": 1}).to_list(2000)
-        html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;background:#F4F4F5"><tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7"><tr><td style="padding:24px;border-bottom:2px solid #047857"><p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Pengumuman {escape(EMAIL_FROM_NAME)}</p><h1 style="margin:8px 0 0;font-size:22px;color:#0F172A">{escape(title)}</h1></td></tr><tr><td style="padding:24px;color:#334155;line-height:1.7;white-space:pre-wrap">{escape(message)}</td></tr><tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Dari {escape(user.name)}. Login ke aplikasi untuk detail.</td></tr></table></td></tr></table>'''
-        for emp in emps:
-            background.add_task(send_email, to=emp["email"], subject=f"[Pengumuman] {title}", html=html)
+    if recipients:
+        s = await db.settings.find_one({"_id": "app"}) or {}
+        inst_name = s.get("institution_name") or EMAIL_FROM_NAME
+        html = _announcement_email_html(inst_name, title, message, user.name)
+        for em in recipients:
+            background.add_task(send_email, to=em, subject=f"[Pengumuman] {title}", html=html)
     return doc
 
 
+@api_router.post("/announcements/{ann_id}/send-email")
+async def resend_announcement_email(ann_id: str, background: BackgroundTasks, user: UserOut = Depends(require_admin)):
+    ann = await db.announcements.find_one({"id": ann_id}, {"_id": 0})
+    if not ann:
+        raise HTTPException(status_code=404, detail="Pengumuman tidak ditemukan")
+    if not await _email_configured():
+        raise HTTPException(status_code=503, detail="Email belum dikonfigurasi. Atur SMTP di Master Data -> Pengaturan Sistem.")
+    recipients = await _collect_announcement_emails()
+    if not recipients:
+        raise HTTPException(status_code=400, detail="Tidak ada alamat email pegawai/pengguna yang ditemukan")
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    inst_name = s.get("institution_name") or EMAIL_FROM_NAME
+    html = _announcement_email_html(inst_name, ann.get("title", ""), ann.get("message", ""), ann.get("author_name") or user.name)
+    for em in recipients:
+        background.add_task(send_email, to=em, subject=f"[Pengumuman] {ann.get('title', '')}", html=html)
+    await db.announcements.update_one(
+        {"id": ann_id},
+        {"$set": {"send_email": True, "email_queued": True, "email_recipients_count": len(recipients)}},
+    )
+    return {"ok": True, "queued": len(recipients)}
+
+
 @api_router.delete("/announcements/{ann_id}")
-async def delete_announcement(ann_id: str, user: UserOut = Depends(require_superadmin)):
+async def delete_announcement(ann_id: str, user: UserOut = Depends(require_admin)):
     res = await db.announcements.delete_one({"id": ann_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Tidak ditemukan")
@@ -2228,7 +3156,7 @@ async def get_kuota_cuti(emp_id: str, tahun: Optional[int] = None, user: UserOut
 
 # ---------- Cuti Email Notifications ----------
 async def _notify_cuti(action: str, cuti: dict, emp: dict):
-    if not EMAIL_KEY: return
+    if not await _email_configured(): return
     # Resolve recipients
     recipients = []
     if action == "submitted":
@@ -2471,9 +3399,24 @@ async def pending_atasan(user: UserOut = Depends(current_user)):
     return docs
 
 
+def _triwulan_dates(triwulan: str, tahun: int) -> tuple[str, str]:
+    tw = (triwulan or "").strip().upper()
+    if tw in ("TW1", "1", "Q1"):
+        return f"{tahun}-01-01", f"{tahun}-03-31"
+    if tw in ("TW2", "2", "Q2"):
+        return f"{tahun}-04-01", f"{tahun}-06-30"
+    if tw in ("TW3", "3", "Q3"):
+        return f"{tahun}-07-01", f"{tahun}-09-30"
+    if tw in ("TW4", "4", "Q4"):
+        return f"{tahun}-10-01", f"{tahun}-12-31"
+    return f"{tahun}-01-01", f"{tahun}-12-31"
+
+
 # ==================== PENILAIAN PEGAWAI ====================
 @api_router.get("/penilaian")
-async def list_penilaian(pegawai_id: Optional[str] = None, user: UserOut = Depends(current_user)):
+async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str] = None,
+                         tahun: Optional[int] = None, triwulan: Optional[str] = None,
+                         user: UserOut = Depends(current_user)):
     q = {}
     if user.role not in HR_ROLES:
         visible = {user.employee_id} if user.employee_id else set()
@@ -2485,24 +3428,21 @@ async def list_penilaian(pegawai_id: Optional[str] = None, user: UserOut = Depen
         q["pegawai_id"] = {"$in": list(visible)}
     elif pegawai_id:
         q["pegawai_id"] = pegawai_id
+    if periode:
+        q["periode"] = periode
+    if tahun:
+        q["tahun"] = int(tahun)
+    if triwulan:
+        q["triwulan"] = triwulan.strip().upper()
     docs = await db.penilaian.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
     emp_ids = list({d["pegawai_id"] for d in docs})
     emps = {e["id"]: e for e in await db.employees.find({"id": {"$in": emp_ids}}, {"_id": 0}).to_list(2000)}
     boss_of = {e["id"]: e.get("atasan_langsung") for e in await db.employees.find({}, {"_id": 0, "id": 1, "atasan_langsung": 1}).to_list(5000)}
-    # Preload presensi summary per (emp_id, year) for Kabid SDM / evaluators
-    years = {str(d.get("periode") or "")[:4] for d in docs if str(d.get("periode") or "")[:4].isdigit()}
-    if not years:
-        years = {str(datetime.now(timezone.utc).year)}
-    pres_map: dict = {}
+    # Preload presensi records per employee so we can summarize exact [tanggal_mulai, tanggal_selesai] or fallback year
+    pres_by_emp: dict = {}
     if emp_ids:
         async for pr in db.presensi.find({"pegawai_id": {"$in": emp_ids}}, {"_id": 0, "pegawai_id": 1, "tanggal": 1, "terlambat": 1, "jam_masuk": 1, "batas_masuk": 1}):
-            yr = str(pr.get("tanggal") or "")[:4]
-            if yr in years:
-                stat = pres_map.setdefault((pr["pegawai_id"], yr), {"hadir": 0, "terlambat": 0, "menit_terlambat": 0})
-                stat["hadir"] += 1
-                if pr.get("terlambat"):
-                    stat["terlambat"] += 1
-                    stat["menit_terlambat"] += _menit_telat(pr.get("jam_masuk", ""), pr.get("batas_masuk", ""))
+            pres_by_emp.setdefault(pr["pegawai_id"], []).append(pr)
     for d in docs:
         d["pegawai"] = emps.get(d["pegawai_id"])
         indirect = boss_of.get(boss_of.get(d["pegawai_id"]) or "") or ""
@@ -2513,10 +3453,21 @@ async def list_penilaian(pegawai_id: Optional[str] = None, user: UserOut = Depen
         d["can_disiplin_kabid"] = user.role == "kabid_sdm"
         d["can_delete"] = user.role in ("admin", "kabid_sdm") or (
             d.get("atasan_by") == user.user_id and d.get("status") != "selesai")
-        yr = str(d.get("periode") or "")[:4]
+        t_start = (d.get("tanggal_mulai") or "").strip()
+        t_end = (d.get("tanggal_selesai") or "").strip()
+        yr = str(d.get("tahun") or "") if d.get("tahun") else str(d.get("periode") or "")[:4]
         if not yr.isdigit():
             yr = str(datetime.now(timezone.utc).year)
-        d["presensi_ringkas"] = pres_map.get((d["pegawai_id"], yr), {"hadir": 0, "terlambat": 0, "menit_terlambat": 0})
+        stat = {"hadir": 0, "terlambat": 0, "menit_terlambat": 0}
+        for pr in pres_by_emp.get(d["pegawai_id"], []):
+            tgl = pr.get("tanggal") or ""
+            in_range = (t_start <= tgl <= t_end) if (t_start and t_end) else tgl.startswith(yr)
+            if in_range:
+                stat["hadir"] += 1
+                if pr.get("terlambat"):
+                    stat["terlambat"] += 1
+                    stat["menit_terlambat"] += _menit_telat(pr.get("jam_masuk", ""), pr.get("batas_masuk", ""))
+        d["presensi_ringkas"] = stat
     return docs
 
 
@@ -2580,10 +3531,21 @@ def _xlsx_rows(data: bytes) -> list:
     return [dict(zip(head, ["" if v is None else str(v) for v in r])) for r in rows[1:]]
 
 
-async def _batas_fn(default: str):
+async def _aturan_fn(default_masuk: str, default_cutoff: str = "12:00", default_pulang: str = ""):
     st = await db.settings.find_one({"_id": "app"}) or {}
-    m = st.get("jam_masuk_jabatan") or {}
-    return lambda jabatan: m.get((jabatan or "").strip()) or default
+    jm_map = st.get("jam_masuk_jabatan") or {}
+    aturan_map = st.get("aturan_presensi_jabatan") or {}
+    def_rule = aturan_map.get("__default__") or {}
+
+    def _resolve(jabatan: Optional[str]) -> dict:
+        jab = (jabatan or "").strip()
+        r = aturan_map.get(jab) or {}
+        jm = _jam(r.get("jam_masuk")) or _jam(jm_map.get(jab)) or _jam(def_rule.get("jam_masuk")) or default_masuk
+        co = _jam(r.get("batas_cutoff")) or _jam(def_rule.get("batas_cutoff")) or default_cutoff or "12:00"
+        jp = _jam(r.get("jam_pulang")) or _jam(def_rule.get("jam_pulang")) or default_pulang
+        return {"jam_masuk": jm, "batas_cutoff": co, "jam_pulang": jp}
+
+    return _resolve
 
 
 def _jam(v: str) -> str:
@@ -2591,22 +3553,84 @@ def _jam(v: str) -> str:
     return f"{int(m.group(1)):02d}:{m.group(2)}" if m and int(m.group(1)) < 24 and int(m.group(2)) < 60 else ""
 
 
-async def _apply_presensi_groups(groups: dict, batas, jabatan_of: dict, sumber: str = "fingerspot", extra_of: Optional[dict] = None) -> int:
-    """Merge grouped scan logs into db.presensi while preserving earliest Masuk and latest Pulang."""
+def _to_minutes(hhmm: str) -> int:
+    try:
+        h, m = map(int, hhmm.split(":"))
+        return h * 60 + m
+    except Exception:
+        return -1
+
+
+async def _apply_presensi_groups(
+    groups: dict,
+    aturan_fn,
+    jabatan_of: dict,
+    sumber: str = "fingerspot",
+    extra_of: Optional[dict] = None,
+    koreksi_pulang: bool = True,
+    replace_existing: bool = False,
+) -> tuple[int, int]:
+    """Merge grouped scan logs into db.presensi while classifying arrival vs departure by cutoff time."""
     now = datetime.now(timezone.utc).isoformat()
+    corrected_out = 0
     for (emp_id, tgl), g in groups.items():
-        old = await db.presensi.find_one({"pegawai_id": emp_id, "tanggal": tgl}, {"_id": 0}) or {}
-        if old.get("jam_masuk"): g["in"].append(old["jam_masuk"])
-        if old.get("jam_pulang"): g["out"].append(old["jam_pulang"])
-        masuk = min(g["in"]) if g["in"] else (min(g["any"]) if g["any"] else "")
-        outs = g["out"] or [t for t in g["any"] if t != masuk]
-        pulang = max(outs) if outs else ""
-        b = batas(jabatan_of.get(emp_id))
+        rule = aturan_fn(jabatan_of.get(emp_id))
+        b = rule["jam_masuk"]
+        cutoff = rule["batas_cutoff"] or "12:00"
+        j_pulang = rule["jam_pulang"]
+
+        old = {} if replace_existing else (await db.presensi.find_one({"pegawai_id": emp_id, "tanggal": tgl}, {"_id": 0}) or {})
+        in_raw = list(g.get("in") or [])
+        out_raw = list(g.get("out") or [])
+        any_raw = list(g.get("any") or [])
+
+        old_in = _jam(old.get("jam_masuk") or "")
+        old_out = _jam(old.get("jam_pulang") or "")
+        cutoff_active = bool(cutoff and b and cutoff > b)
+        if old_in and not (koreksi_pulang and cutoff_active and old_in >= cutoff):
+            in_raw.append(old_in)
+        elif old_in and koreksi_pulang and cutoff_active and old_in >= cutoff:
+            out_raw.append(old_in)
+        if old_out:
+            out_raw.append(old_out)
+
+        in_candidates = []
+        out_candidates = list(out_raw)
+
+        for t in in_raw:
+            if koreksi_pulang and cutoff_active and t >= cutoff:
+                out_candidates.append(t)
+                corrected_out += 1
+            else:
+                in_candidates.append(t)
+
+        for t in any_raw:
+            if cutoff_active and t >= cutoff:
+                out_candidates.append(t)
+                corrected_out += 1
+            else:
+                in_candidates.append(t)
+
+        masuk = min(in_candidates) if in_candidates else ""
+        # Filter out duplicate bounce taps within 15 minutes of arrival
+        masuk_min = _to_minutes(masuk) if masuk else -1
+        valid_outs = [
+            t for t in out_candidates
+            if t != masuk and (masuk_min < 0 or _to_minutes(t) - masuk_min >= 15)
+        ]
+        # Handle early/half-day checkouts that also fell before cutoff when at least 60m after masuk
+        if not valid_outs and len(in_candidates) > 1 and masuk_min >= 0:
+            halfday = [t for t in in_candidates if t != masuk and (_to_minutes(t) - masuk_min >= 60)]
+            if halfday:
+                valid_outs = halfday
+        pulang = max(valid_outs) if valid_outs else ""
+
         update_doc = {
             "jam_masuk": masuk,
             "jam_pulang": pulang,
-            "terlambat": bool(masuk) and masuk > b,
+            "terlambat": bool(masuk) and bool(b) and masuk > b,
             "batas_masuk": b,
+            "batas_pulang": j_pulang,
             "sumber": sumber,
             "imported_at": now,
         }
@@ -2619,13 +3643,22 @@ async def _apply_presensi_groups(groups: dict, batas, jabatan_of: dict, sumber: 
             {"$set": update_doc, "$setOnInsert": {"id": str(uuid.uuid4())}},
             upsert=True,
         )
-    return len(groups)
+    return len(groups), corrected_out
 
 
 @api_router.post("/presensi/import")
-async def import_presensi(file: UploadFile = File(...), jam_masuk: str = Query("07:30"),
-                          user: UserOut = Depends(require_approver)):
+async def import_presensi(
+    file: UploadFile = File(...),
+    jam_masuk: str = Query("07:30"),
+    batas_cutoff: str = Query("12:00"),
+    jam_pulang: str = Query(""),
+    koreksi_pulang: bool = Query(True),
+    replace_existing: bool = Query(False),
+    user: UserOut = Depends(require_approver),
+):
     jam_masuk = _jam(jam_masuk)
+    batas_cutoff = _jam(batas_cutoff) or "12:00"
+    jam_pulang = _jam(jam_pulang) if jam_pulang else ""
     if not jam_masuk:
         raise HTTPException(status_code=400, detail="Format batas jam masuk harus HH:MM")
     data = await file.read()
@@ -2644,7 +3677,7 @@ async def import_presensi(file: UploadFile = File(...), jam_masuk: str = Query("
     by_nip = {str(e["nip"]).strip(): e["id"] for e in emps if e.get("nip")}
     by_nama = {e["nama"].strip().lower(): e["id"] for e in emps if e.get("nama")}
     jabatan_of = {e["id"]: e.get("jabatan") for e in emps}
-    batas = await _batas_fn(jam_masuk)
+    aturan = await _aturan_fn(jam_masuk, batas_cutoff, jam_pulang)
     groups: dict = {}
     unmatched, errors = set(), []
     for i, r in enumerate(reader, start=2):
@@ -2655,7 +3688,7 @@ async def import_presensi(file: UploadFile = File(...), jam_masuk: str = Query("
         if not emp_id:
             unmatched.add(f"{pin} {nama}".strip() or f"baris {i}")
             continue
-        tipe = _pick(row, ["tipe_absensi", "tipe"]).lower()
+        tipe = _pick(row, ["tipe_absensi", "tipe", "status_scan", "scan_type"]).lower()
         kind = "in" if "masuk" in tipe else ("out" if ("pulang" in tipe or "keluar" in tipe) else "any")
         found = {"in": [], "out": [], "any": []}
         scan = _parse_dt(_pick(row, ["scan_date", "scan", "tanggal_scan", "waktu_scan", "datetime", "waktu"]), _DT_FORMATS)
@@ -2672,8 +3705,17 @@ async def import_presensi(file: UploadFile = File(...), jam_masuk: str = Query("
                 if v: found[kk].append(v)
         g = groups.setdefault((emp_id, tgl), {"in": [], "out": [], "any": []})
         for kk in found: g[kk] += found[kk]
-    imported = await _apply_presensi_groups(groups, batas, jabatan_of, sumber="fingerspot")
-    return {"imported": imported, "unmatched": sorted(unmatched)[:50], "unmatched_count": len(unmatched), "errors": errors[:50]}
+    imported, corrected_out = await _apply_presensi_groups(
+        groups, aturan, jabatan_of, sumber="fingerspot",
+        koreksi_pulang=koreksi_pulang, replace_existing=replace_existing,
+    )
+    return {
+        "imported": imported,
+        "corrected_out": corrected_out,
+        "unmatched": sorted(unmatched)[:50],
+        "unmatched_count": len(unmatched),
+        "errors": errors[:50],
+    }
 
 
 # ==================== PIN PRESENSI MANAGEMENT (FINGERSPOT) ====================
@@ -2896,19 +3938,28 @@ def _menit_telat(masuk: str, batas: str) -> int:
 
 
 @api_router.get("/employees/{emp_id}/presensi-summary")
-async def presensi_summary(emp_id: str, tahun: Optional[int] = None, user: UserOut = Depends(current_user)):
+async def presensi_summary(emp_id: str, tahun: Optional[int] = None,
+                           tanggal_mulai: Optional[str] = None, tanggal_selesai: Optional[str] = None,
+                           user: UserOut = Depends(current_user)):
     if user.role not in ("admin", "kabid_sdm") and user.employee_id != emp_id:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     tahun = tahun or datetime.now(timezone.utc).year
     rows = {m: {"bulan": m, "hadir": 0, "terlambat": 0, "menit_terlambat": 0} for m in range(1, 13)}
-    async for p in db.presensi.find({"pegawai_id": emp_id, "tanggal": {"$regex": f"^{tahun}-"}}, {"_id": 0}):
-        r = rows[int(p["tanggal"][5:7])]
-        r["hadir"] += 1
-        if p.get("terlambat"):
-            r["terlambat"] += 1
-            r["menit_terlambat"] += _menit_telat(p.get("jam_masuk", ""), p.get("batas_masuk", ""))
+    if tanggal_mulai and tanggal_selesai:
+        t_filter = {"$gte": tanggal_mulai, "$lte": tanggal_selesai}
+    else:
+        t_filter = {"$regex": f"^{tahun}-"}
+    async for p in db.presensi.find({"pegawai_id": emp_id, "tanggal": t_filter}, {"_id": 0}):
+        m_idx = int(p["tanggal"][5:7])
+        if m_idx in rows:
+            r = rows[m_idx]
+            r["hadir"] += 1
+            if p.get("terlambat"):
+                r["terlambat"] += 1
+                r["menit_terlambat"] += _menit_telat(p.get("jam_masuk", ""), p.get("batas_masuk", ""))
     per_bulan = list(rows.values())
-    return {"tahun": tahun, "per_bulan": per_bulan,
+    return {"tahun": tahun, "tanggal_mulai": tanggal_mulai or f"{tahun}-01-01",
+            "tanggal_selesai": tanggal_selesai or f"{tahun}-12-31", "per_bulan": per_bulan,
             "total_hadir": sum(r["hadir"] for r in per_bulan),
             "total_terlambat": sum(r["terlambat"] for r in per_bulan),
             "total_menit_terlambat": sum(r["menit_terlambat"] for r in per_bulan)}
@@ -2979,7 +4030,7 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
     by_pin = {str(e["pin_presensi"]).strip(): e["id"] for e in emps if e.get("pin_presensi")}
     by_nip = {str(e["nip"]).strip(): e["id"] for e in emps if e.get("nip")}
     jabatan_of = {e["id"]: e.get("jabatan") for e in emps}
-    batas = await _batas_fn(jam_default)
+    aturan = await _aturan_fn(jam_default)
 
     logs = await db.fingerspot_logs.find({}, {"_id": 0}).sort("attlog", 1).to_list(20000)
     groups: dict = {}
@@ -3027,11 +4078,14 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
         if lg.get("address"):
             ex["lokasi"] = lg["address"]
 
-    processed_days = await _apply_presensi_groups(groups, batas, jabatan_of, sumber="fingerspot_push", extra_of=extra_of)
+    processed_days, corrected_out = await _apply_presensi_groups(
+        groups, aturan, jabatan_of, sumber="fingerspot_push", extra_of=extra_of, koreksi_pulang=True
+    )
     return {
         "total_logs": len(logs),
         "matched_logs": matched_count,
         "processed_days": processed_days,
+        "corrected_out": corrected_out,
         "unmatched_pins": sorted(unmatched_pins)[:50],
         "unmatched_count": len(unmatched_pins),
     }
@@ -3370,10 +4424,35 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     is_kabid = user.role == "kabid_sdm"
     aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
     disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
+
+    now_utc = datetime.now(timezone.utc)
+    tahun = int(body.get("tahun") or now_utc.year)
+    triwulan = str(body.get("triwulan") or "").strip().upper()
+    t_mulai = str(body.get("tanggal_mulai") or "").strip()
+    t_selesai = str(body.get("tanggal_selesai") or "").strip()
+    if triwulan in ("TW1", "TW2", "TW3", "TW4", "1", "2", "3", "4", "Q1", "Q2", "Q3", "Q4"):
+        d1, d2 = _triwulan_dates(triwulan, tahun)
+        if not t_mulai: t_mulai = d1
+        if not t_selesai: t_selesai = d2
+        triwulan = f"TW{triwulan[-1]}"
+    if t_mulai and not re.match(r"^\d{4}-\d{2}-\d{2}$", t_mulai):
+        raise HTTPException(status_code=400, detail="Format tanggal mulai penilaian harus YYYY-MM-DD")
+    if t_selesai and not re.match(r"^\d{4}-\d{2}-\d{2}$", t_selesai):
+        raise HTTPException(status_code=400, detail="Format tanggal selesai penilaian harus YYYY-MM-DD")
+    if t_mulai and t_selesai and t_mulai > t_selesai:
+        raise HTTPException(status_code=400, detail="Tanggal mulai penilaian tidak boleh melebihi tanggal akhir")
+
+    default_periode = f"{tahun} - {triwulan}" if triwulan in ("TW1", "TW2", "TW3", "TW4") else str(tahun)
+    periode = (str(body.get("periode") or "").strip()) or default_periode
+
     doc = {
         "id": str(uuid.uuid4()),
         "pegawai_id": pegawai_id,
-        "periode": body.get("periode", str(datetime.now(timezone.utc).year)),
+        "periode": periode,
+        "tahun": tahun,
+        "triwulan": triwulan or "CUSTOM",
+        "tanggal_mulai": t_mulai,
+        "tanggal_selesai": t_selesai,
         "aspek_atasan": aspek,
         "rata_atasan": 0,
         "catatan_atasan": body.get("catatan", ""),
@@ -3400,13 +4479,14 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
 
 async def _notify_tier2(emp: dict, pen: dict):
     """Email the assigned Tier-2 evaluator (or indirect boss) that a penilaian awaits them."""
-    if not EMAIL_KEY:
+    if not await _email_configured():
         return
     target_id = (emp.get("penilai_tier2") or "") or await _indirect_boss_id(emp)
     if not target_id:
         return
     t = await db.employees.find_one({"id": target_id}, {"_id": 0})
-    if not t or not t.get("email"):
+    to_email = await _resolve_emp_email(t) if t else ""
+    if not t or not to_email:
         return
     subject = f"Penilaian Tier 2 menunggu giliran Anda — {EMAIL_FROM_NAME}"
     html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#F4F4F5"><tr><td style="padding:24px">
@@ -3417,11 +4497,12 @@ async def _notify_tier2(emp: dict, pen: dict):
 <p style="margin:16px 0 0;color:#64748B;font-size:13px">Login ke aplikasi {escape(EMAIL_FROM_NAME)}, buka menu Penilaian, lalu klik "Penilaian Tier 2".</p></td></tr>
 <tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Email otomatis dari {escape(EMAIL_FROM_NAME)}.</td></tr>
 </table></td></tr></table>'''
-    await send_email(to=t["email"], subject=subject, html=html)
+    await send_email(to=to_email, subject=subject, html=html)
 
 
 @api_router.get("/reports/penilaian-recap")
-async def penilaian_recap(periode: Optional[str] = None, user: UserOut = Depends(current_user)):
+async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = None,
+                          triwulan: Optional[str] = None, user: UserOut = Depends(current_user)):
     """Rekap penilaian: Kabid SDM melihat seluruh pegawai; atasan langsung hanya pegawai di unitnya."""
     proj = {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1, "jabatan": 1}
     if user.role == "kabid_sdm":
@@ -3445,6 +4526,10 @@ async def penilaian_recap(periode: Optional[str] = None, user: UserOut = Depends
     q = {"pegawai_id": {"$in": ids}}
     if periode:
         q["periode"] = periode
+    if tahun:
+        q["tahun"] = int(tahun)
+    if triwulan:
+        q["triwulan"] = triwulan.strip().upper()
     pens = await db.penilaian.find(q, {"_id": 0}).sort("created_at", -1).to_list(20000)
     latest: dict = {}
     for p in pens:
@@ -3605,6 +4690,8 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     from reportlab.lib import colors
     from reportlab.pdfgen import canvas
     from reportlab.platypus import Table, TableStyle
+    _normalize_gaji(gaji)
+    slip_title = _gaji_jenis_label(gaji)
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     W, H = A4
@@ -3612,7 +4699,7 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     c.rect(0, H - 15*mm, W, 15*mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
     c.setFont("Helvetica-Bold", 16)
-    c.drawString(20*mm, H - 10*mm, (inst.get("institution_name") or "HRMS") + " — Slip Gaji")
+    c.drawString(20*mm, H - 10*mm, f"{inst.get('institution_name') or 'HRMS'} — {slip_title}")
     _draw_pdf_image(c, inst.get("logo_path"), W - 33*mm, H - 28*mm, 13*mm, 13*mm)
     y = H - 25*mm
     c.setFillColor(colors.black)
@@ -3620,7 +4707,10 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     c.drawString(20*mm, y, f"{BULAN_ID[gaji['bulan']-1]} {gaji['tahun']}")
     c.setFont("Helvetica", 9)
     y -= 5*mm; c.setFillColor(colors.HexColor("#64748B"))
-    c.drawString(20*mm, y, f"No. Slip: {gaji['id'][:8].upper()} | Status: {gaji.get('status','draft').upper()}")
+    meta_txt = f"No. Slip: {gaji['id'][:8].upper()} | Status: {gaji.get('status','draft').upper()}"
+    if gaji.get("periode_awal") and gaji.get("periode_akhir"):
+        meta_txt += f" | Periode: {gaji['periode_awal']} s/d {gaji['periode_akhir']}"
+    c.drawString(20*mm, y, meta_txt)
     y -= 12*mm; c.setFillColor(colors.black)
     c.setFont("Helvetica-Bold", 10); c.drawString(20*mm, y, "Informasi Pegawai")
     c.setFont("Helvetica", 9); y -= 6*mm

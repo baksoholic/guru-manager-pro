@@ -8,12 +8,12 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Megaphone, Plus, Trash, PaperPlaneTilt } from "@phosphor-icons/react";
+import { Megaphone, Trash, PaperPlaneTilt, EnvelopeSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function AnnouncementsPage() {
   const { user } = useAuth();
-  const isAdmin = user?.role === "admin";
+  const isAdmin = ["admin", "kabid_sdm"].includes(user?.role);
   const [items, setItems] = useState([]);
   const [form, setForm] = useState({ title: "", message: "", level: "info", send_email: false });
   const load = async () => setItems((await api.get("/announcements")).data);
@@ -21,11 +21,26 @@ export default function AnnouncementsPage() {
   const submit = async () => {
     if (!form.title || !form.message) return toast.error("Judul & pesan wajib diisi");
     try {
-      await api.post("/announcements", form);
-      toast.success("Pengumuman terkirim" + (form.send_email ? " + email broadcast" : ""));
+      const { data } = await api.post("/announcements", form);
+      if (form.send_email && data?.email_queued) {
+        toast.success(`Pengumuman terkirim + antrian email ke ${data.email_recipients_count} penerima`);
+      } else if (form.send_email && !data?.email_queued) {
+        toast.warning("Pengumuman disimpan, tetapi email tidak terkirim (SMTP belum diatur di Data Master -> Institusi).");
+      } else {
+        toast.success("Pengumuman terkirim");
+      }
       setForm({ title: "", message: "", level: "info", send_email: false });
       load();
     } catch (e) { toast.error(e.response?.data?.detail || "Gagal"); }
+  };
+  const resendEmail = async (id) => {
+    try {
+      const { data } = await api.post(`/announcements/${id}/send-email`);
+      toast.success(`Email pengumuman dikirim ke ${data.queued} penerima`);
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengirim email");
+    }
   };
   const del = async (id) => {
     if (!window.confirm("Hapus pengumuman ini?")) return;
@@ -80,13 +95,22 @@ export default function AnnouncementsPage() {
                   <span>{a.author_name}</span>
                   <span>{new Date(a.created_at).toLocaleDateString("id-ID")}</span>
                   <span className="uppercase">{a.level}</span>
-                  {a.send_email && <span className="text-[#16A34A]">✓ email</span>}
+                  {a.email_queued ? (
+                    <span className="text-[#16A34A]">✓ email ({a.email_recipients_count || "terkirim"})</span>
+                  ) : a.send_email ? (
+                    <span className="text-amber-600">email belum terkirim (cek SMTP)</span>
+                  ) : null}
                 </div>
               </div>
               {isAdmin && (
-                <Button variant="ghost" size="icon" onClick={() => del(a.id)} className="h-8 w-8 text-slate-400 hover:text-[#DC2626]">
-                  <Trash size={14} weight="bold" />
-                </Button>
+                <div className="flex items-center gap-1">
+                  <Button variant="ghost" size="icon" onClick={() => resendEmail(a.id)} title="Kirim / Kirim Ulang Email ke Pegawai" className="h-8 w-8 text-slate-500 hover:text-[#047857]">
+                    <EnvelopeSimple size={15} weight="bold" />
+                  </Button>
+                  <Button variant="ghost" size="icon" onClick={() => del(a.id)} className="h-8 w-8 text-slate-400 hover:text-[#DC2626]">
+                    <Trash size={14} weight="bold" />
+                  </Button>
+                </div>
               )}
             </div>
           ))}

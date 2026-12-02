@@ -20,6 +20,7 @@ import CutiPage from "@/pages/CutiPage";
 import AnalyticsPage from "@/pages/AnalyticsPage";
 import PenilaianPage from "@/pages/PenilaianPage";
 import PresensiPage from "@/pages/PresensiPage";
+import SecurityPage from "@/pages/SecurityPage";
 import Layout from "@/components/Layout";
 
 function ProtectedRoute({ children, roles }) {
@@ -55,6 +56,7 @@ function AppRouter() {
         <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm"]}><AnalyticsPage /></ProtectedRoute>} />
         <Route path="/master" element={<ProtectedRoute roles={["kabid_sdm"]}><MasterPage /></ProtectedRoute>} />
         <Route path="/pengguna" element={<ProtectedRoute roles={["kabid_sdm"]}><UsersPage /></ProtectedRoute>} />
+        <Route path="/keamanan" element={<SecurityPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>

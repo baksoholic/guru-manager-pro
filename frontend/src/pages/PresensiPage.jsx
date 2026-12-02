@@ -92,31 +92,74 @@ function RekapTerlambatCard({ bulan }) {
 
 function JamMasukCard() {
   const [jabatans, setJabatans] = useState([]);
-  const [jam, setJam] = useState({});
+  const [aturan, setAturan] = useState({});
   useEffect(() => {
     Promise.all([api.get("/master/jabatans"), api.get("/settings")]).then(([j, s]) => {
       setJabatans(j.data || []);
-      setJam(s.data?.jam_masuk_jabatan || {});
+      const jm = s.data?.jam_masuk_jabatan || {};
+      const atr = s.data?.aturan_presensi_jabatan || {};
+      const merged = { ...atr };
+      Object.entries(jm).forEach(([k, v]) => {
+        if (!merged[k]) merged[k] = { jam_masuk: v };
+        else if (!merged[k].jam_masuk) merged[k] = { ...merged[k], jam_masuk: v };
+      });
+      setAturan(merged);
     });
   }, []);
+  const setField = (jab, field, val) => {
+    setAturan((prev) => ({
+      ...prev,
+      [jab]: { ...(prev[jab] || {}), [field]: val },
+    }));
+  };
   const save = async () => {
-    try { await api.put("/presensi-jam-masuk", { jam_masuk_jabatan: jam }); toast.success("Batas jam masuk per jabatan tersimpan"); }
-    catch (e) { err(e, "Gagal menyimpan"); }
+    try {
+      const jamMasukMap = {};
+      Object.entries(aturan).forEach(([k, v]) => {
+        if (k !== "__default__" && v?.jam_masuk) jamMasukMap[k] = v.jam_masuk;
+      });
+      await api.put("/presensi-aturan", {
+        jam_masuk_jabatan: jamMasukMap,
+        aturan_presensi_jabatan: aturan,
+      });
+      toast.success("Aturan jam masuk, batas tengah hari & jam pulang per jabatan tersimpan");
+    } catch (e) { err(e, "Gagal menyimpan"); }
   };
   return (
     <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6" data-testid="jam-masuk-card">
-      <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Batas Jam Masuk per Jabatan</p>
-      {jabatans.length === 0 ? (
-        <p className="text-xs text-slate-500">Belum ada jabatan. Tambahkan di Data Master → Jabatan (oleh Kabid SDM) terlebih dulu.</p>
-      ) : (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
-          {jabatans.map(j => (
-            <div key={j.id}><Label className="text-xs mb-1.5 block truncate" title={j.nama}>{j.nama}</Label><Input data-testid={`jam-masuk-${j.nama}`} type="time" value={jam[j.nama] || ""} onChange={e => setJam({ ...jam, [j.nama]: e.target.value })} className="rounded-sm h-10 font-mono" /></div>
-          ))}
-        </div>
-      )}
-      <Button data-testid="jam-masuk-save" onClick={save} variant="outline" className="rounded-sm h-10 mt-4"><FloppyDisk size={14} weight="bold" className="mr-2" />Simpan</Button>
-      <p className="text-xs text-slate-500 mt-3">Berlaku untuk import dan input manual berikutnya. Jabatan yang dikosongkan memakai batas default pada form import.</p>
+      <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Aturan Jam Masuk, Batas Cutoff & Jam Pulang per Jabatan</p>
+      <p className="text-xs text-slate-500 mb-4">
+        Scan presensi yang melewati <strong>Batas Cutoff</strong> (mis. 12:00) otomatis dikenali sebagai <strong>Presensi Pulang</strong> sehingga tidak tertukar sebagai terlambat masuk.
+      </p>
+      <div className="overflow-x-auto border border-slate-100 rounded-sm">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-slate-50/70">
+              <TableHead className="text-xs">Jabatan / Aturan</TableHead>
+              <TableHead className="text-xs w-36">Jam Masuk</TableHead>
+              <TableHead className="text-xs w-40">Batas Cutoff (→ Pulang)</TableHead>
+              <TableHead className="text-xs w-36">Jam Pulang</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow>
+              <TableCell className="font-medium text-xs text-[#047857]">Default Umum (Fallback)</TableCell>
+              <TableCell><Input type="time" value={aturan.__default__?.jam_masuk || ""} onChange={e => setField("__default__", "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
+              <TableCell><Input type="time" value={aturan.__default__?.batas_cutoff || ""} onChange={e => setField("__default__", "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
+              <TableCell><Input type="time" value={aturan.__default__?.jam_pulang || ""} onChange={e => setField("__default__", "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
+            </TableRow>
+            {jabatans.map(j => (
+              <TableRow key={j.id}>
+                <TableCell className="font-medium text-xs">{j.nama}</TableCell>
+                <TableCell><Input data-testid={`jam-masuk-${j.nama}`} type="time" value={aturan[j.nama]?.jam_masuk || ""} onChange={e => setField(j.nama, "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
+                <TableCell><Input data-testid={`cutoff-${j.nama}`} type="time" value={aturan[j.nama]?.batas_cutoff || ""} onChange={e => setField(j.nama, "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
+                <TableCell><Input data-testid={`jam-pulang-${j.nama}`} type="time" value={aturan[j.nama]?.jam_pulang || ""} onChange={e => setField(j.nama, "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <Button data-testid="jam-masuk-save" onClick={save} variant="outline" className="rounded-sm h-10 mt-4"><FloppyDisk size={14} weight="bold" className="mr-2" />Simpan Aturan Jam</Button>
     </Card>
   );
 }
@@ -400,6 +443,10 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
 function ImportCard({ onDone }) {
   const ref = useRef(null);
   const [jam, setJam] = useState("07:30");
+  const [cutoff, setCutoff] = useState("12:00");
+  const [jamPulang, setJamPulang] = useState("16:00");
+  const [koreksiPulang, setKoreksiPulang] = useState(true);
+  const [replaceExisting, setReplaceExisting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
 
@@ -410,9 +457,18 @@ function ImportCard({ onDone }) {
     fd.append("file", f);
     setBusy(true);
     try {
-      const { data } = await api.post("/presensi/import", fd, { params: { jam_masuk: jam }, headers: { "Content-Type": "multipart/form-data" } });
+      const { data } = await api.post("/presensi/import", fd, {
+        params: {
+          jam_masuk: jam,
+          batas_cutoff: cutoff,
+          jam_pulang: jamPulang,
+          koreksi_pulang: koreksiPulang,
+          replace_existing: replaceExisting,
+        },
+        headers: { "Content-Type": "multipart/form-data" },
+      });
       setResult(data);
-      toast.success(`${data.imported} data presensi diimport`);
+      toast.success(`${data.imported} hari presensi diimport${data.corrected_out ? ` (${data.corrected_out} scan pulang dikoreksi)` : ""}`);
       onDone();
     } catch (e) { err(e, "Gagal import"); }
     finally { setBusy(false); }
@@ -421,15 +477,40 @@ function ImportCard({ onDone }) {
   return (
     <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
       <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Import Presensi Fingerspot.io (Excel / CSV)</p>
-      <div className="grid grid-cols-1 md:grid-cols-[1fr_160px_auto] gap-3 items-end">
+      <div className="grid grid-cols-1 md:grid-cols-[1fr_140px_150px_140px_auto] gap-3 items-end">
         <div><Label className="text-xs mb-1.5 block">File .xlsx / .csv</Label><Input ref={ref} data-testid="presensi-file" type="file" accept=".xlsx,.csv,text/csv" className="rounded-sm h-10" /></div>
-        <div><Label className="text-xs mb-1.5 block">Batas Masuk Default</Label><Input data-testid="presensi-jam-masuk" type="time" value={jam} onChange={e => setJam(e.target.value)} className="rounded-sm h-10 font-mono" /></div>
+        <div><Label className="text-xs mb-1.5 block">Jam Masuk Default</Label><Input data-testid="presensi-jam-masuk" type="time" value={jam} onChange={e => setJam(e.target.value)} className="rounded-sm h-10 font-mono" /></div>
+        <div><Label className="text-xs mb-1.5 block">Cutoff (→ Pulang)</Label><Input data-testid="presensi-cutoff" type="time" value={cutoff} onChange={e => setCutoff(e.target.value)} className="rounded-sm h-10 font-mono" /></div>
+        <div><Label className="text-xs mb-1.5 block">Jam Pulang Default</Label><Input data-testid="presensi-jam-pulang" type="time" value={jamPulang} onChange={e => setJamPulang(e.target.value)} className="rounded-sm h-10 font-mono" /></div>
         <Button data-testid="presensi-import-btn" onClick={upload} disabled={busy} className="rounded-sm h-10 bg-[#047857] hover:bg-[#065F46]"><UploadSimple size={14} weight="bold" className="mr-2" />{busy ? "Mengimport..." : "Import"}</Button>
       </div>
-      <p className="text-xs text-slate-500 mt-3">Format report scan Fingerspot: ID, Nama, Tanggal Absensi, Jam Absensi, Tipe Absensi. Kolom ID dicocokkan dengan PIN Presensi pegawai, lalu NIP, lalu nama.</p>
+      <div className="flex flex-wrap gap-6 mt-4 pt-3 border-t border-slate-100">
+        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={koreksiPulang}
+            onChange={(e) => setKoreksiPulang(e.target.checked)}
+            className="h-4 w-4 rounded-sm border-slate-300 text-[#047857] focus:ring-[#047857]"
+          />
+          Koreksi otomatis: scan ≥ batas cutoff yang tercatat "Masuk" atau tanpa tipe dipindah ke <strong>Jam Pulang</strong>
+        </label>
+        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={replaceExisting}
+            onChange={(e) => setReplaceExisting(e.target.checked)}
+            className="h-4 w-4 rounded-sm border-slate-300 text-[#047857] focus:ring-[#047857]"
+          />
+          Timpa ulang data presensi di tanggal yang sama (untuk perbaiki import lama yang salah)
+        </label>
+      </div>
+      <p className="text-xs text-slate-500 mt-2">Aturan jam per jabatan di kartu atas tetap diprioritaskan. Scan berulang dalam 15 menit tidak dijadikan jam pulang.</p>
       {result && (
         <div data-testid="presensi-import-result" className="mt-4 border border-slate-200 rounded-sm p-3 text-sm">
-          <p><strong>{result.imported}</strong> hari presensi tersimpan.</p>
+          <p>
+            <strong>{result.imported}</strong> hari presensi tersimpan.
+            {result.corrected_out > 0 && <span className="text-[#047857] ml-2"><strong>{result.corrected_out}</strong> scan sore otomatis diklasifikasi sebagai Pulang.</span>}
+          </p>
           {result.unmatched_count > 0 && <p className="text-[#D97706] mt-1">Tidak cocok dengan pegawai ({result.unmatched_count}): {result.unmatched.join(", ")}{result.unmatched_count > result.unmatched.length ? ", …" : ""}</p>}
           {result.errors.length > 0 && <p className="text-[#DC2626] mt-1">{result.errors.join("; ")}</p>}
         </div>

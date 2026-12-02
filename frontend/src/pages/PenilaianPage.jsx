@@ -75,11 +75,39 @@ function RekapPenilaianCard() {
   );
 }
 
+function getTriwulanDates(tw, tahun) {
+  const y = Number(tahun) || new Date().getFullYear();
+  if (tw === "TW1") return { start: `${y}-01-01`, end: `${y}-03-31`, label: `${y} - TW1` };
+  if (tw === "TW2") return { start: `${y}-04-01`, end: `${y}-06-30`, label: `${y} - TW2` };
+  if (tw === "TW3") return { start: `${y}-07-01`, end: `${y}-09-30`, label: `${y} - TW3` };
+  if (tw === "TW4") return { start: `${y}-10-01`, end: `${y}-12-31`, label: `${y} - TW4` };
+  return { start: `${y}-01-01`, end: `${y}-12-31`, label: String(y) };
+}
+
+function defaultTriwulan() {
+  const m = new Date().getMonth() + 1;
+  return m <= 3 ? "TW1" : m <= 6 ? "TW2" : m <= 9 ? "TW3" : "TW4";
+}
+
 export default function PenilaianPage() {
   const { user } = useAuth();
   const [items, setItems] = useState([]);
   const [employees, setEmployees] = useState([]);
-  const [form, setForm] = useState({ pegawai_id: "", periode: String(new Date().getFullYear()), aspek: [], catatan: "" });
+  const curYear = new Date().getFullYear();
+  const initTw = defaultTriwulan();
+  const initDates = getTriwulanDates(initTw, curYear);
+  const [form, setForm] = useState({
+    pegawai_id: "",
+    tahun: curYear,
+    triwulan: initTw,
+    tanggal_mulai: initDates.start,
+    tanggal_selesai: initDates.end,
+    periode: initDates.label,
+    aspek: [],
+    catatan: "",
+  });
+  const [filterTw, setFilterTw] = useState("ALL");
+  const [filterTahun, setFilterTahun] = useState("ALL");
   const [master, setMaster] = useState([]);
   const [tier2, setTier2] = useState(null);
   const [disiplinModal, setDisiplinModal] = useState(null);
@@ -89,8 +117,23 @@ export default function PenilaianPage() {
   const isKabidSDM = user?.role === "kabid_sdm";
   const isHR = ["admin", "kabid_sdm"].includes(user?.role);
 
+  const updatePeriodSelection = (nextTahun, nextTw) => {
+    const d = getTriwulanDates(nextTw, nextTahun);
+    setForm((f) => ({
+      ...f,
+      tahun: nextTahun,
+      triwulan: nextTw,
+      tanggal_mulai: nextTw === "CUSTOM" ? f.tanggal_mulai : d.start,
+      tanggal_selesai: nextTw === "CUSTOM" ? f.tanggal_selesai : d.end,
+      periode: nextTw === "CUSTOM" ? `${nextTahun} (Kustom)` : d.label,
+    }));
+  };
+
   const load = async () => {
-    const [p, e] = await Promise.all([api.get("/penilaian"), api.get("/employees").catch(() => ({ data: [] }))]);
+    const params = {};
+    if (filterTw !== "ALL") params.triwulan = filterTw;
+    if (filterTahun !== "ALL") params.tahun = Number(filterTahun);
+    const [p, e] = await Promise.all([api.get("/penilaian", { params }), api.get("/employees").catch(() => ({ data: [] }))]);
     setItems(p.data);
     setEmployees(e.data || []);
     const { data: st } = await api.get("/settings");
@@ -108,7 +151,7 @@ export default function PenilaianPage() {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [filterTw, filterTahun]);
 
   // Load presensi summary when Kabid SDM selects an employee in Penilaian Baru
   useEffect(() => {
@@ -116,11 +159,16 @@ export default function PenilaianPage() {
       setEmpPresensi(null);
       return;
     }
-    const yr = parseInt(String(form.periode || "").slice(0, 4), 10) || new Date().getFullYear();
-    api.get(`/employees/${form.pegawai_id}/presensi-summary`, { params: { tahun: yr } })
+    api.get(`/employees/${form.pegawai_id}/presensi-summary`, {
+      params: {
+        tahun: Number(form.tahun) || curYear,
+        tanggal_mulai: form.tanggal_mulai || undefined,
+        tanggal_selesai: form.tanggal_selesai || undefined,
+      },
+    })
       .then(r => setEmpPresensi(r.data))
       .catch(() => setEmpPresensi(null));
-  }, [form.pegawai_id, form.periode, isKabidSDM]);
+  }, [form.pegawai_id, form.tahun, form.tanggal_mulai, form.tanggal_selesai, isKabidSDM, curYear]);
 
   const setAspek = (i, k, v) =>
     setForm(f => ({
@@ -132,6 +180,9 @@ export default function PenilaianPage() {
 
   const submit = async () => {
     if (!form.pegawai_id) return toast.error("Pilih pegawai");
+    if (form.tanggal_mulai && form.tanggal_selesai && form.tanggal_mulai > form.tanggal_selesai) {
+      return toast.error("Tanggal awal masa penilaian tidak boleh melebihi tanggal akhir");
+    }
     const missingRequired = form.aspek.some(a => {
       if (!isKabidSDM && isDisiplinAspek(a.nama)) return false;
       return !a.nilai;
@@ -140,9 +191,15 @@ export default function PenilaianPage() {
     try {
       await api.post("/penilaian", form);
       toast.success("Penilaian tersimpan");
+      const resetTw = defaultTriwulan();
+      const resetDates = getTriwulanDates(resetTw, curYear);
       setForm({
         pegawai_id: "",
-        periode: String(new Date().getFullYear()),
+        tahun: curYear,
+        triwulan: resetTw,
+        tanggal_mulai: resetDates.start,
+        tanggal_selesai: resetDates.end,
+        periode: resetDates.label,
         aspek: master.map(nama => ({ nama, nilai: 0 })),
         catatan: "",
       });
@@ -274,8 +331,8 @@ export default function PenilaianPage() {
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">
             Penilaian Reguler Baru {isKabidSDM ? "(Kabid SDM — Bawahan Langsung & Pegawai)" : isHR ? "(Admin SDM)" : "(sebagai Atasan Langsung)"}
           </p>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
-            <div>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
+            <div className="md:col-span-2">
               <Label className="text-xs mb-1.5 block">Pegawai</Label>
               <Select value={form.pegawai_id} onValueChange={v => setForm({ ...form, pegawai_id: v })}>
                 <SelectTrigger data-testid="p-pegawai" className="rounded-sm h-9">
@@ -296,7 +353,54 @@ export default function PenilaianPage() {
               </Select>
             </div>
             <div>
-              <Label className="text-xs mb-1.5 block">Periode</Label>
+              <Label className="text-xs mb-1.5 block">Triwulan</Label>
+              <Select value={form.triwulan} onValueChange={v => updatePeriodSelection(form.tahun, v)}>
+                <SelectTrigger className="rounded-sm h-9" data-testid="p-triwulan">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="TW1">Triwulan 1 (Jan–Mar)</SelectItem>
+                  <SelectItem value="TW2">Triwulan 2 (Apr–Jun)</SelectItem>
+                  <SelectItem value="TW3">Triwulan 3 (Jul–Sep)</SelectItem>
+                  <SelectItem value="TW4">Triwulan 4 (Okt–Des)</SelectItem>
+                  <SelectItem value="CUSTOM">Kustom / Lainnya</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs mb-1.5 block">Tahun</Label>
+              <Input
+                type="number"
+                min={2020}
+                max={2099}
+                value={form.tahun}
+                onChange={e => updatePeriodSelection(Number(e.target.value) || curYear, form.triwulan)}
+                className="rounded-sm h-9 font-mono"
+                data-testid="p-tahun"
+              />
+            </div>
+            <div>
+              <Label className="text-xs mb-1.5 block">Awal Masa Penilaian</Label>
+              <Input
+                type="date"
+                value={form.tanggal_mulai || ""}
+                onChange={e => setForm({ ...form, tanggal_mulai: e.target.value })}
+                className="rounded-sm h-9 font-mono text-xs"
+                data-testid="p-tgl-mulai"
+              />
+            </div>
+            <div>
+              <Label className="text-xs mb-1.5 block">Akhir Masa Penilaian</Label>
+              <Input
+                type="date"
+                value={form.tanggal_selesai || ""}
+                onChange={e => setForm({ ...form, tanggal_selesai: e.target.value })}
+                className="rounded-sm h-9 font-mono text-xs"
+                data-testid="p-tgl-selesai"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Label className="text-xs mb-1.5 block">Label Periode</Label>
               <Input value={form.periode} onChange={e => setForm({ ...form, periode: e.target.value })} className="rounded-sm h-9" />
             </div>
           </div>
@@ -305,7 +409,7 @@ export default function PenilaianPage() {
             <div className="mb-4 p-3 rounded-sm border border-emerald-200 bg-emerald-50/60 flex flex-wrap items-center gap-4 text-xs text-emerald-950">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#047857]">
                 <ClockCounterClockwise size={15} weight="bold" />
-                Data Presensi Tahun {empPresensi.tahun}:
+                Presensi ({empPresensi.tanggal_mulai} s/d {empPresensi.tanggal_selesai}):
               </span>
               <span className="font-mono">Hadir: <strong>{empPresensi.total_hadir} hari</strong></span>
               <span className="font-mono">Terlambat: <strong className={empPresensi.total_terlambat > 0 ? "text-amber-700" : "text-emerald-700"}>{empPresensi.total_terlambat}×</strong></span>
@@ -411,10 +515,36 @@ export default function PenilaianPage() {
 
       <RekapPenilaianCard />
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-x-auto">
-        <div className="p-4 border-b border-[#E4E4E7]">
+        <div className="p-4 border-b border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-display text-lg font-bold flex items-center gap-2">
             <Star size={18} weight="bold" /> Rekap Penilaian
           </h3>
+          <div className="flex items-center gap-2">
+            <Select value={filterTw} onValueChange={setFilterTw}>
+              <SelectTrigger className="w-40 rounded-sm h-8 text-xs">
+                <SelectValue placeholder="Semua Triwulan" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">Semua Triwulan</SelectItem>
+                <SelectItem value="TW1">Triwulan 1</SelectItem>
+                <SelectItem value="TW2">Triwulan 2</SelectItem>
+                <SelectItem value="TW3">Triwulan 3</SelectItem>
+                <SelectItem value="TW4">Triwulan 4</SelectItem>
+                <SelectItem value="CUSTOM">Kustom</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={filterTahun} onValueChange={setFilterTahun}>
+              <SelectTrigger className="w-28 rounded-sm h-8 text-xs font-mono">
+                <SelectValue placeholder="Semua Tahun" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">Semua Thn</SelectItem>
+                {[curYear - 1, curYear, curYear + 1].map(y => (
+                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
         <Table>
           <TableHeader>
@@ -447,7 +577,12 @@ export default function PenilaianPage() {
                       </span>
                     )}
                   </TableCell>
-                  <TableCell className="font-mono text-sm">{p.periode}</TableCell>
+                  <TableCell className="font-mono text-sm">
+                    <div>{p.periode}</div>
+                    {p.tanggal_mulai && p.tanggal_selesai && (
+                      <div className="text-[10px] text-slate-500 mt-0.5">{p.tanggal_mulai} s/d {p.tanggal_selesai}</div>
+                    )}
+                  </TableCell>
                   <TableCell className="text-right font-mono">{p.rata_atasan.toFixed(2)}</TableCell>
                   <TableCell className="text-right font-mono">
                     {p.rata_atasan_tidak_langsung ? p.rata_atasan_tidak_langsung.toFixed(2) : "—"}

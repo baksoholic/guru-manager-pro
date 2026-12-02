@@ -30,8 +30,15 @@ export default function KehadiranBulananCard({ bulan, reloadKey }) {
   return (
     <Card data-testid="kehadiran-bulanan-card" className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-x-auto mb-6">
       <div className="p-4 border-b border-[#E4E4E7]">
-        <h3 className="font-display text-lg font-bold flex items-center gap-2"><CalendarCheck size={18} weight="bold" /> Hari Kehadiran & Jam Mengajar — {bulan}</h3>
-        <p className="text-xs text-slate-500 mt-1">Hari hadir terisi otomatis dari presensi dan bisa dikoreksi. Dipakai untuk Tunjangan Transport (× tarif harian) dan Tunjangan Tatap Muka PTTY (× tarif per jam).</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-lg font-bold flex items-center gap-2"><CalendarCheck size={18} weight="bold" /> Hari Kehadiran & Jam Mengajar — {bulan}</h3>
+          {rows[0]?.periode_awal && rows[0]?.periode_akhir && (
+            <span className="text-xs font-mono px-2.5 py-1 rounded-sm bg-emerald-50 text-[#047857] border border-emerald-200">
+              Periode Gaji: {rows[0].periode_awal} s/d {rows[0].periode_akhir}
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-slate-500 mt-1">Hari hadir dihitung otomatis mengikuti periode penggajian (default tgl 21–20 / periode kustom bulan terkait) dan bisa dikoreksi. Dipakai untuk Tunjangan Transport &amp; Tunjangan Tatap Muka PTTY.</p>
       </div>
       <Table>
         <TableHeader>

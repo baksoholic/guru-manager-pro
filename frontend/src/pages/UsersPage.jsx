@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Plus, Trash, Key, MagnifyingGlass, UserPlus, ShieldCheck, PencilSimple } from "@phosphor-icons/react";
+import { Plus, Trash, Key, MagnifyingGlass, UserPlus, ShieldCheck, PencilSimple, EnvelopeSimple, ArrowCounterClockwise } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const ROLE_LABEL = {
@@ -141,6 +141,27 @@ export default function UsersPage() {
     }
   };
 
+  const handleReset2fa = async (u) => {
+    if (!window.confirm(`Reset Autentikasi 2FA untuk "${u.name}" (${u.email})?`)) return;
+    try {
+      await api.post(`/users/${u.user_id}/reset-2fa`);
+      toast.success(`2FA untuk ${u.name} berhasil direset`);
+      load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal mereset 2FA");
+    }
+  };
+
+  const handleVerifyUserEmail = async (u) => {
+    try {
+      await api.post(`/users/${u.user_id}/verify-email`);
+      toast.success(`Email ${u.email} ditandai terverifikasi`);
+      load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal memverifikasi email");
+    }
+  };
+
   const handleEditUser = async (e) => {
     e.preventDefault();
     if (!editTarget) return;
@@ -249,11 +270,25 @@ export default function UsersPage() {
                 </Avatar>
 
                 <div className="flex-1 min-w-[200px]">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-semibold text-slate-900">{u.name}</p>
                     {isMe && (
                       <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-100 text-[#047857] font-medium">
                         Anda
+                      </span>
+                    )}
+                    {u.email_verified ? (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-sky-50 text-sky-700 border border-sky-200 font-medium">
+                        Email Verified
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium">
+                        Unverified
+                      </span>
+                    )}
+                    {u.totp_enabled && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-purple-50 text-purple-700 border border-purple-200 font-medium flex items-center gap-1">
+                        <ShieldCheck size={11} weight="bold" /> 2FA
                       </span>
                     )}
                   </div>
@@ -327,8 +362,34 @@ export default function UsersPage() {
                   )}
                 </div>
 
-                {/* Action Buttons: Edit Email/Name, Reset Password & Delete */}
+                {/* Action Buttons: Edit Email/Name, Verify/2FA, Reset Password & Delete */}
                 <div className="flex items-center gap-1">
+                  {!u.email_verified && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => handleVerifyUserEmail(u)}
+                      title="Verifikasi Email Manual"
+                      data-testid={`verify-email-user-${u.email}`}
+                      className="h-9 w-9 text-amber-600 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
+                    >
+                      <EnvelopeSimple size={16} weight="bold" />
+                    </Button>
+                  )}
+
+                  {u.totp_enabled && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => handleReset2fa(u)}
+                      title="Reset 2FA Authenticator"
+                      data-testid={`reset-2fa-user-${u.email}`}
+                      className="h-9 w-9 text-purple-600 hover:text-red-600 hover:bg-red-50 rounded-sm"
+                    >
+                      <ArrowCounterClockwise size={16} weight="bold" />
+                    </Button>
+                  )}
+
                   <Button
                     variant="ghost"
                     size="icon"

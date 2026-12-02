@@ -104,7 +104,7 @@ export default function GajiDetail() {
               <ArrowCounterClockwise size={16} weight="bold" className="mr-2" /> Batalkan Approval
             </Button>
           )}
-          {isFinance && g.pegawai?.email && g.status === "approved" && (
+          {isFinance && g.status === "approved" && (
             <Button data-testid="send-email-btn" variant="outline" onClick={sendEmail} className="rounded-sm border-slate-200">
               <EnvelopeSimple size={16} weight="bold" className="mr-2" /> Kirim Ulang Email
             </Button>
@@ -137,8 +137,13 @@ export default function GajiDetail() {
             </div>
           </div>
           <div className="text-right">
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Slip Gaji</p>
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">
+              {g.jenis === "thr" ? `Slip THR${g.judul_khusus ? ` — ${g.judul_khusus}` : ""}` : g.jenis === "bonus" ? `Slip Bonus${g.judul_khusus ? ` — ${g.judul_khusus}` : ""}` : "Slip Gaji"}
+            </p>
             <p className="font-display text-2xl font-black tracking-tight">{BULAN[g.bulan - 1]} {g.tahun}</p>
+            {g.periode_awal && g.periode_akhir && (
+              <p className="text-[10px] font-mono text-slate-500 mt-0.5">Periode: {g.periode_awal} s/d {g.periode_akhir}</p>
+            )}
             <p className="text-[10px] font-mono text-slate-400 mt-1">#{g.id.slice(0, 8).toUpperCase()}</p>
             <div className={`inline-flex items-center gap-1 mt-2 px-2 py-1 rounded-sm text-[10px] font-mono uppercase tracking-wider ${
               g.status === "approved" ? "bg-green-50 text-[#16A34A] border border-[#16A34A]" : "bg-amber-50 text-[#D97706] border border-[#D97706]"
@@ -195,7 +200,9 @@ export default function GajiDetail() {
 
         {/* Net Salary */}
         <div className="mt-8 p-6 bg-[#047857] text-white rounded-sm">
-          <p className="text-[10px] font-mono tracking-[0.3em] uppercase opacity-70 mb-1">Gaji Bersih Diterima</p>
+          <p className="text-[10px] font-mono tracking-[0.3em] uppercase opacity-70 mb-1">
+            {g.jenis === "thr" ? "Total THR Diterima" : g.jenis === "bonus" ? "Total Bonus Diterima" : "Gaji Bersih Diterima"}
+          </p>
           <p className="font-display text-4xl font-black tabular" data-testid="slip-gaji-bersih">Rp {rupiah(g.gaji_bersih)}</p>
         </div>
 

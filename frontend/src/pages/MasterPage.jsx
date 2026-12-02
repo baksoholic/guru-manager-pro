@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, Trash, FloppyDisk, Buildings, Briefcase, ListPlus, Gear, Image as ImageIcon } from "@phosphor-icons/react";
+import { Plus, Trash, FloppyDisk, Buildings, Briefcase, ListPlus, Gear, Image as ImageIcon, ShieldCheck, EnvelopeSimple, CalendarBlank, PaperPlaneTilt } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 export default function MasterPage() {
@@ -51,6 +51,8 @@ function InstitutionSettings() {
   const qrisRef = useRef(null);
   const bgRef = useRef(null);
   const [uploadingBg, setUploadingBg] = useState(false);
+  const [testEmailTo, setTestEmailTo] = useState("");
+  const [testingEmail, setTestingEmail] = useState(false);
 
   useEffect(() => { setForm(settings); }, [settings]);
   const save = async () => {
@@ -59,8 +61,19 @@ function InstitutionSettings() {
       await api.put("/settings", form);
       toast.success("Pengaturan institusi disimpan");
       refresh();
-    } catch { toast.error("Gagal menyimpan"); }
+    } catch (e) { toast.error(e.response?.data?.detail || "Gagal menyimpan"); }
     finally { setBusy(false); }
+  };
+  const sendTestEmail = async () => {
+    setTestingEmail(true);
+    try {
+      const { data } = await api.post("/settings/test-email", { to: testEmailTo.trim() });
+      toast.success(`Email uji coba berhasil dikirim ke ${data.to} (${data.transport})`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Pengiriman email uji coba gagal");
+    } finally {
+      setTestingEmail(false);
+    }
   };
   const uploadLogo = async (e) => {
     const f = e.target.files?.[0];
@@ -278,6 +291,189 @@ function InstitutionSettings() {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Login Google & Kebijakan Keamanan */}
+      <div className="mb-8 p-5 rounded-sm border border-[#E4E4E7] bg-slate-50/50 space-y-4">
+        <div className="flex items-center gap-2">
+          <ShieldCheck size={18} weight="bold" className="text-[#047857]" />
+          <p className="font-mono text-xs font-bold uppercase tracking-wider text-slate-800">
+            Login Google & Keamanan Akun
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Google OAuth Client ID</Label>
+            <Input
+              data-testid="google-client-id"
+              value={form.google_client_id || ""}
+              onChange={e => setForm({ ...form, google_client_id: e.target.value })}
+              placeholder="1234567890-xxx.apps.googleusercontent.com"
+              className="rounded-sm bg-white font-mono text-xs"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Isi Google Web Client ID agar tombol "Sign in with Google" muncul di halaman login (domain Anda harus terdaftar di Authorized JavaScript Origins).
+            </p>
+          </div>
+          <div className="flex items-start gap-3 pt-6">
+            <input
+              id="req-email-verif"
+              type="checkbox"
+              checked={Boolean(form.require_email_verification)}
+              onChange={e => setForm({ ...form, require_email_verification: e.target.checked })}
+              className="mt-0.5 h-4 w-4 rounded-sm border-slate-300 text-[#047857] focus:ring-[#047857]"
+            />
+            <label htmlFor="req-email-verif" className="text-sm text-slate-700 cursor-pointer leading-snug">
+              <strong>Wajibkan Verifikasi Email (OTP)</strong> saat login pertama kali
+              <span className="block text-xs text-slate-500 mt-0.5">
+                Pengguna dengan status Unverified akan diminta kode OTP 6 digit saat login. Pastikan SMTP di bawah sudah dikonfigurasi.
+              </span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {/* Konfigurasi SMTP Email Notifikasi */}
+      <div className="mb-8 p-5 rounded-sm border border-[#E4E4E7] bg-slate-50/50 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <EnvelopeSimple size={18} weight="bold" className="text-[#047857]" />
+            <p className="font-mono text-xs font-bold uppercase tracking-wider text-slate-800">
+              Server Email Notifikasi (SMTP)
+            </p>
+          </div>
+          <span className={`px-2 py-0.5 rounded-sm text-[10px] font-mono uppercase ${settings.smtp_configured ? "bg-emerald-100 text-[#047857]" : "bg-amber-100 text-amber-800"}`}>
+            {settings.smtp_configured ? "Email Aktif" : "Belum Dikonfigurasi"}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">SMTP Host</Label>
+            <Input
+              value={form.smtp_host || ""}
+              onChange={e => setForm({ ...form, smtp_host: e.target.value })}
+              placeholder="smtp.gmail.com"
+              className="rounded-sm bg-white font-mono text-xs"
+            />
+          </div>
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">SMTP Port</Label>
+            <Input
+              type="number"
+              value={form.smtp_port ?? 587}
+              onChange={e => setForm({ ...form, smtp_port: Number(e.target.value || 587) })}
+              placeholder="587 (TLS) / 465 (SSL)"
+              className="rounded-sm bg-white font-mono text-xs"
+            />
+          </div>
+          <div className="flex items-center gap-2.5 pt-6">
+            <input
+              id="smtp-use-tls"
+              type="checkbox"
+              checked={form.smtp_use_tls !== false}
+              onChange={e => setForm({ ...form, smtp_use_tls: e.target.checked })}
+              className="h-4 w-4 rounded-sm border-slate-300 text-[#047857] focus:ring-[#047857]"
+            />
+            <label htmlFor="smtp-use-tls" className="text-xs font-medium text-slate-700 cursor-pointer">
+              Gunakan STARTTLS (Port 587)
+            </label>
+          </div>
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">SMTP Username / Email</Label>
+            <Input
+              value={form.smtp_user || ""}
+              onChange={e => setForm({ ...form, smtp_user: e.target.value })}
+              placeholder="hrd@sekolah.sch.id"
+              className="rounded-sm bg-white font-mono text-xs"
+            />
+          </div>
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">SMTP Password / App Password</Label>
+            <Input
+              type="password"
+              value={form.smtp_pass || ""}
+              onChange={e => setForm({ ...form, smtp_pass: e.target.value })}
+              placeholder={settings.smtp_pass_set ? "Kosongkan / biarkan untuk mempertahankan" : "App password 16 karakter"}
+              className="rounded-sm bg-white font-mono text-xs"
+            />
+          </div>
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Alamat Pengirim (From)</Label>
+            <Input
+              value={form.smtp_from_email || ""}
+              onChange={e => setForm({ ...form, smtp_from_email: e.target.value })}
+              placeholder="Kosong = sama dengan SMTP Username"
+              className="rounded-sm bg-white font-mono text-xs"
+            />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200">
+          <Input
+            type="email"
+            value={testEmailTo}
+            onChange={e => setTestEmailTo(e.target.value)}
+            placeholder="Email tujuan uji coba (kosong = email Anda)"
+            className="max-w-xs rounded-sm bg-white text-xs h-9"
+          />
+          <Button type="button" variant="outline" size="sm" onClick={sendTestEmail} disabled={testingEmail} className="rounded-sm h-9">
+            <PaperPlaneTilt size={14} weight="bold" className="mr-1.5 text-[#047857]" />
+            {testingEmail ? "Mengirim..." : "Simpan Dulu lalu Uji Kirim Email"}
+          </Button>
+          <span className="text-[11px] text-slate-500">Klik "Simpan Perubahan" di bawah terlebih dahulu sebelum menguji SMTP baru.</span>
+        </div>
+      </div>
+
+      {/* Aturan Default Periode Penghitungan Gaji */}
+      <div className="mb-8 p-5 rounded-sm border border-[#E4E4E7] bg-slate-50/50 space-y-4">
+        <div className="flex items-center gap-2">
+          <CalendarBlank size={18} weight="bold" className="text-[#047857]" />
+          <p className="font-mono text-xs font-bold uppercase tracking-wider text-slate-800">
+            Aturan Default Periode Penghitungan Gaji
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Pola Cutoff Bulanan</Label>
+            <Select
+              value={form.payroll_cutoff_mode || "curr_to_next"}
+              onValueChange={(v) => setForm({ ...form, payroll_cutoff_mode: v })}
+            >
+              <SelectTrigger className="rounded-sm bg-white">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="curr_to_next">Tgl Awal Bulan Ini s/d Tgl Akhir Bulan Berikutnya (21 → 20)</SelectItem>
+                <SelectItem value="prev_to_curr">Tgl Awal Bulan Lalu s/d Tgl Akhir Bulan Ini</SelectItem>
+                <SelectItem value="calendar_month">Bulan Kalender Penuh (Tgl 1 s/d Akhir Bulan)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Tanggal Mulai Default</Label>
+            <Input
+              type="number"
+              min={1}
+              max={31}
+              value={form.payroll_cutoff_start_day ?? 21}
+              onChange={e => setForm({ ...form, payroll_cutoff_start_day: Number(e.target.value || 21) })}
+              className="rounded-sm bg-white font-mono"
+            />
+          </div>
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Tanggal Akhir Default</Label>
+            <Input
+              type="number"
+              min={1}
+              max={31}
+              value={form.payroll_cutoff_end_day ?? 20}
+              onChange={e => setForm({ ...form, payroll_cutoff_end_day: Number(e.target.value || 20) })}
+              className="rounded-sm bg-white font-mono"
+            />
+          </div>
+        </div>
+        <p className="text-xs text-slate-500">
+          Untuk bulan khusus (misalnya menjelang <strong>Idul Fitri</strong>), tanggal periode dapat disesuaikan per bulan langsung dari halaman <strong>Data Gaji</strong>.
+        </p>
       </div>
 
       <Button data-testid="save-settings" onClick={save} disabled={busy} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
