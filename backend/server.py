@@ -1856,6 +1856,8 @@ async def get_settings(user: UserOut = Depends(current_user)):
         "cuti_tahunan_policy": s.get("cuti_tahunan_policy") or "jabatan_tertentu",
         "jabatan_cuti_tahunan": s.get("jabatan_cuti_tahunan") or [],
         "cuti_tahunan_policy_configured": bool(s.get("cuti_tahunan_policy_configured", False)),
+        "gaji_preset_insentif": _normalize_gaji_presets(s.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF),
+        "gaji_preset_potongan": _normalize_gaji_presets(s.get("gaji_preset_potongan"), DEFAULT_GAJI_PRESET_POTONGAN),
     }
 
 
@@ -1877,6 +1879,76 @@ async def get_public_settings():
 DEFAULT_ASPEK = ["Disiplin & Kehadiran", "Kualitas Kerja", "Tanggung Jawab", "Kerjasama Tim", "Inisiatif & Kreativitas"]
 STATUS_CODES = ["PTY", "PTTY", "PKWT", "CAPEG", "Freelance"]
 TATAP_MUKA = "Tunjangan Tatap Muka"
+
+DEFAULT_GAJI_PRESET_INSENTIF = [
+    {"nama": n, "default_jumlah": 0}
+    for n in [
+        "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
+        "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas",
+        "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
+        "Tunjangan Hari Raya",
+    ]
+]
+DEFAULT_GAJI_PRESET_POTONGAN = [
+    {"nama": n, "default_jumlah": 0}
+    for n in [
+        "BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
+        "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan",
+        "Potongan Absensi", "Zakat/Infak",
+    ]
+]
+
+
+def _normalize_gaji_presets(raw_list, fallback: list[dict]) -> list[dict]:
+    if raw_list is None:
+        return [dict(x) for x in fallback]
+    out = []
+    seen = set()
+    for item in raw_list:
+        if isinstance(item, str):
+            nama, val = item.strip(), 0.0
+        elif isinstance(item, dict):
+            nama = str(item.get("nama") or "").strip()
+            try:
+                val = max(0.0, float(item.get("default_jumlah") or 0))
+            except (TypeError, ValueError):
+                val = 0.0
+        else:
+            continue
+        if not nama or nama.lower() in seen:
+            continue
+        seen.add(nama.lower())
+        out.append({"nama": nama, "default_jumlah": round(val, 2)})
+    return out
+
+
+@api_router.get("/gaji/presets")
+async def get_gaji_presets(user: UserOut = Depends(current_user)):
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    return {
+        "insentif": _normalize_gaji_presets(s.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF),
+        "potongan": _normalize_gaji_presets(s.get("gaji_preset_potongan"), DEFAULT_GAJI_PRESET_POTONGAN),
+    }
+
+
+@api_router.put("/gaji/presets")
+async def put_gaji_presets(body: dict, user: UserOut = Depends(current_user)):
+    if user.role not in GAJI_ROLES:
+        raise HTTPException(status_code=403, detail="Tidak berhak mengelola preset gaji")
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    updates = {}
+    if "insentif" in body:
+        updates["gaji_preset_insentif"] = _normalize_gaji_presets(body.get("insentif") or [], [])
+    if "potongan" in body:
+        updates["gaji_preset_potongan"] = _normalize_gaji_presets(body.get("potongan") or [], [])
+    if not updates:
+        raise HTTPException(status_code=400, detail="Data preset tidak boleh kosong")
+    await db.settings.update_one({"_id": "app"}, {"$set": updates}, upsert=True)
+    merged = {**s, **updates}
+    return {
+        "insentif": _normalize_gaji_presets(merged.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF),
+        "potongan": _normalize_gaji_presets(merged.get("gaji_preset_potongan"), DEFAULT_GAJI_PRESET_POTONGAN),
+    }
 
 
 def _status_code(status: str) -> str:

@@ -10,10 +10,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle, CalendarBlank, EnvelopeSimple, ArrowCounterClockwise } from "@phosphor-icons/react";
+import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle, CalendarBlank, EnvelopeSimple, ArrowCounterClockwise, Receipt, PlusCircle, MinusCircle } from "@phosphor-icons/react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import BulkGajiDialog from "@/components/BulkGajiDialog";
 import BulkBonusDialog from "@/components/BulkBonusDialog";
+import GajiPresetManager from "@/components/GajiPresetManager";
 import { Checkbox } from "@/components/ui/checkbox";
 
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
@@ -139,6 +141,7 @@ export default function GajiList() {
   const [selected, setSelected] = useState(new Set());
   const [approving, setApproving] = useState(false);
   const [sendingBulkEmail, setSendingBulkEmail] = useState(false);
+  const [activeTab, setActiveTab] = useState("slips");
 
   const load = async () => {
     const params = {};
@@ -202,33 +205,8 @@ export default function GajiList() {
     } finally { setSendingBulkEmail(false); }
   };
 
-  return (
-    <div className="p-8 lg:p-12 max-w-[1600px]">
-      <div className="flex items-start justify-between mb-8 flex-wrap gap-4">
-        <div>
-          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">
-            / 004 — {isOwnView ? "Slip Gaji Saya" : "Manajemen"}
-          </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">
-            {isOwnView ? "Slip Gaji Saya" : "Data Gaji & Bonus Pegawai"}
-          </h1>
-          <p className="text-slate-600 mt-2 tabular"><span className="font-mono text-sm">{filtered.length}</span> slip</p>
-        </div>
-        {isFinance && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <Button variant="outline" onClick={sendBulkEmail} disabled={sendingBulkEmail} className="rounded-sm border-slate-200 h-10" data-testid="bulk-email-gaji-btn">
-              <EnvelopeSimple size={16} weight="bold" className="mr-2 text-[#047857]" />
-              {sendingBulkEmail ? "Mengirim..." : "Kirim Email Approved"}
-            </Button>
-            <BulkBonusDialog onDone={load} />
-            <BulkGajiDialog onDone={load} />
-            <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
-              <Plus size={16} weight="bold" className="mr-2" /> Input Gaji / Bonus
-            </Button>
-          </div>
-        )}
-      </div>
-
+  const slipsContent = (
+    <>
       {(isFinance || canApprove) && <PayrollPeriodBar />}
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
@@ -369,6 +347,68 @@ export default function GajiList() {
           </Table>
         </div>
       </Card>
+    </>
+  );
+
+  return (
+    <div className="p-8 lg:p-12 max-w-[1600px]">
+      <div className="flex items-start justify-between mb-6 flex-wrap gap-4">
+        <div>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">
+            / 004 — {isOwnView ? "Slip Gaji Saya" : "Manajemen"}
+          </p>
+          <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">
+            {isOwnView ? "Slip Gaji Saya" : "Data Gaji & Bonus Pegawai"}
+          </h1>
+          <p className="text-slate-600 mt-2 tabular"><span className="font-mono text-sm">{filtered.length}</span> slip</p>
+        </div>
+        {isFinance && activeTab === "slips" && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button variant="outline" onClick={sendBulkEmail} disabled={sendingBulkEmail} className="rounded-sm border-slate-200 h-10" data-testid="bulk-email-gaji-btn">
+              <EnvelopeSimple size={16} weight="bold" className="mr-2 text-[#047857]" />
+              {sendingBulkEmail ? "Mengirim..." : "Kirim Email Approved"}
+            </Button>
+            <BulkBonusDialog onDone={load} />
+            <BulkGajiDialog onDone={load} />
+            <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
+              <Plus size={16} weight="bold" className="mr-2" /> Input Gaji / Bonus
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {(isFinance || canApprove) ? (
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+          <TabsList className="w-full justify-start bg-transparent border-b border-[#E4E4E7] rounded-none h-auto p-0 gap-0 overflow-x-auto mb-6">
+            <TabsTrigger
+              value="slips"
+              data-testid="tab-gaji-slips"
+              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+            >
+              <Receipt size={16} weight="bold" className="mr-2" /> Daftar Slip Gaji
+            </TabsTrigger>
+            <TabsTrigger
+              value="preset-insentif"
+              data-testid="tab-gaji-preset-insentif"
+              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+            >
+              <PlusCircle size={16} weight="bold" className="mr-2" /> Preset Gaji Tidak Tetap (Insentif)
+            </TabsTrigger>
+            <TabsTrigger
+              value="preset-potongan"
+              data-testid="tab-gaji-preset-potongan"
+              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+            >
+              <MinusCircle size={16} weight="bold" className="mr-2" /> Preset Potongan
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="slips">{slipsContent}</TabsContent>
+          <TabsContent value="preset-insentif"><GajiPresetManager kind="insentif" /></TabsContent>
+          <TabsContent value="preset-potongan"><GajiPresetManager kind="potongan" /></TabsContent>
+        </Tabs>
+      ) : (
+        slipsContent
+      )}
 
       <AlertDialog open={!!toDelete} onOpenChange={o => !o && setToDelete(null)}>
         <AlertDialogContent className="rounded-sm">

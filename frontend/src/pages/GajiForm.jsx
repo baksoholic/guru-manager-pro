@@ -13,17 +13,17 @@ import { toast } from "sonner";
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 
-const PRESET_PENDAPATAN = [
+const DEFAULT_PRESET_PENDAPATAN = [
   "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
   "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas",
   "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
   "Tunjangan Hari Raya",
-];
-const PRESET_POTONGAN = [
+].map((nama) => ({ nama, default_jumlah: 0 }));
+const DEFAULT_PRESET_POTONGAN = [
   "BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
   "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan",
   "Potongan Absensi", "Zakat/Infak",
-];
+].map((nama) => ({ nama, default_jumlah: 0 }));
 
 const emptyForm = {
   pegawai_id: "", bulan: new Date().getMonth() + 1, tahun: new Date().getFullYear(),
@@ -66,7 +66,13 @@ function Field({ label, children, required }) {
 function ComponentSection({ title, items, setItems, presets, testPrefix, colorClass }) {
   const [pick, setPick] = useState("");
 
-  const add = (name = "") => setItems([...items, { nama: name, jumlah: 0 }]);
+  const add = (presetOrName = "") => {
+    if (presetOrName && typeof presetOrName === "object") {
+      setItems([...items, { nama: presetOrName.nama || "", jumlah: parseFloat(presetOrName.default_jumlah) || 0 }]);
+    } else {
+      setItems([...items, { nama: presetOrName, jumlah: 0 }]);
+    }
+  };
   const remove = (i) => setItems(items.filter((_, idx) => idx !== i));
   const update = (i, k, v) => {
     const arr = [...items];
@@ -81,12 +87,24 @@ function ComponentSection({ title, items, setItems, presets, testPrefix, colorCl
       <div className="flex items-center justify-between">
         <p className={`text-[10px] font-mono tracking-[0.2em] uppercase ${colorClass}`}>{title}</p>
         <div className="flex items-center gap-2">
-          <Select value={pick} onValueChange={(v) => { add(v); setPick(""); }}>
-            <SelectTrigger className="rounded-sm h-8 text-xs w-52" data-testid={`${testPrefix}-preset`}>
+          <Select value={pick} onValueChange={(v) => {
+            const found = presets.find((p) => (typeof p === "string" ? p : p.nama) === v);
+            add(found || v);
+            setPick("");
+          }}>
+            <SelectTrigger className="rounded-sm h-8 text-xs w-56" data-testid={`${testPrefix}-preset`}>
               <SelectValue placeholder="Pilih dari preset..." />
             </SelectTrigger>
             <SelectContent>
-              {presets.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+              {presets.map((p) => {
+                const name = typeof p === "string" ? p : p.nama;
+                const defAmt = typeof p === "object" ? (parseFloat(p.default_jumlah) || 0) : 0;
+                return (
+                  <SelectItem key={name} value={name}>
+                    {defAmt > 0 ? `${name} (Rp ${rupiah(defAmt)})` : name}
+                  </SelectItem>
+                );
+              })}
             </SelectContent>
           </Select>
           <Button
@@ -153,12 +171,22 @@ export default function GajiForm() {
   const navigate = useNavigate();
   const [form, setForm] = useState(emptyForm);
   const [pegawai, setPegawai] = useState([]);
+  const [presets, setPresets] = useState({ insentif: DEFAULT_PRESET_PENDAPATAN, potongan: DEFAULT_PRESET_POTONGAN });
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     (async () => {
-      const { data } = await api.get("/employees");
+      const [{ data }, presetRes] = await Promise.all([
+        api.get("/employees"),
+        api.get("/gaji/presets").catch(() => ({ data: null })),
+      ]);
       setPegawai(data);
+      if (presetRes?.data) {
+        setPresets({
+          insentif: presetRes.data.insentif || DEFAULT_PRESET_PENDAPATAN,
+          potongan: presetRes.data.potongan || DEFAULT_PRESET_POTONGAN,
+        });
+      }
       if (isEdit) {
         const { data: g } = await api.get(`/gaji/${id}`);
         setForm({
@@ -355,10 +383,10 @@ export default function GajiForm() {
           {/* Pendapatan Dinamis */}
           <div className="pt-4 border-t border-slate-100">
             <ComponentSection
-              title="Pendapatan Lain (Tidak Tetap)"
+              title="Pendapatan Lain (Tidak Tetap / Insentif)"
               items={form.pendapatan_lain}
               setItems={(arr) => set("pendapatan_lain", arr)}
-              presets={PRESET_PENDAPATAN}
+              presets={presets.insentif}
               testPrefix="pendapatan"
               colorClass="text-[#047857]"
             />
@@ -383,7 +411,7 @@ export default function GajiForm() {
               title=""
               items={form.potongan}
               setItems={(arr) => set("potongan", arr)}
-              presets={PRESET_POTONGAN}
+              presets={presets.potongan}
               testPrefix="potongan"
               colorClass="text-[#DC2626]"
             />

@@ -8,10 +8,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { FloppyDisk, Plus, Trash, Sliders, PlusCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
-const PRESET_PENDAPATAN = ["Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
-  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas", "Honor Ekstrakurikuler"];
-const PRESET_POTONGAN = ["BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
-  "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan", "Zakat/Infak"];
+const DEFAULT_PRESET_PENDAPATAN = ["Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
+  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas", "Honor Ekstrakurikuler"].map((nama) => ({ nama, default_jumlah: 0 }));
+const DEFAULT_PRESET_POTONGAN = ["BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
+  "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan", "Zakat/Infak"].map((nama) => ({ nama, default_jumlah: 0 }));
 
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 
@@ -22,11 +22,22 @@ function DynamicList({ items, setItems, presets, testPrefix, color }) {
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <Select value={pick} onValueChange={v => { setItems([...items, { nama: v, jumlah: 0 }]); setPick(""); }}>
-          <SelectTrigger className="rounded-sm h-8 text-xs w-52" data-testid={`${testPrefix}-preset`}>
+        <Select value={pick} onValueChange={v => {
+          const found = presets.find((p) => (typeof p === "string" ? p : p.nama) === v);
+          const defAmt = typeof found === "object" ? (parseFloat(found.default_jumlah) || 0) : 0;
+          setItems([...items, { nama: v, jumlah: defAmt }]);
+          setPick("");
+        }}>
+          <SelectTrigger className="rounded-sm h-8 text-xs w-56" data-testid={`${testPrefix}-preset`}>
             <SelectValue placeholder="Pilih preset..." />
           </SelectTrigger>
-          <SelectContent>{presets.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
+          <SelectContent>
+            {presets.map((p) => {
+              const name = typeof p === "string" ? p : p.nama;
+              const defAmt = typeof p === "object" ? (parseFloat(p.default_jumlah) || 0) : 0;
+              return <SelectItem key={name} value={name}>{defAmt > 0 ? `${name} (Rp ${rupiah(defAmt)})` : name}</SelectItem>;
+            })}
+          </SelectContent>
         </Select>
         <Button size="sm" variant="outline" onClick={() => setItems([...items, { nama: "", jumlah: 0 }])} className="rounded-sm h-8 text-xs">
           <PlusCircle size={14} weight="bold" className="mr-1.5" /> Manual
@@ -58,6 +69,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
   const labelPokok = /PKWT|FREELANCE/i.test(status || "") ? "Tunjangan Pokok" : "Gaji Pokok";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [presets, setPresets] = useState({ insentif: DEFAULT_PRESET_PENDAPATAN, potongan: DEFAULT_PRESET_POTONGAN });
   const [tpl, setTpl] = useState({
     gaji_pokok: 0, tunjangan_tetap: 0,
     tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0,
@@ -68,7 +80,16 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
     if (!open) return;
     (async () => {
       try {
-        const { data } = await api.get(`/employees/${empId}/template`);
+        const [{ data }, presetRes] = await Promise.all([
+          api.get(`/employees/${empId}/template`),
+          api.get("/gaji/presets").catch(() => ({ data: null })),
+        ]);
+        if (presetRes?.data) {
+          setPresets({
+            insentif: presetRes.data.insentif || DEFAULT_PRESET_PENDAPATAN,
+            potongan: presetRes.data.potongan || DEFAULT_PRESET_POTONGAN,
+          });
+        }
         const jab = data.tunjangan_jabatan || 0;
         const kes = data.tunjangan_kesehatan || 0;
         const kel = data.tunjangan_keluarga || 0;
@@ -159,13 +180,13 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
           </div>
 
           <div>
-            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-2 pb-1 border-b border-[#047857]">Pendapatan Lain</p>
-            <DynamicList items={tpl.pendapatan_lain} setItems={arr => setTpl(t => ({ ...t, pendapatan_lain: arr }))} presets={PRESET_PENDAPATAN} testPrefix="tpl-pend" color="text-slate-900" />
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-2 pb-1 border-b border-[#047857]">Pendapatan Lain (Tidak Tetap / Insentif)</p>
+            <DynamicList items={tpl.pendapatan_lain} setItems={arr => setTpl(t => ({ ...t, pendapatan_lain: arr }))} presets={presets.insentif} testPrefix="tpl-pend" color="text-slate-900" />
           </div>
 
           <div>
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#DC2626] mb-2 pb-1 border-b border-[#DC2626]">Potongan</p>
-            <DynamicList items={tpl.potongan} setItems={arr => setTpl(t => ({ ...t, potongan: arr }))} presets={PRESET_POTONGAN} testPrefix="tpl-pot" color="text-[#DC2626]" />
+            <DynamicList items={tpl.potongan} setItems={arr => setTpl(t => ({ ...t, potongan: arr }))} presets={presets.potongan} testPrefix="tpl-pot" color="text-[#DC2626]" />
           </div>
         </div>
 
