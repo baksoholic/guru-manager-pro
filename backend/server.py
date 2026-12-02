@@ -496,6 +496,8 @@ class UserOut(BaseModel):
     employee_id: Optional[str] = ""
     email_verified: bool = False
     totp_enabled: bool = False
+    must_change_password: bool = False
+    must_verify_email: bool = False
 
 
 class GajiTemplate(BaseModel):
@@ -697,6 +699,8 @@ def _sanitize_user(u: dict) -> dict:
         res.pop(k, None)
     res.setdefault("email_verified", False)
     res.setdefault("totp_enabled", False)
+    res.setdefault("must_change_password", False)
+    res.setdefault("must_verify_email", False)
     return res
 
 
@@ -731,7 +735,9 @@ async def _send_verification_otp(user_doc: dict) -> str:
 </td></tr>
 <tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Email otomatis dari {escape(inst_name)}.</td></tr>
 </table></td></tr></table>'''
-    await send_email(to=user_doc["email"], subject=f"Kode Verifikasi Email — {inst_name}", html=html)
+    sent_res = await send_email(to=user_doc["email"], subject=f"Kode Verifikasi Email — {inst_name}", html=html)
+    if sent_res is None:
+        raise HTTPException(status_code=400, detail="Gagal mengirim kode OTP verifikasi ke email. Periksa pengaturan SMTP terlebih dahulu.")
     return code
 
 
@@ -850,11 +856,30 @@ async def password_login(body: dict, request: Request, response: Response):
 
     st = await db.settings.find_one({"_id": "app"}) or {}
     req_verif = bool(st.get("require_email_verification", False))
-    is_system_exempt = u.get("is_demo") or u.get("email") == ADMIN_EMAIL.strip().lower()
-    if req_verif and not u.get("email_verified") and not is_system_exempt and await _email_configured():
+    is_system_exempt = bool(u.get("is_demo") or u.get("is_primary_admin"))
+    need_email_verif = (req_verif or bool(u.get("must_verify_email"))) and not u.get("email_verified") and not is_system_exempt
+    if need_email_verif:
+        if not await _email_configured():
+            raise HTTPException(status_code=400, detail="Verifikasi email diperlukan pada login pertama, tetapi SMTP belum dikonfigurasi oleh Admin.")
         await _send_verification_otp(u)
         ctok = await _create_auth_challenge(u["user_id"], "verify_email")
-        return {"challenge": "email_verification", "requires_email_verification": True, "challenge_token": ctok, "email": u["email"]}
+        return {
+            "challenge": "email_verification",
+            "requires_email_verification": True,
+            "challenge_token": ctok,
+            "email": u["email"],
+            "message": f"Langkah 1: masukkan kode OTP 6 digit yang dikirim ke {u['email']}.",
+        }
+
+    if u.get("must_change_password"):
+        ctok = await _create_auth_challenge(u["user_id"], "change_password")
+        return {
+            "challenge": "change_password",
+            "requires_password_change": True,
+            "challenge_token": ctok,
+            "email": u["email"],
+            "message": "Login pertama: demi keamanan, Anda wajib mengganti kata sandi standar terlebih dahulu.",
+        }
 
     if u.get("totp_enabled") and u.get("totp_secret"):
         ctok = await _create_auth_challenge(u["user_id"], "2fa")
@@ -877,13 +902,77 @@ async def verify_login_email(body: dict, request: Request, response: Response):
     await db.auth_challenges.delete_one({"token": ctok})
     await db.users.update_one(
         {"user_id": u["user_id"]},
-        {"$set": {"email_verified": True, "email_verification_code": "", "email_verification_expires": ""}}
+        {"$set": {"email_verified": True, "must_verify_email": False, "email_verification_code": "", "email_verification_expires": ""}}
     )
     u["email_verified"] = True
+    u["must_verify_email"] = False
+    if u.get("must_change_password"):
+        ctok_pwd = await _create_auth_challenge(u["user_id"], "change_password")
+        return {
+            "challenge": "change_password",
+            "requires_password_change": True,
+            "challenge_token": ctok_pwd,
+            "email": u["email"],
+            "message": "Email terverifikasi! Sekarang buat kata sandi baru Anda (wajib).",
+        }
     if u.get("totp_enabled") and u.get("totp_secret"):
         ctok2 = await _create_auth_challenge(u["user_id"], "2fa")
         return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok2, "email": u["email"]}
     return await _issue_login_session(u, request, response)
+
+
+@api_router.post("/auth/login/change-password")
+async def forced_change_password(body: dict, request: Request, response: Response):
+    ctok = (body.get("challenge_token") or "").strip()
+    new_pwd = (body.get("new_password") or "").strip()
+    confirm_pwd = body.get("confirm_password")
+    u = await _pop_valid_challenge(ctok, "change_password")
+    if len(new_pwd) < 6:
+        raise HTTPException(status_code=400, detail="Kata sandi baru minimal 6 karakter")
+    if confirm_pwd is not None and str(confirm_pwd).strip() != new_pwd:
+        raise HTTPException(status_code=400, detail="Konfirmasi kata sandi tidak cocok")
+    if u.get("password_hash") and bcrypt.checkpw(new_pwd.encode(), u["password_hash"].encode()):
+        raise HTTPException(status_code=400, detail="Kata sandi baru tidak boleh sama dengan kata sandi standar sebelumnya")
+
+    pwd_hash = bcrypt.hashpw(new_pwd.encode(), bcrypt.gensalt()).decode()
+    await db.auth_challenges.delete_one({"token": ctok})
+    await db.users.update_one(
+        {"user_id": u["user_id"]},
+        {"$set": {
+            "password_hash": pwd_hash,
+            "must_change_password": False,
+            "password_changed_at": datetime.now(timezone.utc).isoformat(),
+        }}
+    )
+    u["must_change_password"] = False
+    if u.get("totp_enabled") and u.get("totp_secret"):
+        ctok2 = await _create_auth_challenge(u["user_id"], "2fa")
+        return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok2, "email": u["email"]}
+    return await _issue_login_session(u, request, response)
+
+
+@api_router.post("/auth/change-password")
+async def self_change_password(body: dict, user: UserOut = Depends(current_user)):
+    new_pwd = (body.get("new_password") or "").strip()
+    cur_pwd = (body.get("current_password") or "").strip()
+    if len(new_pwd) < 6:
+        raise HTTPException(status_code=400, detail="Kata sandi baru minimal 6 karakter")
+    u = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    if not u:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+    if u.get("password_hash"):
+        if not cur_pwd or not bcrypt.checkpw(cur_pwd.encode(), u["password_hash"].encode()):
+            raise HTTPException(status_code=400, detail="Kata sandi saat ini tidak sesuai")
+    pwd_hash = bcrypt.hashpw(new_pwd.encode(), bcrypt.gensalt()).decode()
+    await db.users.update_one(
+        {"user_id": user.user_id},
+        {"$set": {
+            "password_hash": pwd_hash,
+            "must_change_password": False,
+            "password_changed_at": datetime.now(timezone.utc).isoformat(),
+        }}
+    )
+    return {"ok": True}
 
 
 @api_router.post("/auth/login/resend-verification")
@@ -1010,30 +1099,38 @@ async def seed_initial_admin():
     if not ADMIN_EMAIL or not ADMIN_PASSWORD:
         return
     clean_email = ADMIN_EMAIL.strip().lower()
-    existing = await db.users.find_one({"email": clean_email})
-    if not existing:
-        admin_user_id = f"user_{uuid.uuid4().hex[:12]}"
-        await db.users.insert_one({
-            "user_id": admin_user_id,
-            "email": clean_email,
-            "name": ADMIN_NAME,
-            "picture": "",
-            "role": "kabid_sdm",  # Super Admin with full master, payroll, and employee access
-            "employee_id": "",
-            "is_demo": False,
-            "password_hash": bcrypt.hashpw(ADMIN_PASSWORD.encode(), bcrypt.gensalt()).decode(),
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-        logger.info(f"Super Admin initialized: {clean_email}")
-    else:
+    existing_by_email = await db.users.find_one({"email": clean_email})
+    if existing_by_email:
         updates = {}
-        if existing.get("role") != "kabid_sdm":
+        if existing_by_email.get("role") != "kabid_sdm":
             updates["role"] = "kabid_sdm"
-        if not existing.get("password_hash") or os.environ.get("RESET_ADMIN_PASSWORD", "").lower() in ("1", "true", "yes"):
+        if not existing_by_email.get("password_hash") or os.environ.get("RESET_ADMIN_PASSWORD", "").lower() in ("1", "true", "yes"):
             updates["password_hash"] = bcrypt.hashpw(ADMIN_PASSWORD.encode(), bcrypt.gensalt()).decode()
         if updates:
             await db.users.update_one({"email": clean_email}, {"$set": updates})
             logger.info(f"Super Admin synced: {clean_email}")
+        return
+
+    # If any non-demo Kabid SDM / primary admin already exists (e.g., admin email was renamed), never recreate default ADMIN_EMAIL
+    has_kabid_sdm = await db.users.find_one({"$or": [{"is_primary_admin": True}, {"role": "kabid_sdm", "is_demo": {"$ne": True}}]})
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    if has_kabid_sdm or st.get("initial_admin_renamed"):
+        return
+
+    admin_user_id = f"user_{uuid.uuid4().hex[:12]}"
+    await db.users.insert_one({
+        "user_id": admin_user_id,
+        "email": clean_email,
+        "name": ADMIN_NAME,
+        "picture": "",
+        "role": "kabid_sdm",  # Super Admin with full master, payroll, and employee access
+        "employee_id": "",
+        "is_demo": False,
+        "is_primary_admin": True,
+        "password_hash": bcrypt.hashpw(ADMIN_PASSWORD.encode(), bcrypt.gensalt()).decode(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    logger.info(f"Super Admin initialized: {clean_email}")
 
 
 # Demo accounts per role: (email, name, role, employee name to link)
@@ -1078,6 +1175,8 @@ class UserCreate(BaseModel):
     password: str
     role: Literal["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] = "viewer"
     employee_id: Optional[str] = ""
+    must_change_password: bool = False
+    must_verify_email: bool = False
 
 
 @api_router.get("/users")
@@ -1104,7 +1203,7 @@ async def admin_reset_2fa(user_id: str, user: UserOut = Depends(require_superadm
 async def admin_verify_user_email(user_id: str, user: UserOut = Depends(require_superadmin)):
     res = await db.users.update_one(
         {"user_id": user_id},
-        {"$set": {"email_verified": True, "email_verification_code": "", "email_verification_expires": ""}}
+        {"$set": {"email_verified": True, "must_verify_email": False, "email_verification_code": "", "email_verification_expires": ""}}
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
@@ -1114,8 +1213,8 @@ async def admin_verify_user_email(user_id: str, user: UserOut = Depends(require_
 @api_router.post("/users")
 async def create_user(body: UserCreate, user: UserOut = Depends(require_superadmin)):
     clean_email = body.email.strip().lower()
-    if not clean_email or "@" not in clean_email:
-        raise HTTPException(status_code=400, detail="Format email tidak valid")
+    if not clean_email or "@" not in clean_email or " " in clean_email:
+        raise HTTPException(status_code=400, detail="Format email tidak valid atau mengandung spasi")
     if len(body.password.strip()) < 6:
         raise HTTPException(status_code=400, detail="Kata sandi minimal 6 karakter")
     if not body.name.strip():
@@ -1140,12 +1239,95 @@ async def create_user(body: UserCreate, user: UserOut = Depends(require_superadm
         "role": body.role,
         "employee_id": body.employee_id or "",
         "password_hash": pwd_hash,
+        "email_verified": False,
+        "must_verify_email": bool(body.must_verify_email),
+        "must_change_password": bool(body.must_change_password),
+        "totp_enabled": False,
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.users.insert_one(new_user)
     new_user.pop("password_hash", None)
     new_user.pop("_id", None)
     return new_user
+
+
+@api_router.post("/users/bulk-employees")
+async def bulk_create_employee_users(body: dict, user: UserOut = Depends(require_superadmin)):
+    """Create user accounts in bulk from employee records using their email and a standard initial password."""
+    default_pwd = (body.get("default_password") or "").strip()
+    if len(default_pwd) < 6:
+        raise HTTPException(status_code=400, detail="Kata sandi standar minimal 6 karakter")
+    role = (body.get("role") or "pegawai").strip()
+    if role not in ("pegawai", "admin", "keuangan", "kabid_keuangan", "viewer"):
+        raise HTTPException(status_code=400, detail="Role tidak valid untuk pembuatan massal")
+
+    unit_filter = (body.get("unit") or "").strip()
+    status_filter = (body.get("status_kepegawaian") or "").strip()
+    include_resigned = bool(body.get("include_resigned", False))
+    must_change = bool(body.get("must_change_password", True))
+    must_verify = bool(body.get("must_verify_email", True))
+    selected_ids = set(body.get("employee_ids") or [])
+
+    emp_q: dict = {}
+    if not include_resigned:
+        emp_q["status_aktif"] = {"$ne": "resign"}
+    if unit_filter:
+        emp_q["unit"] = unit_filter
+    if status_filter:
+        emp_q["status_kepegawaian"] = status_filter
+    if selected_ids:
+        emp_q["id"] = {"$in": list(selected_ids)}
+
+    emps = await db.employees.find(emp_q, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "email": 1, "unit": 1}).sort("nama", 1).to_list(5000)
+    existing_users = await db.users.find({}, {"_id": 0, "email": 1, "employee_id": 1}).to_list(10000)
+    used_emails = {(u.get("email") or "").strip().lower() for u in existing_users if u.get("email")}
+    linked_emp_ids = {u.get("employee_id") for u in existing_users if u.get("employee_id")}
+
+    pwd_hash = bcrypt.hashpw(default_pwd.encode(), bcrypt.gensalt()).decode()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    created_users = []
+    skipped_no_email = []
+    skipped_existing = 0
+
+    for emp in emps:
+        if emp["id"] in linked_emp_ids:
+            skipped_existing += 1
+            continue
+        raw_email = (emp.get("email") or "").strip().lower()
+        if not raw_email or "@" not in raw_email or " " in raw_email:
+            skipped_no_email.append({"id": emp["id"], "nama": emp.get("nama", "-"), "nip": emp.get("nip", "-")})
+            continue
+        if raw_email in used_emails:
+            skipped_existing += 1
+            continue
+
+        new_doc = {
+            "user_id": f"user_{uuid.uuid4().hex[:12]}",
+            "email": raw_email,
+            "name": (emp.get("nama") or raw_email.split("@")[0]).strip(),
+            "picture": "",
+            "role": role,
+            "employee_id": emp["id"],
+            "password_hash": pwd_hash,
+            "email_verified": False,
+            "must_verify_email": must_verify,
+            "must_change_password": must_change,
+            "totp_enabled": False,
+            "created_at": now_iso,
+        }
+        await db.users.insert_one(new_doc)
+        used_emails.add(raw_email)
+        linked_emp_ids.add(emp["id"])
+        created_users.append({"user_id": new_doc["user_id"], "name": new_doc["name"], "email": raw_email})
+
+    return {
+        "created": len(created_users),
+        "created_users": created_users[:100],
+        "skipped_existing": skipped_existing,
+        "skipped_no_email_count": len(skipped_no_email),
+        "skipped_no_email": skipped_no_email[:50],
+        "smtp_configured": await _email_configured(),
+    }
 
 
 @api_router.delete("/users/{user_id}")
@@ -1157,8 +1339,13 @@ async def delete_user(user_id: str, user: UserOut = Depends(require_superadmin))
     if not target:
         raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
 
-    if target.get("email") == ADMIN_EMAIL.strip().lower():
-        raise HTTPException(status_code=400, detail="Akun administrator utama sistem tidak dapat dihapus")
+    if target.get("role") == "kabid_sdm" and not target.get("is_demo"):
+        remaining = await db.users.count_documents({"role": "kabid_sdm", "is_demo": {"$ne": True}, "user_id": {"$ne": user_id}})
+        if remaining == 0:
+            raise HTTPException(status_code=400, detail="Minimal harus tersisa satu akun Kabid SDM aktif di sistem")
+
+    if (target.get("email") or "").strip().lower() == ADMIN_EMAIL.strip().lower() or target.get("is_primary_admin"):
+        await db.settings.update_one({"_id": "app"}, {"$set": {"initial_admin_renamed": True}}, upsert=True)
 
     await db.users.delete_one({"user_id": user_id})
     await db.user_sessions.delete_many({"user_id": user_id})
@@ -1176,7 +1363,10 @@ async def reset_user_password(user_id: str, body: dict, user: UserOut = Depends(
         raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
 
     pwd_hash = bcrypt.hashpw(new_pwd.encode(), bcrypt.gensalt()).decode()
-    await db.users.update_one({"user_id": user_id}, {"$set": {"password_hash": pwd_hash}})
+    updates = {"password_hash": pwd_hash}
+    if "must_change_password" in body:
+        updates["must_change_password"] = bool(body["must_change_password"])
+    await db.users.update_one({"user_id": user_id}, {"$set": updates})
     return {"ok": True}
 
 
@@ -1190,8 +1380,8 @@ async def update_user_profile(user_id: str, body: dict, user: UserOut = Depends(
     clean_email = (body.get("email") if "email" in body else target.get("email", "")).strip().lower()
     clean_name = (body.get("name") if "name" in body else target.get("name", "")).strip()
 
-    if not clean_email or "@" not in clean_email:
-        raise HTTPException(status_code=400, detail="Format email tidak valid")
+    if not clean_email or "@" not in clean_email or " " in clean_email:
+        raise HTTPException(status_code=400, detail="Format email tidak valid atau mengandung spasi")
     if not clean_name:
         raise HTTPException(status_code=400, detail="Nama lengkap pengguna wajib diisi")
 
@@ -1199,10 +1389,14 @@ async def update_user_profile(user_id: str, body: dict, user: UserOut = Depends(
     if conflict:
         raise HTTPException(status_code=400, detail="Email ini sudah digunakan oleh akun pengguna lain")
 
-    email_changed = clean_email != (target.get("email") or "").strip().lower()
+    old_email = (target.get("email") or "").strip().lower()
+    email_changed = clean_email != old_email
     updates = {"email": clean_email, "name": clean_name}
     if email_changed:
         updates["email_verified"] = False
+        if old_email == ADMIN_EMAIL.strip().lower() or target.get("is_primary_admin"):
+            updates["is_primary_admin"] = True
+            await db.settings.update_one({"_id": "app"}, {"$set": {"initial_admin_renamed": True}}, upsert=True)
     await db.users.update_one(
         {"user_id": user_id},
         {"$set": updates}

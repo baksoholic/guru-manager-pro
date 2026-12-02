@@ -29,6 +29,10 @@ export default function SecurityPage() {
   const [disableForm, setDisableForm] = useState({ password: "", code: "" });
   const [busyDisable, setBusyDisable] = useState(false);
 
+  // Self-service password change state
+  const [pwdForm, setPwdForm] = useState({ current_password: "", new_password: "", confirm_password: "" });
+  const [busyPwd, setBusyPwd] = useState(false);
+
   const load = async () => {
     setLoading(true);
     try {
@@ -136,6 +140,30 @@ export default function SecurityPage() {
       toast.success(`${label} disalin ke clipboard`);
     } catch {
       toast.error("Gagal menyalin");
+    }
+  };
+
+  const changeSelfPassword = async (e) => {
+    e.preventDefault();
+    if (pwdForm.new_password.length < 6) {
+      return toast.error("Kata sandi baru minimal 6 karakter");
+    }
+    if (pwdForm.new_password !== pwdForm.confirm_password) {
+      return toast.error("Konfirmasi kata sandi baru tidak cocok");
+    }
+    setBusyPwd(true);
+    try {
+      await api.post("/auth/change-password", {
+        current_password: pwdForm.current_password,
+        new_password: pwdForm.new_password,
+      });
+      toast.success("Kata sandi akun berhasil diperbarui");
+      setPwdForm({ current_password: "", new_password: "", confirm_password: "" });
+      await load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal mengubah kata sandi");
+    } finally {
+      setBusyPwd(false);
     }
   };
 
@@ -395,6 +423,64 @@ export default function SecurityPage() {
                 </div>
               </form>
             )}
+          </Card>
+
+          {/* 3. Ubah Kata Sandi Akun */}
+          <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+            <div className="flex items-start gap-3 mb-4">
+              <div className="h-10 w-10 rounded-sm bg-emerald-50 text-[#047857] flex items-center justify-center shrink-0">
+                <Key size={20} weight="bold" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">Ubah Kata Sandi Akun</h2>
+                <p className="text-sm text-slate-600 mt-0.5">
+                  {sec?.has_password
+                    ? "Perbarui kata sandi akun Anda secara berkala demi keamanan."
+                    : "Akun Anda belum memiliki kata sandi lokal (login via Google). Anda dapat membuat kata sandi lokal di sini."}
+                </p>
+              </div>
+            </div>
+            <form onSubmit={changeSelfPassword} className="grid sm:grid-cols-3 gap-3 items-end">
+              {sec?.has_password && (
+                <div>
+                  <Label className="text-xs text-slate-600 block mb-1">Kata Sandi Saat Ini</Label>
+                  <Input
+                    type="password"
+                    required
+                    value={pwdForm.current_password}
+                    onChange={(e) => setPwdForm({ ...pwdForm, current_password: e.target.value })}
+                    className="rounded-sm"
+                  />
+                </div>
+              )}
+              <div>
+                <Label className="text-xs text-slate-600 block mb-1">Kata Sandi Baru (min. 6)</Label>
+                <Input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwdForm.new_password}
+                  onChange={(e) => setPwdForm({ ...pwdForm, new_password: e.target.value })}
+                  className="rounded-sm"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-slate-600 block mb-1">Ulangi Kata Sandi Baru</Label>
+                <Input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwdForm.confirm_password}
+                  onChange={(e) => setPwdForm({ ...pwdForm, confirm_password: e.target.value })}
+                  className="rounded-sm"
+                />
+              </div>
+              <div className="sm:col-span-3 pt-1">
+                <Button type="submit" disabled={busyPwd} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
+                  {busyPwd ? "Menyimpan..." : "Simpan Kata Sandi Baru"}
+                </Button>
+              </div>
+            </form>
           </Card>
         </div>
       )}

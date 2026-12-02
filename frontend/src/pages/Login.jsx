@@ -6,7 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { useSettings, logoUrl } from "@/context/SettingsContext";
 import { Button } from "@/components/ui/button";
-import { GoogleLogo, ArrowRight, Buildings, ShieldCheck, EnvelopeSimple, ArrowLeft } from "@phosphor-icons/react";
+import { GoogleLogo, ArrowRight, Buildings, ShieldCheck, EnvelopeSimple, ArrowLeft, Key } from "@phosphor-icons/react";
 
 const DEFAULT_BG =
   "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?crop=entropy&cs=srgb&fm=jpg&w=1920&q=85";
@@ -19,12 +19,13 @@ export default function Login() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // Challenge steps: "credentials" | "verify_email" | "2fa"
+  // Challenge steps: "credentials" | "verify_email" | "change_password" | "2fa"
   const [step, setStep] = useState("credentials");
   const [challengeToken, setChallengeToken] = useState("");
   const [challengeEmail, setChallengeEmail] = useState("");
   const [challengeInfo, setChallengeInfo] = useState("");
   const [otpCode, setOtpCode] = useState("");
+  const [newPwd, setNewPwd] = useState({ password: "", confirm: "" });
   const gsiBtnRef = useRef(null);
 
   const instName = settings?.institution_name || "HRMS YPI Tunas Harapan Ilahi";
@@ -44,6 +45,15 @@ export default function Login() {
       setOtpCode("");
       setErr("");
       setStep("verify_email");
+      return;
+    }
+    if (data?.challenge === "change_password" || data?.requires_password_change) {
+      setChallengeToken(data.challenge_token || "");
+      setChallengeEmail(data.email || "");
+      setChallengeInfo(data.message || "Login pertama: Anda wajib mengganti kata sandi standar dengan kata sandi pribadi baru.");
+      setNewPwd({ password: "", confirm: "" });
+      setErr("");
+      setStep("change_password");
       return;
     }
     if (data?.challenge === "2fa" || data?.requires_2fa) {
@@ -130,10 +140,36 @@ export default function Login() {
     }
   };
 
+  const changePasswordStep = async (e) => {
+    e.preventDefault();
+    setErr("");
+    if (newPwd.password.length < 6) {
+      return setErr("Kata sandi baru minimal 6 karakter.");
+    }
+    if (newPwd.password !== newPwd.confirm) {
+      return setErr("Konfirmasi kata sandi baru tidak cocok.");
+    }
+    setBusy(true);
+    try {
+      const { data } = await api.post("/auth/login/change-password", {
+        challenge_token: challengeToken,
+        new_password: newPwd.password,
+        confirm_password: newPwd.confirm,
+      });
+      handleAuthResponse(data);
+    } catch (ex) {
+      const d = ex.response?.data?.detail;
+      setErr(typeof d === "string" ? d : "Gagal memperbarui kata sandi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const resetToCredentials = () => {
     setStep("credentials");
     setChallengeToken("");
     setOtpCode("");
+    setNewPwd({ password: "", confirm: "" });
     setErr("");
     setChallengeInfo("");
   };
@@ -268,10 +304,22 @@ export default function Login() {
           </div>
 
           <p className="text-xs tracking-[0.25em] uppercase font-mono text-[#047857] font-semibold mb-2">
-            {step === "credentials" ? "Masuk / Sign In" : step === "verify_email" ? "Verifikasi Email" : "Autentikasi 2FA"}
+            {step === "credentials"
+              ? "Masuk / Sign In"
+              : step === "verify_email"
+              ? "Verifikasi Email"
+              : step === "change_password"
+              ? "Ganti Kata Sandi Wajib"
+              : "Autentikasi 2FA"}
           </p>
           <h2 className="font-display text-3xl font-black tracking-tight text-slate-900 mb-2">
-            {step === "credentials" ? "Selamat datang." : step === "verify_email" ? "Cek Email Anda." : "Kode Keamanan."}
+            {step === "credentials"
+              ? "Selamat datang."
+              : step === "verify_email"
+              ? "Cek Email Anda."
+              : step === "change_password"
+              ? "Buat Sandi Baru."
+              : "Kode Keamanan."}
           </h2>
           <p className="text-slate-600 mb-6 leading-relaxed text-sm">
             {step === "credentials"
@@ -380,6 +428,56 @@ export default function Login() {
                   <ArrowLeft size={12} /> Kembali ke login
                 </button>
               </div>
+            </form>
+          )}
+
+          {step === "change_password" && (
+            <form onSubmit={changePasswordStep} className="space-y-4" data-testid="force-change-password-form">
+              <div className="p-3 rounded-sm bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                Akun: <strong className="font-mono">{challengeEmail}</strong>
+              </div>
+              <div>
+                <Label className="text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5 block font-mono flex items-center gap-1.5">
+                  <Key size={14} weight="bold" className="text-[#047857]" /> Kata Sandi Baru (Min. 6 Karakter)
+                </Label>
+                <Input
+                  data-testid="force-new-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoFocus
+                  value={newPwd.password}
+                  onChange={(e) => setNewPwd({ ...newPwd, password: e.target.value })}
+                  placeholder="••••••••"
+                  className="rounded-sm h-11 border-slate-300 focus-visible:ring-[#047857]"
+                />
+              </div>
+              <div>
+                <Label className="text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5 block font-mono">
+                  Ulangi Kata Sandi Baru
+                </Label>
+                <Input
+                  data-testid="force-confirm-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPwd.confirm}
+                  onChange={(e) => setNewPwd({ ...newPwd, confirm: e.target.value })}
+                  placeholder="••••••••"
+                  className="rounded-sm h-11 border-slate-300 focus-visible:ring-[#047857]"
+                />
+              </div>
+              {err && (
+                <div className="p-3 rounded-sm bg-red-50 border border-red-200">
+                  <p className="text-xs text-red-600 font-medium">{err}</p>
+                </div>
+              )}
+              <Button type="submit" disabled={busy} className="w-full h-11 rounded-sm bg-[#047857] hover:bg-[#065F46] text-white font-medium text-sm">
+                {busy ? "Menyimpan..." : "Simpan Kata Sandi & Masuk"}
+              </Button>
+              <button type="button" onClick={resetToCredentials} className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1">
+                <ArrowLeft size={12} /> Kembali ke login
+              </button>
             </form>
           )}
 

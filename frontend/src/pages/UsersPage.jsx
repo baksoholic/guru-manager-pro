@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Plus, Trash, Key, MagnifyingGlass, UserPlus, ShieldCheck, PencilSimple, EnvelopeSimple, ArrowCounterClockwise } from "@phosphor-icons/react";
+import { Plus, Trash, Key, MagnifyingGlass, UserPlus, ShieldCheck, PencilSimple, EnvelopeSimple, ArrowCounterClockwise, UsersThree } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const ROLE_LABEL = {
@@ -36,6 +36,18 @@ const INITIAL_NEW_USER = {
   password: "",
   role: "pegawai",
   employee_id: "",
+  must_change_password: true,
+  must_verify_email: false,
+};
+
+const INITIAL_BULK = {
+  default_password: "",
+  role: "pegawai",
+  unit: "all",
+  status_kepegawaian: "all",
+  must_change_password: true,
+  must_verify_email: true,
+  include_resigned: false,
 };
 
 export default function UsersPage() {
@@ -62,11 +74,23 @@ export default function UsersPage() {
   const [newPassword, setNewPassword] = useState("");
   const [busyReset, setBusyReset] = useState(false);
 
+  // Dialog Buat Akun Pegawai Massal (Bulk)
+  const [openBulk, setOpenBulk] = useState(false);
+  const [bulkForm, setBulkForm] = useState(INITIAL_BULK);
+  const [busyBulk, setBusyBulk] = useState(false);
+  const [bulkResult, setBulkResult] = useState(null);
+  const [smtpConfigured, setSmtpConfigured] = useState(true);
+
   const load = async () => {
     try {
-      const [{ data: u }, { data: e }] = await Promise.all([api.get("/users"), api.get("/employees")]);
+      const [{ data: u }, { data: e }, { data: st }] = await Promise.all([
+        api.get("/users"),
+        api.get("/employees"),
+        api.get("/settings").catch(() => ({ data: { smtp_configured: true } })),
+      ]);
       setUsers(u);
       setPegawai(e);
+      setSmtpConfigured(Boolean(st?.smtp_configured));
     } catch {
       toast.error("Gagal memuat data pengguna");
     }
@@ -187,6 +211,49 @@ export default function UsersPage() {
     }
   };
 
+  const handleBulkCreate = async (e) => {
+    e.preventDefault();
+    if (!bulkForm.default_password || bulkForm.default_password.trim().length < 6) {
+      return toast.error("Kata sandi standar minimal 6 karakter");
+    }
+    setBusyBulk(true);
+    setBulkResult(null);
+    try {
+      const { data } = await api.post("/users/bulk-employees", {
+        ...bulkForm,
+        unit: bulkForm.unit === "all" ? "" : bulkForm.unit,
+        status_kepegawaian: bulkForm.status_kepegawaian === "all" ? "" : bulkForm.status_kepegawaian,
+      });
+      setBulkResult(data);
+      toast.success(`${data.created} akun pegawai berhasil dibuat`);
+      await load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Gagal membuat akun pegawai massal");
+    } finally {
+      setBusyBulk(false);
+    }
+  };
+
+  const unitsList = Array.from(new Set(pegawai.map((p) => p.unit).filter(Boolean))).sort();
+  const statusList = Array.from(new Set(pegawai.map((p) => p.status_kepegawaian).filter(Boolean))).sort();
+  const usedEmailSet = new Set(users.map((u) => (u.email || "").trim().toLowerCase()).filter(Boolean));
+  const linkedEmpSet = new Set(users.map((u) => u.employee_id).filter(Boolean));
+  const bulkCandidates = pegawai.filter((p) => {
+    if (!bulkForm.include_resigned && p.status_aktif === "resign") return false;
+    if (bulkForm.unit !== "all" && p.unit !== bulkForm.unit) return false;
+    if (bulkForm.status_kepegawaian !== "all" && p.status_kepegawaian !== bulkForm.status_kepegawaian) return false;
+    return true;
+  });
+  const bulkReady = bulkCandidates.filter((p) => {
+    const em = (p.email || "").trim().toLowerCase();
+    return em.includes("@") && !em.includes(" ") && !linkedEmpSet.has(p.id) && !usedEmailSet.has(em);
+  });
+  const bulkMissingEmail = bulkCandidates.filter((p) => {
+    const em = (p.email || "").trim().toLowerCase();
+    return (!em || !em.includes("@") || em.includes(" ")) && !linkedEmpSet.has(p.id);
+  });
+  const bulkAlreadyExists = bulkCandidates.length - bulkReady.length - bulkMissingEmail.length;
+
   const filteredUsers = users.filter((u) => {
     const q = search.toLowerCase();
     const matchQuery = (u.name || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q);
@@ -204,16 +271,31 @@ export default function UsersPage() {
             Tambah pengguna baru, atur hak akses/role, tautkan ke data pegawai, atau hapus akun pengguna.
           </p>
         </div>
-        <Button
-          onClick={() => {
-            setNewUser(INITIAL_NEW_USER);
-            setOpenCreate(true);
-          }}
-          className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white self-start sm:self-auto h-10 px-4"
-          data-testid="add-user-btn"
-        >
-          <UserPlus size={16} weight="bold" className="mr-2" /> Tambah Pengguna
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setBulkForm(INITIAL_BULK);
+              setBulkResult(null);
+              setOpenBulk(true);
+            }}
+            className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10 px-4"
+            data-testid="bulk-users-btn"
+          >
+            <UsersThree size={16} weight="bold" className="mr-2" /> Buat Akun Pegawai (Bulk)
+          </Button>
+          <Button
+            onClick={() => {
+              setNewUser(INITIAL_NEW_USER);
+              setOpenCreate(true);
+            }}
+            className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-10 px-4"
+            data-testid="add-user-btn"
+          >
+            <UserPlus size={16} weight="bold" className="mr-2" /> Tambah Pengguna
+          </Button>
+        </div>
       </div>
 
       {/* Filter & Search Bar */}
@@ -289,6 +371,11 @@ export default function UsersPage() {
                     {u.totp_enabled && (
                       <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-purple-50 text-purple-700 border border-purple-200 font-medium flex items-center gap-1">
                         <ShieldCheck size={11} weight="bold" /> 2FA
+                      </span>
+                    )}
+                    {u.must_change_password && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-orange-50 text-orange-700 border border-orange-200 font-medium">
+                        Wajib Ganti Sandi
                       </span>
                     )}
                   </div>
@@ -538,6 +625,27 @@ export default function UsersPage() {
               </div>
             </div>
 
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(newUser.must_change_password)}
+                  onChange={(e) => setNewUser({ ...newUser, must_change_password: e.target.checked })}
+                  className="h-4 w-4 rounded-sm border-slate-300 text-[#047857]"
+                />
+                Wajib ganti kata sandi saat login pertama kali
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(newUser.must_verify_email)}
+                  onChange={(e) => setNewUser({ ...newUser, must_verify_email: e.target.checked })}
+                  className="h-4 w-4 rounded-sm border-slate-300 text-[#047857]"
+                />
+                Wajib verifikasi email (OTP) saat login pertama kali
+              </label>
+            </div>
+
             <DialogFooter className="pt-4 border-t border-slate-100 flex gap-2">
               <Button type="button" variant="outline" onClick={() => setOpenCreate(false)} className="rounded-sm">
                 Batal
@@ -645,6 +753,148 @@ export default function UsersPage() {
                 className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white"
               >
                 {busyReset ? "Menyimpan..." : "Perbarui Kata Sandi"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Buat Akun Pegawai Massal (Bulk) */}
+      <Dialog open={openBulk} onOpenChange={setOpenBulk}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+              <UsersThree size={22} weight="bold" className="text-[#047857]" />
+              Buat Akun Pegawai Massal (Bulk)
+            </DialogTitle>
+          </DialogHeader>
+
+          <form onSubmit={handleBulkCreate} className="space-y-4 py-1">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Membuat akun login secara otomatis untuk semua pegawai yang memiliki alamat <strong>email di Data Kepegawaian</strong> dan belum memiliki akun pengguna.
+            </p>
+
+            {bulkForm.must_verify_email && !smtpConfigured && (
+              <div className="p-3 rounded-sm border border-amber-300 bg-amber-50 text-xs text-amber-900">
+                <strong>Perhatian:</strong> Server Email SMTP belum aktif. Aktifkan SMTP di <strong>Data Master → Institusi</strong> agar OTP verifikasi email saat login pertama dapat terkirim ke pegawai.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">Unit Kerja</Label>
+                <Select value={bulkForm.unit} onValueChange={(v) => setBulkForm({ ...bulkForm, unit: v })}>
+                  <SelectTrigger className="rounded-sm h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Semua Unit</SelectItem>
+                    {unitsList.map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">Status Pegawai</Label>
+                <Select value={bulkForm.status_kepegawaian} onValueChange={(v) => setBulkForm({ ...bulkForm, status_kepegawaian: v })}>
+                  <SelectTrigger className="rounded-sm h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Semua Status</SelectItem>
+                    {statusList.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">Role Awal</Label>
+                <Select value={bulkForm.role} onValueChange={(v) => setBulkForm({ ...bulkForm, role: v })}>
+                  <SelectTrigger className="rounded-sm h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pegawai">Pegawai</SelectItem>
+                    <SelectItem value="admin">Admin</SelectItem>
+                    <SelectItem value="keuangan">Keuangan</SelectItem>
+                    <SelectItem value="kabid_keuangan">Kabid Keuangan</SelectItem>
+                    <SelectItem value="viewer">Viewer</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div>
+              <Label className="text-xs font-mono uppercase tracking-wider text-slate-600 block mb-1.5">
+                Kata Sandi Standar Awal (Min. 6 Karakter) *
+              </Label>
+              <Input
+                required
+                minLength={6}
+                value={bulkForm.default_password}
+                onChange={(e) => setBulkForm({ ...bulkForm, default_password: e.target.value })}
+                placeholder="Mis. Hrms@2026 atau Th123456"
+                className="rounded-sm font-mono"
+                data-testid="bulk-default-password"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Semua akun baru memakai kata sandi standar ini untuk login perdana dengan email masing-masing.
+              </p>
+            </div>
+
+            <div className="p-3 rounded-sm border border-[#E4E4E7] bg-slate-50 space-y-2.5">
+              <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkForm.must_change_password}
+                  onChange={(e) => setBulkForm({ ...bulkForm, must_change_password: e.target.checked })}
+                  className="mt-0.5 h-4 w-4 rounded-sm border-slate-300 text-[#047857]"
+                />
+                <span>
+                  <strong>Paksa ganti kata sandi saat login pertama kali</strong>
+                  <span className="block text-slate-500 mt-0.5">Pegawai wajib membuat password baru yang berbeda sebelum bisa masuk dashboard.</span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkForm.must_verify_email}
+                  onChange={(e) => setBulkForm({ ...bulkForm, must_verify_email: e.target.checked })}
+                  className="mt-0.5 h-4 w-4 rounded-sm border-slate-300 text-[#047857]"
+                />
+                <span>
+                  <strong>Wajib verifikasi email (OTP) saat login pertama kali</strong>
+                  <span className="block text-slate-500 mt-0.5">Sistem mengirimkan kode OTP 6 digit ke email pegawai saat login perdana.</span>
+                </span>
+              </label>
+            </div>
+
+            {/* Live Preview Summary */}
+            <div className="p-3.5 rounded-sm border border-emerald-200 bg-emerald-50/60 text-xs space-y-1.5">
+              <div className="flex flex-wrap gap-4 font-mono">
+                <span className="text-[#047857]">Siap dibuat: <strong>{bulkReady.length}</strong> pegawai</span>
+                <span className="text-slate-600">Sudah punya akun: <strong>{bulkAlreadyExists}</strong></span>
+                <span className="text-amber-700">Tanpa email valid: <strong>{bulkMissingEmail.length}</strong></span>
+              </div>
+              {bulkMissingEmail.length > 0 && (
+                <p className="text-[11px] text-amber-800">
+                  Belum ada email valid: {bulkMissingEmail.slice(0, 5).map((p) => p.nama).join(", ")}
+                  {bulkMissingEmail.length > 5 ? ` (+${bulkMissingEmail.length - 5} lainnya)` : ""}
+                </p>
+              )}
+            </div>
+
+            {bulkResult && (
+              <div className="p-3 rounded-sm border border-emerald-300 bg-white text-xs space-y-1" data-testid="bulk-users-result">
+                <p className="font-semibold text-[#047857]">
+                  Selesai: <strong>{bulkResult.created}</strong> akun baru dibuat, {bulkResult.skipped_existing} dilewati (sudah terdaftar), {bulkResult.skipped_no_email_count} tanpa email valid.
+                </p>
+              </div>
+            )}
+
+            <DialogFooter className="pt-3 border-t border-slate-100 flex gap-2">
+              <Button type="button" variant="outline" onClick={() => setOpenBulk(false)} className="rounded-sm">
+                Tutup
+              </Button>
+              <Button
+                type="submit"
+                disabled={busyBulk || bulkReady.length === 0}
+                className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white"
+                data-testid="bulk-users-submit"
+              >
+                {busyBulk ? "Memproses..." : `Buat ${bulkReady.length} Akun Pegawai`}
               </Button>
             </DialogFooter>
           </form>
