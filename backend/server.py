@@ -214,11 +214,13 @@ async def _email_configured() -> bool:
     return _cfg_has_email(await _get_email_cfg())
 
 
-def _send_smtp_sync(cfg: dict, to: str, subject: str, html: str) -> str:
+def _send_smtp_sync(cfg: dict, to: str, subject: str, html: str, text: str = "") -> str:
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
     msg["From"] = formataddr((cfg.get("from_name") or EMAIL_FROM_NAME, cfg["smtp_from_email"]))
     msg["To"] = to
+    if text:
+        msg.attach(MIMEText(text, "plain", "utf-8"))
     msg.attach(MIMEText(html, "html", "utf-8"))
     port = int(cfg.get("smtp_port") or 587)
     host = cfg["smtp_host"]
@@ -236,7 +238,7 @@ def _send_smtp_sync(cfg: dict, to: str, subject: str, html: str) -> str:
     return f"smtp:{uuid.uuid4().hex[:10]}"
 
 
-async def send_email(*, to: str, subject: str, html: str) -> Optional[str]:
+async def send_email(*, to: str, subject: str, html: str, text: str = "") -> Optional[str]:
     cfg = await _get_email_cfg()
     if not _cfg_has_email(cfg):
         logger.warning("SMTP / EMERGENT_EMAIL_KEY not configured — skipping email send")
@@ -244,7 +246,7 @@ async def send_email(*, to: str, subject: str, html: str) -> Optional[str]:
     _assert_safe_email(subject, html)
     if cfg.get("smtp_host") and cfg.get("smtp_user") and cfg.get("smtp_pass"):
         try:
-            return await asyncio.to_thread(_send_smtp_sync, cfg, to, subject, html)
+            return await asyncio.to_thread(_send_smtp_sync, cfg, to, subject, html, text)
         except Exception as e:
             logger.error(f"SMTP send failed ({to}): {e}")
             if not cfg.get("email_key"):

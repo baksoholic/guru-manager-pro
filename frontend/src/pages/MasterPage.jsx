@@ -67,6 +67,8 @@ function InstitutionSettings() {
   const sendTestEmail = async () => {
     setTestingEmail(true);
     try {
+      await api.put("/settings", form);
+      refresh();
       const { data } = await api.post("/settings/test-email", { to: testEmailTo.trim() });
       toast.success(`Email uji coba berhasil dikirim ke ${data.to} (${data.transport})`);
     } catch (e) {
@@ -417,9 +419,9 @@ function InstitutionSettings() {
           />
           <Button type="button" variant="outline" size="sm" onClick={sendTestEmail} disabled={testingEmail} className="rounded-sm h-9">
             <PaperPlaneTilt size={14} weight="bold" className="mr-1.5 text-[#047857]" />
-            {testingEmail ? "Mengirim..." : "Simpan Dulu lalu Uji Kirim Email"}
+            {testingEmail ? "Mengirim..." : "Simpan & Uji Kirim Email"}
           </Button>
-          <span className="text-[11px] text-slate-500">Klik "Simpan Perubahan" di bawah terlebih dahulu sebelum menguji SMTP baru.</span>
+          <span className="text-[11px] text-slate-500">Pengaturan SMTP akan otomatis disimpan sebelum mengirim email uji coba.</span>
         </div>
       </div>
 
