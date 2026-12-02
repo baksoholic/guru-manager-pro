@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -303,6 +304,38 @@ function InstitutionSettings() {
                 </li>
               </ul>
             </div>
+          </div>
+        </div>
+
+        {/* Pengaturan Teks Sambutan Halaman Login */}
+        <div className="mt-6 pt-5 border-t border-emerald-200/70 space-y-4">
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-emerald-950 mb-1.5 block">
+              Judul Utama Halaman Login
+            </Label>
+            <Input
+              data-testid="login-headline-input"
+              value={form.login_headline || ""}
+              onChange={e => setForm({ ...form, login_headline: e.target.value })}
+              placeholder="Kelola data pegawai institusi Anda dengan presisi."
+              className="rounded-sm bg-white"
+            />
+          </div>
+          <div>
+            <Label className="text-xs font-mono uppercase tracking-wider text-emerald-950 mb-1.5 block">
+              Deskripsi Halaman Login
+            </Label>
+            <Textarea
+              data-testid="login-description-input"
+              rows={2}
+              value={form.login_description || ""}
+              onChange={e => setForm({ ...form, login_description: e.target.value })}
+              placeholder="Sistem informasi manajemen kepegawaian terintegrasi: data pribadi, presensi biometric, penilaian kinerja, dan penggajian."
+              className="rounded-sm bg-white text-sm"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Tampil di panel kiri halaman Login. Klik <strong>Simpan Perubahan</strong> di bawah setelah mengubah teks.
+            </p>
           </div>
         </div>
       </div>

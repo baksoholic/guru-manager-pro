@@ -6,6 +6,8 @@ const SettingsContext = createContext(null);
 const DEFAULT = {
   institution_name: "HRMS YPI Tunas Harapan Ilahi",
   institution_subtitle: "Guru & Pegawai",
+  login_headline: "Kelola data pegawai institusi Anda dengan presisi.",
+  login_description: "Sistem informasi manajemen kepegawaian terintegrasi: data pribadi, presensi biometric, penilaian kinerja, dan penggajian.",
   logo_path: "",
   login_bg_path: "",
   brand_color: "#047857",

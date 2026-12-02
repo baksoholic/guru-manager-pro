@@ -1839,6 +1839,8 @@ async def current_month_rekap(user: UserOut = Depends(current_user)):
 # ---------- Master Data: Institution Settings ----------
 DEFAULT_INSTITUTION_NAME = os.environ.get("INSTITUTION_NAME", "HRMS YPI Tunas Harapan Ilahi")
 DEFAULT_BRAND_COLOR = os.environ.get("BRAND_COLOR", "#047857")
+DEFAULT_LOGIN_HEADLINE = "Kelola data pegawai institusi Anda dengan presisi."
+DEFAULT_LOGIN_DESCRIPTION = "Sistem informasi manajemen kepegawaian terintegrasi: data pribadi, presensi biometric, penilaian kinerja, dan penggajian."
 
 @api_router.get("/settings")
 async def get_settings(user: UserOut = Depends(current_user)):
@@ -1848,6 +1850,8 @@ async def get_settings(user: UserOut = Depends(current_user)):
     return {
         "institution_name": s.get("institution_name", DEFAULT_INSTITUTION_NAME),
         "institution_subtitle": s.get("institution_subtitle", "Guru & Pegawai"),
+        "login_headline": s.get("login_headline") or DEFAULT_LOGIN_HEADLINE,
+        "login_description": s.get("login_description") or DEFAULT_LOGIN_DESCRIPTION,
         "logo_path": s.get("logo_path", ""),
         "brand_color": s.get("brand_color", DEFAULT_BRAND_COLOR),
         "login_bg_path": s.get("login_bg_path", ""),
@@ -1886,6 +1890,8 @@ async def get_public_settings():
     return {
         "institution_name": s.get("institution_name", DEFAULT_INSTITUTION_NAME),
         "institution_subtitle": s.get("institution_subtitle", "Guru & Pegawai"),
+        "login_headline": s.get("login_headline") or DEFAULT_LOGIN_HEADLINE,
+        "login_description": s.get("login_description") or DEFAULT_LOGIN_DESCRIPTION,
         "logo_path": s.get("logo_path", ""),
         "brand_color": s.get("brand_color", DEFAULT_BRAND_COLOR),
         "login_bg_path": s.get("login_bg_path", ""),
@@ -2043,7 +2049,8 @@ async def put_aturan_presensi(body: dict, user: UserOut = Depends(require_approv
 @api_router.put("/settings")
 async def put_settings(body: dict, user: UserOut = Depends(require_superadmin)):
     allowed = [
-        "institution_name", "institution_subtitle", "logo_path", "brand_color",
+        "institution_name", "institution_subtitle", "login_headline", "login_description",
+        "logo_path", "brand_color",
         "login_bg_path", "custom_employee_fields", "qris_path",
         "google_client_id", "require_email_verification",
         "smtp_host", "smtp_port", "smtp_user", "smtp_from_email", "smtp_use_tls",
@@ -2051,6 +2058,10 @@ async def put_settings(body: dict, user: UserOut = Depends(require_superadmin)):
         "google_calendars", "cuti_tahunan_policy", "jabatan_cuti_tahunan", "cuti_tahunan_policy_configured",
     ]
     update = {k: body[k] for k in allowed if k in body}
+    if "login_headline" in update:
+        update["login_headline"] = str(update["login_headline"] or "").strip() or DEFAULT_LOGIN_HEADLINE
+    if "login_description" in update:
+        update["login_description"] = str(update["login_description"] or "").strip() or DEFAULT_LOGIN_DESCRIPTION
     if "google_calendar_api_key" in body and body["google_calendar_api_key"] not in (None, "********"):
         update["google_calendar_api_key"] = str(body["google_calendar_api_key"]).strip()
     if "smtp_pass" in body and body["smtp_pass"] not in (None, "********"):

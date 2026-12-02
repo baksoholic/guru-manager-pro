@@ -268,11 +268,11 @@ export default function Login() {
 
           <div className="max-w-md">
             <p className="text-xs tracking-[0.3em] uppercase font-mono opacity-80 mb-4">/ Portal Manajemen SDM</p>
-            <h1 className="font-display text-5xl font-black leading-[1.08] mb-6">
-              Kelola data pegawai institusi Anda dengan presisi.
+            <h1 className="font-display text-5xl font-black leading-[1.08] mb-6" data-testid="login-headline">
+              {settings?.login_headline || "Kelola data pegawai institusi Anda dengan presisi."}
             </h1>
-            <p className="text-emerald-50/90 leading-relaxed text-sm">
-              Sistem informasi manajemen kepegawaian terintegrasi: data pribadi, presensi biometric, penilaian kinerja, dan penggajian.
+            <p className="text-emerald-50/90 leading-relaxed text-sm" data-testid="login-description">
+              {settings?.login_description || "Sistem informasi manajemen kepegawaian terintegrasi: data pribadi, presensi biometric, penilaian kinerja, dan penggajian."}
             </p>
           </div>
 
