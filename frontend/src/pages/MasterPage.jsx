@@ -72,13 +72,19 @@ function InstitutionSettings() {
       await api.put("/settings", { ...form, smtp_use_tls: form.smtp_use_tls !== false });
       refresh();
       const { data } = await api.post("/settings/test-email", { to: testEmailTo.trim() });
+      if (!data?.ok) {
+        const errMsg = data?.detail || "Pengiriman email uji coba gagal";
+        setSmtpTestMsg({ ok: false, text: errMsg });
+        toast.error(errMsg, { duration: 10000 });
+        return;
+      }
       const msg = `Email uji coba berhasil dikirim ke ${data.to} (${data.transport})`;
       setSmtpTestMsg({ ok: true, text: msg });
       toast.success(msg);
     } catch (e) {
-      const msg = e.response?.data?.detail || "Pengiriman email uji coba gagal";
+      const msg = e.response?.data?.detail || (typeof e.response?.data === "string" ? e.response.data.slice(0, 200) : "") || "Pengiriman email uji coba gagal";
       setSmtpTestMsg({ ok: false, text: msg });
-      toast.error(msg, { duration: 8000 });
+      toast.error(msg, { duration: 10000 });
     } finally {
       setTestingEmail(false);
     }

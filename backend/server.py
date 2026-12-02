@@ -22,6 +22,7 @@ import base64
 import struct
 import time
 import smtplib
+import socket
 import ssl
 import calendar
 import ipaddress
@@ -204,6 +205,7 @@ async def _get_email_cfg() -> dict:
     s = await db.settings.find_one({"_id": "app"}) or {}
     host = (s.get("smtp_host") or SMTP_HOST or "").strip()
     raw_pass = s.get("smtp_pass") or SMTP_PASS or ""
+    use_tls = bool(s["smtp_use_tls"]) if "smtp_use_tls" in s and s["smtp_use_tls"] is not None else SMTP_USE_TLS
     return {
         "from_name": s.get("institution_name") or EMAIL_FROM_NAME,
         "smtp_host": host,
@@ -211,7 +213,7 @@ async def _get_email_cfg() -> dict:
         "smtp_user": (s.get("smtp_user") or SMTP_USER or "").strip(),
         "smtp_pass": _clean_smtp_pass(host, raw_pass),
         "smtp_from_email": (s.get("smtp_from_email") or SMTP_FROM_EMAIL or s.get("smtp_user") or SMTP_USER or "").strip(),
-        "smtp_use_tls": s.get("smtp_use_tls", SMTP_USE_TLS),
+        "smtp_use_tls": use_tls,
         "email_key": EMAIL_KEY or "",
     }
 
@@ -222,6 +224,53 @@ def _cfg_has_email(cfg: dict) -> bool:
 
 async def _email_configured() -> bool:
     return _cfg_has_email(await _get_email_cfg())
+
+
+def _connect_ipv4_preferred(host: str, port: int, timeout: float, source_address=None):
+    """Connect preferring IPv4 first so Docker hosts without IPv6 routing do not stall 20s+ per socket."""
+    last_err = None
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        for family, socktype, proto, _, sockaddr in infos:
+            sock = None
+            try:
+                sock = socket.socket(family, socktype, proto)
+                if timeout is not None:
+                    sock.settimeout(timeout)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(sockaddr)
+                return sock
+            except OSError as exc:
+                last_err = exc
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+    except OSError as exc:
+        last_err = exc
+    try:
+        return socket.create_connection((host, port), timeout, source_address)
+    except OSError:
+        if last_err is not None:
+            raise last_err
+        raise
+
+
+class _SMTPv4(smtplib.SMTP):
+    def _get_socket(self, host, port, timeout):
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        return _connect_ipv4_preferred(host, port, timeout, self.source_address)
+
+
+class _SMTPSSLv4(smtplib.SMTP_SSL):
+    def _get_socket(self, host, port, timeout):
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        sock = _connect_ipv4_preferred(host, port, timeout, self.source_address)
+        return self.context.wrap_socket(sock, server_hostname=self._host)
 
 
 def _send_smtp_sync(cfg: dict, to: str, subject: str, html: str, text: str = "") -> str:
@@ -237,12 +286,12 @@ def _send_smtp_sync(cfg: dict, to: str, subject: str, html: str, text: str = "")
     smtp_pass = _clean_smtp_pass(host, cfg["smtp_pass"])
     if port == 465:
         ctx = ssl.create_default_context()
-        with smtplib.SMTP_SSL(host, port, timeout=20, context=ctx) as server:
+        with _SMTPSSLv4(host, port, timeout=12, context=ctx) as server:
             server.ehlo()
             server.login(cfg["smtp_user"], smtp_pass)
             server.sendmail(cfg["smtp_from_email"], [to], msg.as_string())
     else:
-        with smtplib.SMTP(host, port, timeout=20) as server:
+        with _SMTPv4(host, port, timeout=12) as server:
             server.ehlo()
             if cfg.get("smtp_use_tls", True):
                 server.starttls(context=ssl.create_default_context())
@@ -1617,10 +1666,10 @@ def _format_smtp_error(ex: Exception, host: str, port: int) -> str:
 async def test_email_settings(body: dict, user: UserOut = Depends(require_superadmin)):
     to = (body.get("to") or user.email or "").strip()
     if not to or "@" not in to:
-        raise HTTPException(status_code=400, detail="Alamat email tujuan tidak valid")
+        return {"ok": False, "detail": "Alamat email tujuan tidak valid"}
     cfg = await _get_email_cfg()
     if not _cfg_has_email(cfg):
-        raise HTTPException(status_code=400, detail="Konfigurasi email (SMTP Host, Username, Password / EMERGENT_EMAIL_KEY) belum lengkap")
+        return {"ok": False, "detail": "Konfigurasi email (SMTP Host, Username, Password / EMERGENT_EMAIL_KEY) belum lengkap"}
     subj = "Uji Coba Email Notifikasi HRMS"
     html = "<div style='font-family:sans-serif'><h3>Konfigurasi Email Berhasil</h3><p>Email ini dikirim dari pengaturan SMTP HRMS Anda.</p></div>"
     txt = "Konfigurasi email notifikasi HRMS berhasil."
@@ -1630,10 +1679,10 @@ async def test_email_settings(body: dict, user: UserOut = Depends(require_supera
             return {"ok": True, "to": to, "transport": res}
         except Exception as ex:
             logger.error(f"Test SMTP failed ({cfg.get('smtp_host')}:{cfg.get('smtp_port')}): {ex}")
-            raise HTTPException(status_code=502, detail=_format_smtp_error(ex, cfg["smtp_host"], int(cfg.get("smtp_port") or 587)))
+            return {"ok": False, "detail": _format_smtp_error(ex, cfg["smtp_host"], int(cfg.get("smtp_port") or 587))}
     res = await send_email(to=to, subject=subj, html=html, text=txt)
     if res is None:
-        raise HTTPException(status_code=502, detail="Pengiriman email melalui EMERGENT_EMAIL_KEY gagal.")
+        return {"ok": False, "detail": "Pengiriman email melalui EMERGENT_EMAIL_KEY gagal."}
     return {"ok": True, "to": to, "transport": res}
 
 
