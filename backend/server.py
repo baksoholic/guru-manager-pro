@@ -5428,14 +5428,17 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
         r.raise_for_status()
         return _parse_ics_events(r.text, default_cat, cal_id, cal_name)
 
-    # Case 2: Google Calendar ID + optional API Key
-    if api_key:
+    # Case 2: Google Calendar ID + optional API Key (ignore invalid URL-shaped values stored as API key)
+    valid_key = (api_key or "").strip()
+    if valid_key.lower().startswith(("http://", "https://")) or ".ics" in valid_key.lower():
+        valid_key = ""
+    if valid_key:
         now_utc = datetime.now(timezone.utc)
         t_min = (now_utc - timedelta(days=365)).strftime("%Y-%m-%dT00:00:00Z")
         t_max = (now_utc + timedelta(days=540)).strftime("%Y-%m-%dT23:59:59Z")
         url = f"https://www.googleapis.com/calendar/v3/calendars/{quote(target, safe='')}/events"
         async with httpx.AsyncClient(timeout=20) as hc:
-            r = await hc.get(url, params={"key": api_key, "singleEvents": "true", "maxResults": 500, "timeMin": t_min, "timeMax": t_max})
+            r = await hc.get(url, params={"key": valid_key, "singleEvents": "true", "maxResults": 500, "timeMin": t_min, "timeMax": t_max})
         r.raise_for_status()
         items = r.json().get("items") or []
         out = []
@@ -5477,9 +5480,11 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
 @api_router.get("/calendar/sources")
 async def get_calendar_sources(user: UserOut = Depends(require_admin)):
     st = await db.settings.find_one({"_id": "app"}) or {}
+    key = (st.get("google_calendar_api_key") or "").strip()
+    valid_key_set = bool(key and not key.lower().startswith(("http://", "https://")) and ".ics" not in key.lower())
     return {
         "google_calendars": st.get("google_calendars") or [],
-        "google_calendar_api_key_set": bool(st.get("google_calendar_api_key")),
+        "google_calendar_api_key_set": valid_key_set,
     }
 
 
@@ -5500,9 +5505,20 @@ async def put_calendar_sources(body: dict, user: UserOut = Depends(require_admin
             "category": cat,
             "enabled": bool(raw.get("enabled", True)),
         })
-    update = {"google_calendars": cals}
-    if "google_calendar_api_key" in body and body["google_calendar_api_key"] not in (None, "********"):
-        update["google_calendar_api_key"] = str(body["google_calendar_api_key"]).strip()
+    update: dict = {"google_calendars": cals}
+    if body.get("clear_api_key"):
+        update["google_calendar_api_key"] = ""
+    elif "google_calendar_api_key" in body and body["google_calendar_api_key"] not in (None, "********"):
+        raw_k = str(body["google_calendar_api_key"]).strip()
+        if raw_k.lower().startswith(("http://", "https://")) or ".ics" in raw_k.lower():
+            raise HTTPException(status_code=400, detail="Kolom API Key tidak boleh diisi URL iCal (.ics). Tempelkan URL iCal (.ics) pada kolom 'URL iCal (.ics) / Calendar ID'.")
+        update["google_calendar_api_key"] = raw_k
+    else:
+        # Auto-clean legacy invalid URL accidentally saved into google_calendar_api_key
+        st_cur = await db.settings.find_one({"_id": "app"}) or {}
+        old_k = (st_cur.get("google_calendar_api_key") or "").strip()
+        if old_k.lower().startswith(("http://", "https://")) or ".ics" in old_k.lower():
+            update["google_calendar_api_key"] = ""
     await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
     return {"google_calendars": cals, "ok": True}
 

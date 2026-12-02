@@ -151,13 +151,32 @@ export default function CalendarPage() {
   const removeSource = (id) => setSources(prev => prev.filter(s => s.id !== id));
 
   const saveAndSync = async (doSync = true) => {
+    const trimmedKey = apiKeyInput.trim();
+    if (trimmedKey && (trimmedKey.toLowerCase().startsWith("http") || trimmedKey.toLowerCase().includes(".ics"))) {
+      return toast.error("URL iCal (.ics) ditempel di kolom API Key. Pindahkan ke kolom 'URL iCal (.ics) / Calendar ID' di atas.");
+    }
+    let nextSources = sources;
+    if (newSrc.url_or_id.trim()) {
+      nextSources = [
+        ...sources,
+        {
+          id: `cal_${Date.now()}`,
+          name: newSrc.name.trim() || "Kalender Sekolah",
+          url_or_id: newSrc.url_or_id.trim(),
+          category: newSrc.category,
+          enabled: true,
+        },
+      ];
+      setSources(nextSources);
+      setNewSrc({ name: "", url_or_id: "", category: "jadwal_akademik" });
+    }
     setSavingSrc(true);
     try {
       await api.put("/calendar/sources", {
-        google_calendars: sources,
-        google_calendar_api_key: apiKeyInput.trim() || undefined,
+        google_calendars: nextSources,
+        google_calendar_api_key: trimmedKey || undefined,
       });
-      if (apiKeyInput.trim()) { setApiKeySet(true); setApiKeyInput(""); }
+      if (trimmedKey) { setApiKeySet(true); setApiKeyInput(""); }
       if (!doSync) {
         toast.success("Daftar sumber Google Calendar tersimpan");
         return;
@@ -175,6 +194,17 @@ export default function CalendarPage() {
     } finally {
       setSavingSrc(false);
       setSyncing(false);
+    }
+  };
+
+  const clearApiKey = async () => {
+    try {
+      await api.put("/calendar/sources", { google_calendars: sources, clear_api_key: true });
+      setApiKeySet(false);
+      setApiKeyInput("");
+      toast.success("Google Calendar API Key dihapus");
+    } catch {
+      toast.error("Gagal menghapus API Key");
     }
   };
 
@@ -410,19 +440,26 @@ export default function CalendarPage() {
             </Button>
           </div>
 
-          <div className="flex flex-wrap items-end justify-between gap-4 pt-3 border-t border-slate-100">
-            <div className="w-full sm:w-80">
-              <Label className="text-[10px] font-mono uppercase text-slate-500 block mb-1">
-                Google Calendar API Key (Opsional, hanya jika pakai Calendar ID tanpa URL .ics)
-              </Label>
-              <Input
-                type="password"
-                value={apiKeyInput}
-                onChange={e => setApiKeyInput(e.target.value)}
-                placeholder={apiKeySet ? "******** (sudah tersimpan)" : "AIza... (kosongkan jika pakai link iCal .ics)"}
-                className="rounded-sm h-9 font-mono text-xs"
-              />
-            </div>
+          <div className="flex flex-wrap items-start justify-between gap-4 pt-3 border-t border-slate-100">
+            <details className="w-full sm:w-96 text-xs text-slate-600">
+              <summary className="cursor-pointer font-mono text-[11px] text-slate-500 hover:text-slate-800">
+                Opsi Lanjutan: Google Calendar API Key (tidak perlu jika memakai URL .ics)
+              </summary>
+              <div className="mt-2 flex items-center gap-2">
+                <Input
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={e => setApiKeyInput(e.target.value)}
+                  placeholder={apiKeySet ? "******** (tersimpan)" : "AIza... (API Key, bukan URL .ics)"}
+                  className="rounded-sm h-9 font-mono text-xs flex-1"
+                />
+                {apiKeySet && (
+                  <Button type="button" size="sm" variant="ghost" onClick={clearApiKey} className="h-9 text-xs text-[#DC2626] hover:bg-red-50">
+                    Hapus
+                  </Button>
+                )}
+              </div>
+            </details>
             <div className="flex items-center gap-2">
               <Button type="button" variant="outline" onClick={() => saveAndSync(false)} disabled={savingSrc} className="rounded-sm h-9">
                 <FloppyDisk size={14} weight="bold" className="mr-1.5" /> Simpan Daftar
