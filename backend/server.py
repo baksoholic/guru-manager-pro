@@ -398,6 +398,16 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
     return resp.json()
 
 
+_IMAGE_MIME_FALLBACK = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".gif": "image/gif",
+}
+
+
 def get_object(path: str):
     if STORAGE_MODE == "local" or not EMERGENT_LLM_KEY:
         clean_path = path.lstrip("/\\")
@@ -406,7 +416,8 @@ def get_object(path: str):
             raise FileNotFoundError(f"Object not found: {path}")
         data = target_file.read_bytes()
         guessed_type, _ = mimetypes.guess_type(target_file.name)
-        return data, (guessed_type or "application/octet-stream")
+        mime = _IMAGE_MIME_FALLBACK.get(target_file.suffix.lower()) or guessed_type or "application/octet-stream"
+        return data, mime
 
     key = init_storage()
     resp = requests.get(
@@ -1736,26 +1747,32 @@ async def upload_photo(emp_id: str, file: UploadFile = File(...), user: UserOut 
 @api_router.get("/files/{path:path}")
 async def get_file(path: str, request: Request, auth: Optional[str] = Query(None),
                     authorization: Optional[str] = Header(None)):
-    # Auth check (cookie or token in ?auth= for <img>)
-    token = request.cookies.get("session_token") or auth
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization.split(" ", 1)[1]
-    if not token:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
-    if not session:
-        raise HTTPException(status_code=401, detail="Invalid session")
-    if session.get("expires_at"):
-        try:
-            if datetime.fromisoformat(session["expires_at"]) < datetime.now(timezone.utc):
-                raise HTTPException(status_code=401, detail="Session expired")
-        except (ValueError, TypeError):
-            pass
     # Object-level authorization: only serve objects under this app's prefix,
     # reject path traversal, and never serve sensitive backup exports here.
     safe_prefix = f"{APP_NAME}/"
     if ".." in path or path.startswith("/") or not path.startswith(safe_prefix) or path.startswith(f"{APP_NAME}/backups/"):
         raise HTTPException(status_code=403, detail="Akses file tidak diizinkan")
+
+    # Public branding images configured in settings (logo & login background) must load on /login before auth
+    st = await db.settings.find_one({"_id": "app"}, {"_id": 0, "logo_path": 1, "login_bg_path": 1}) or {}
+    is_public_asset = bool(path) and path in (st.get("logo_path") or "", st.get("login_bg_path") or "")
+
+    if not is_public_asset:
+        # Auth check (cookie or token in ?auth= for <img>)
+        token = request.cookies.get("session_token") or auth
+        if not token and authorization and authorization.startswith("Bearer "):
+            token = authorization.split(" ", 1)[1]
+        if not token:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+        if not session:
+            raise HTTPException(status_code=401, detail="Invalid session")
+        if session.get("expires_at"):
+            try:
+                if datetime.fromisoformat(session["expires_at"]) < datetime.now(timezone.utc):
+                    raise HTTPException(status_code=401, detail="Session expired")
+            except (ValueError, TypeError):
+                pass
     try:
         data, content_type = get_object(path)
         return Response(content=data, media_type=content_type)

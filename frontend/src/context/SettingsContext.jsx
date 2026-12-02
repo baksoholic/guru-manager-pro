@@ -41,4 +41,4 @@ export function SettingsProvider({ children }) {
 
 export const useSettings = () => useContext(SettingsContext) || { settings: DEFAULT, refresh: () => {} };
 
-export const logoUrl = (path) => path ? `${BACKEND_URL}/api/files/${path}` : "";
+export const logoUrl = (path) => (path ? `${BACKEND_URL}/api/files/${String(path).replace(/^\/+/, "")}` : "");
