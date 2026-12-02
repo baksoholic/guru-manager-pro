@@ -16,8 +16,19 @@ export default function AnalyticsPage() {
     <div className="p-8 lg:p-12 max-w-[1600px]">
       <div className="mb-8">
         <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 010 — Analytics SDM</p>
-        <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Analytics SDM</h1>
-        <p className="text-slate-600 mt-2">Analisis strategis ketenagakerjaan institusi.</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Analytics SDM</h1>
+          {data.scope === "unit" && data.unit_name && (
+            <span className="px-2.5 py-1 rounded-sm bg-emerald-50 border border-emerald-200 text-[#047857] font-mono text-xs font-semibold">
+              Unit: {data.unit_name}
+            </span>
+          )}
+        </div>
+        <p className="text-slate-600 mt-2">
+          {data.scope === "unit"
+            ? `Analisis ketenagakerjaan khusus pegawai unit ${data.unit_name || "-"}.`
+            : "Analisis strategis ketenagakerjaan seluruh unit institusi."}
+        </p>
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 card-hover">

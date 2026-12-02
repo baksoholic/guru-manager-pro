@@ -3,14 +3,16 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Users, GenderIntersex, Buildings, GraduationCap, Sparkle, Money, IdentificationCard } from "@phosphor-icons/react";
+import { Users, GenderIntersex, Buildings, Sparkle, IdentificationCard, CalendarPlus, TrendUp, ChartLine, Clock } from "@phosphor-icons/react";
 import {
-  BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Tooltip,
+  BarChart, Bar, ComposedChart, Line, XAxis, YAxis, ResponsiveContainer, Tooltip,
   PieChart, Pie, Cell, Legend, CartesianGrid
 } from "recharts";
 import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import PegawaiDashboard from "@/components/PegawaiDashboard";
+import KuotaCutiCard from "@/components/KuotaCutiCard";
+import PresensiCard from "@/components/PresensiCard";
 
 const COLORS = ["#047857", "#0EA5E9", "#D97706", "#16A34A", "#DC2626", "#7C3AED", "#DB2777", "#0891B2"];
 
@@ -18,27 +20,38 @@ const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 
 export default function Dashboard() {
   const { user } = useAuth();
-  return user?.role === "pegawai" ? <PegawaiDashboard /> : <StaffDashboard />;
+  const hasStaffDashboard =
+    user?.dashboard_scope === "all" ||
+    user?.dashboard_scope === "unit" ||
+    (user?.role && user.role !== "pegawai");
+  return hasStaffDashboard ? <StaffDashboard /> : <PegawaiDashboard />;
 }
 
 function StaffDashboard() {
   const { user } = useAuth();
   const [stats, setStats] = useState(null);
+  const [analytics, setAnalytics] = useState(null);
   const [rekap, setRekap] = useState(null);
   const [loading, setLoading] = useState(true);
 
+  const canFetchRekap =
+    ["keuangan", "kabid_keuangan", "kabid_sdm", "admin", "viewer"].includes(user?.role) &&
+    user?.dashboard_scope !== "unit";
+
   const load = async () => {
     try {
-      const [s, r] = await Promise.all([
+      const [s, a, r] = await Promise.all([
         api.get("/stats/dashboard"),
-        api.get("/stats/current-month-rekap"),
+        user?.can_view_analytics ? api.get("/analytics/hr").catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+        canFetchRekap ? api.get("/stats/current-month-rekap").catch(() => ({ data: null })) : Promise.resolve({ data: null }),
       ]);
       setStats(s.data);
-      setRekap(r.data);
+      setAnalytics(a.data || null);
+      setRekap(r.data || null);
     } finally { setLoading(false); }
   };
 
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [user?.dashboard_scope, user?.can_view_analytics]);
 
   const seedData = async () => {
     try {
@@ -63,17 +76,45 @@ function StaffDashboard() {
   return (
     <div className="p-8 lg:p-12 max-w-[1600px]">
       {/* Header */}
-      <div className="flex items-start justify-between mb-10">
+      <div className="flex items-start justify-between mb-10 flex-wrap gap-4">
         <div>
           <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 001 — Ringkasan</p>
-          <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Dashboard</h1>
-          <p className="text-slate-600 mt-2">Selamat datang kembali, <span className="text-slate-900 font-medium">{user?.name?.split(" ")[0]}</span>. Berikut ringkasan data pegawai institusi.</p>
+          <div className="flex items-center gap-3 flex-wrap">
+            <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Dashboard</h1>
+            {stats.scope === "unit" ? (
+              <span data-testid="dashboard-scope-badge" className="px-2.5 py-1 rounded-sm bg-emerald-50 border border-emerald-200 text-[#047857] font-mono text-xs font-semibold">
+                Unit: {stats.unit_name || user?.unit || "-"}
+              </span>
+            ) : (user?.role?.startsWith("kabid") || /kabid|kepala bidang/i.test(user?.jabatan || "")) ? (
+              <span data-testid="dashboard-scope-badge" className="px-2.5 py-1 rounded-sm bg-sky-50 border border-sky-200 text-sky-800 font-mono text-xs font-semibold">
+                Semua Unit
+              </span>
+            ) : null}
+          </div>
+          <p className="text-slate-600 mt-2">
+            Selamat datang kembali, <span className="text-slate-900 font-medium">{user?.name?.split(" ")[0]}</span>.{" "}
+            {stats.scope === "unit"
+              ? `Berikut ringkasan statistik dan analytics pegawai khusus unit ${stats.unit_name || user?.unit || "Anda"}.`
+              : "Berikut ringkasan statistik dan analytics data pegawai seluruh unit institusi."}
+          </p>
         </div>
-        {["admin", "kabid_sdm"].includes(user?.role) && stats.total === 0 && (
-          <Button data-testid="seed-btn" onClick={seedData} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
-            <Sparkle size={16} weight="bold" className="mr-2" /> Muat Data Contoh
-          </Button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {user?.role === "pegawai" && user?.employee_id && (
+            <>
+              <Button asChild variant="outline" className="rounded-sm border-[#047857] text-[#047857]" data-testid="dash-profil-btn">
+                <Link to={`/pegawai/${user.employee_id}`}><IdentificationCard size={16} weight="bold" className="mr-2" /> Profil Saya</Link>
+              </Button>
+              <Button asChild variant="outline" className="rounded-sm" data-testid="dash-cuti-btn">
+                <Link to="/cuti"><CalendarPlus size={16} weight="bold" className="mr-2" /> Ajukan Cuti</Link>
+              </Button>
+            </>
+          )}
+          {["admin", "kabid_sdm"].includes(user?.role) && stats.total === 0 && (
+            <Button data-testid="seed-btn" onClick={seedData} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
+              <Sparkle size={16} weight="bold" className="mr-2" /> Muat Data Contoh
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* KPIs */}
@@ -199,6 +240,99 @@ function StaffDashboard() {
           </div>
         </Card>
       </div>
+
+      {/* Analytics Section (Semua Kabid: semua unit; Kepala Sekolah: unitnya saja) */}
+      {analytics && (
+        <div className="mt-8 space-y-4" data-testid="dashboard-analytics-section">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857]">Analytics Kepegawaian</p>
+              <h2 className="font-display text-2xl font-black tracking-tight">
+                {analytics.scope === "unit" ? `Analytics Unit ${analytics.unit_name || ""}` : "Analytics Semua Unit"}
+              </h2>
+            </div>
+            <Link to="/analytics" className="text-xs font-mono tracking-wider uppercase text-[#047857] hover:underline">
+              Buka Halaman Analytics →
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-5">
+              <div className="flex items-start justify-between mb-3">
+                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Total Pegawai ({analytics.scope === "unit" ? "Unit" : "Semua"})</p>
+                <TrendUp size={18} weight="bold" className="text-[#047857]" />
+              </div>
+              <p className="font-display text-3xl font-black tabular">{analytics.total_pegawai}</p>
+            </Card>
+            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-5">
+              <div className="flex items-start justify-between mb-3">
+                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Perekrutan Tertinggi</p>
+                <ChartLine size={18} weight="bold" className="text-[#16A34A]" />
+              </div>
+              <p className="font-display text-3xl font-black tabular">
+                {analytics.growth_per_year?.reduce((a, b) => (a.hires > b.hires ? a : b), { hires: 0, tahun: "-" }).tahun}
+              </p>
+            </Card>
+            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-5">
+              <div className="flex items-start justify-between mb-3">
+                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Senior (10+ thn)</p>
+                <Clock size={18} weight="bold" className="text-[#D97706]" />
+              </div>
+              <p className="font-display text-3xl font-black tabular">
+                {analytics.masa_kerja_distribution?.find((x) => x.bucket === "10+ thn")?.count || 0}
+              </p>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+              <div className="mb-4">
+                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Growth</p>
+                <h3 className="font-display text-xl font-bold">Pertumbuhan Pegawai per Tahun</h3>
+              </div>
+              <div className="h-72" data-testid="dash-chart-growth">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={analytics.growth_per_year || []}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E4E4E7" vertical={false} />
+                    <XAxis dataKey="tahun" tick={{ fontSize: 11, fontFamily: "IBM Plex Mono" }} stroke="#64748B" />
+                    <YAxis tick={{ fontSize: 11, fontFamily: "IBM Plex Mono" }} stroke="#64748B" allowDecimals={false} />
+                    <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} />
+                    <Legend iconType="square" wrapperStyle={{ fontSize: 12 }} />
+                    <Bar dataKey="hires" name="Rekrut Baru" fill="#16A34A" radius={[2, 2, 0, 0]} />
+                    <Line dataKey="total" name="Kumulatif" stroke="#047857" strokeWidth={2.5} dot={{ r: 4 }} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+
+            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+              <div className="mb-4">
+                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Sebaran</p>
+                <h3 className="font-display text-xl font-bold">Distribusi Masa Kerja</h3>
+              </div>
+              <div className="h-72" data-testid="dash-chart-masa-kerja">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={analytics.masa_kerja_distribution || []}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E4E4E7" vertical={false} />
+                    <XAxis dataKey="bucket" tick={{ fontSize: 11, fontFamily: "IBM Plex Mono" }} stroke="#64748B" />
+                    <YAxis tick={{ fontSize: 11, fontFamily: "IBM Plex Mono" }} stroke="#64748B" allowDecimals={false} />
+                    <Tooltip contentStyle={{ borderRadius: 2, border: "1px solid #E4E4E7", fontSize: 12 }} />
+                    <Bar dataKey="count" name="Pegawai" fill="#047857" radius={[2, 2, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {/* Personal cards for Kepsek / Kabid with role pegawai */}
+      {user?.role === "pegawai" && user?.employee_id && (
+        <div className="mt-8 space-y-6">
+          <KuotaCutiCard empId={user.employee_id} />
+          <PresensiCard empId={user.employee_id} />
+        </div>
+      )}
     </div>
   );
 }

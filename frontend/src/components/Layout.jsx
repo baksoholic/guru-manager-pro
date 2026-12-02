@@ -21,7 +21,7 @@ const navItems = [
   { to: "/pengumuman", label: "Pengumuman", icon: Megaphone, testid: "nav-pengumuman", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
   { to: "/kalender", label: "Kalender Akademik", icon: CalendarBlank, testid: "nav-kalender", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
   { to: "/rekap", label: "Rekap Gaji", icon: Files, testid: "nav-rekap", roles: ["keuangan", "kabid_sdm", "kabid_keuangan"] },
-  { to: "/analytics", label: "Analytics SDM", icon: ChartLine, testid: "nav-analytics", roles: ["kabid_sdm"] },
+  { to: "/analytics", label: "Analytics SDM", icon: ChartLine, testid: "nav-analytics", roles: ["kabid_sdm", "kabid_keuangan"], allowAnalytics: true },
   { to: "/pengguna", label: "Pengguna", icon: UserGear, testid: "nav-pengguna", roles: ["kabid_sdm"] },
   { to: "/master", label: "Data Master", icon: Gear, testid: "nav-master", roles: ["kabid_sdm"] },
   { to: "/keamanan", label: "Keamanan Akun", icon: ShieldCheck, testid: "nav-keamanan", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
@@ -94,7 +94,7 @@ export default function Layout() {
         <nav className="flex-1 p-3 space-y-1">
           <div className="px-3 py-2 text-[10px] font-mono tracking-[0.2em] uppercase text-slate-400">Menu</div>
           {navItems.map((it) => {
-            if (!it.roles.includes(user?.role)) return null;
+            if (!it.roles.includes(user?.role) && !(it.allowAnalytics && user?.can_view_analytics)) return null;
             if (it.atasanOnly?.includes(user?.role) && !isAtasan) return null;
             const Icon = it.icon;
             const gajiBadge = it.showPending && ["kabid_keuangan", "kabid_sdm"].includes(user?.role) && pendingCount > 0;

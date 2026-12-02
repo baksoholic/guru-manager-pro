@@ -464,6 +464,7 @@ class EmployeeBase(BaseModel):
     unit: str
     status_kepegawaian: Optional[str] = ""
     tanggal_masuk: Optional[str] = ""
+    tanggal_pengangkatan_pty: Optional[str] = ""
     foto_path: Optional[str] = ""
     atasan_langsung: Optional[str] = ""
     penilai_tier2: Optional[str] = ""  # evaluator Tier 2 (ditentukan Kabid SDM); kosong = atasan tidak langsung
@@ -495,6 +496,10 @@ class UserOut(BaseModel):
     picture: Optional[str] = ""
     role: Literal["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"]
     employee_id: Optional[str] = ""
+    jabatan: Optional[str] = ""
+    unit: Optional[str] = ""
+    dashboard_scope: str = "none"  # "all" | "unit" | "none"
+    can_view_analytics: bool = False
     email_verified: bool = False
     totp_enabled: bool = False
     must_change_password: bool = False
@@ -542,6 +547,40 @@ class Gaji(GajiBase):
     created_by: Optional[str] = ""
 
 
+def _compute_dashboard_access(role: str, jabatan: str, unit: str) -> tuple[str, str, bool]:
+    """Return (dashboard_scope, scoped_unit, can_view_analytics).
+    - Semua Kabid (role kabid_sdm/kabid_keuangan atau jabatan mengandung Kabid/Kepala Bidang): semua unit + analytics.
+    - Kepala Sekolah (jabatan mengandung Kepala Sekolah dan bukan Wakil): unitnya saja + analytics unitnya.
+    - Admin/Keuangan/Viewer lainnya: statistik semua unit (Admin juga analytics semua unit).
+    """
+    jab_low = (jabatan or "").strip().lower()
+    is_kabid = role in ("kabid_sdm", "kabid_keuangan") or ("kabid" in jab_low) or ("kepala bidang" in jab_low)
+    is_kepsek = ("kepala sekolah" in jab_low) and ("wakil" not in jab_low)
+    if is_kabid:
+        return "all", "", True
+    if is_kepsek:
+        return "unit", (unit or "").strip(), True
+    if role == "admin":
+        return "all", "", True
+    if role in ("keuangan", "viewer"):
+        return "all", "", False
+    return "none", "", False
+
+
+async def _enrich_user_dict(user_doc: dict) -> dict:
+    res = dict(user_doc or {})
+    emp_id = res.get("employee_id") or ""
+    emp = await db.employees.find_one({"id": emp_id}, {"_id": 0, "jabatan": 1, "unit": 1}) if emp_id else None
+    jab = ((emp or {}).get("jabatan") or "").strip()
+    unit = ((emp or {}).get("unit") or "").strip()
+    scope, _, can_analytics = _compute_dashboard_access(res.get("role", "viewer"), jab, unit)
+    res["jabatan"] = jab
+    res["unit"] = unit
+    res["dashboard_scope"] = scope
+    res["can_view_analytics"] = can_analytics
+    return res
+
+
 # ---------- Auth helpers ----------
 async def current_user(request: Request, authorization: Optional[str] = Header(None)) -> UserOut:
     token = request.cookies.get("session_token")
@@ -565,7 +604,7 @@ async def current_user(request: Request, authorization: Optional[str] = Header(N
     user_doc = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
     if not user_doc:
         raise HTTPException(status_code=401, detail="User not found")
-    return UserOut(**user_doc)
+    return UserOut(**(await _enrich_user_dict(user_doc)))
 
 
 async def require_admin(user: UserOut = Depends(current_user)) -> UserOut:
@@ -677,7 +716,7 @@ async def create_session(request: Request, response: Response):
         max_age=7 * 24 * 3600, httponly=True, secure=is_request_secure(request), samesite="lax", path="/"
     )
     user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-    return user_doc
+    return await _enrich_user_dict(_sanitize_user(user_doc))
 
 
 @api_router.get("/auth/me", response_model=UserOut)
@@ -714,7 +753,7 @@ async def _issue_login_session(u: dict, request: Request, response: Response) ->
     })
     response.set_cookie(key="session_token", value=token, max_age=7 * 24 * 3600,
                         httponly=True, secure=is_request_secure(request), samesite="lax", path="/")
-    return _sanitize_user(u)
+    return await _enrich_user_dict(_sanitize_user(u))
 
 
 async def _send_verification_otp(user_doc: dict) -> str:
@@ -1717,9 +1756,12 @@ async def get_file(path: str, request: Request, auth: Optional[str] = Query(None
 # ---------- Statistics ----------
 @api_router.get("/stats/dashboard")
 async def dashboard_stats(user: UserOut = Depends(current_user)):
-    if user.role == "pegawai":
+    if user.dashboard_scope == "none":
         raise HTTPException(status_code=403, detail="Tidak berhak")
-    docs = await db.employees.find({}, {"_id": 0}).to_list(2000)
+    emp_q = {}
+    if user.dashboard_scope == "unit":
+        emp_q = {"unit": user.unit or "__none__"}
+    docs = await db.employees.find(emp_q, {"_id": 0}).to_list(2000)
     total = len(docs)
     by_gender = {"L": 0, "P": 0}
     by_jabatan: dict = {}
@@ -1734,6 +1776,8 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
         by_unit[u] = by_unit.get(u, 0) + 1
         by_status[s] = by_status.get(s, 0) + 1
     return {
+        "scope": user.dashboard_scope,
+        "unit_name": user.unit if user.dashboard_scope == "unit" else "",
         "total": total,
         "total_aktif": sum(1 for d in docs if d.get("status_aktif") != "resign"),
         "total_resign": sum(1 for d in docs if d.get("status_aktif") == "resign"),
@@ -1748,7 +1792,7 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
 # ---------- Dashboard Rekap Widget (Current Month) ----------
 @api_router.get("/stats/current-month-rekap")
 async def current_month_rekap(user: UserOut = Depends(current_user)):
-    if user.role == "pegawai":
+    if user.role not in (*GAJI_ROLES, "admin", "viewer") or user.dashboard_scope == "unit":
         raise HTTPException(status_code=403, detail="Tidak berhak")
     now = datetime.now(timezone.utc)
     bulan, tahun = now.month, now.year
@@ -2096,13 +2140,13 @@ async def export_csv(
     writer = csv.writer(out)
     writer.writerow(["NIP", "Nama", "Gender", "Tempat Lahir", "Tanggal Lahir", "Agama",
                      "Alamat", "No HP", "Email", "Status Pernikahan", "Jabatan", "Unit",
-                     "Status Kepegawaian", "Tanggal Masuk"])
+                     "Status Kepegawaian", "Tanggal Awal Masuk Kerja", "Tanggal Pengangkatan PTY"])
     for d in docs:
         writer.writerow([d.get("nip"), d.get("nama"), d.get("gender"), d.get("tempat_lahir"),
                           d.get("tanggal_lahir"), d.get("agama"), d.get("alamat"),
                           d.get("no_hp"), d.get("email"), d.get("status_pernikahan"),
                           d.get("jabatan"), d.get("unit"), d.get("status_kepegawaian"),
-                          d.get("tanggal_masuk")])
+                          d.get("tanggal_masuk"), d.get("tanggal_pengangkatan_pty")])
     out.seek(0)
     return StreamingResponse(iter([out.getvalue()]), media_type="text/csv",
                               headers={"Content-Disposition": "attachment; filename=pegawai.csv"})
@@ -2125,13 +2169,14 @@ async def export_xlsx(
     ws = wb.active
     ws.title = "Pegawai"
     headers = ["NIP", "Nama", "Gender", "Tempat Lahir", "Tanggal Lahir", "Agama", "Alamat",
-               "No HP", "Email", "Status Pernikahan", "Jabatan", "Unit", "Status Kepegawaian", "Tanggal Masuk"]
+               "No HP", "Email", "Status Pernikahan", "Jabatan", "Unit", "Status Kepegawaian",
+               "Tanggal Awal Masuk Kerja", "Tanggal Pengangkatan PTY"]
     ws.append(headers)
     for d in docs:
         ws.append([d.get("nip"), d.get("nama"), d.get("gender"), d.get("tempat_lahir"),
                     d.get("tanggal_lahir"), d.get("agama"), d.get("alamat"), d.get("no_hp"),
                     d.get("email"), d.get("status_pernikahan"), d.get("jabatan"), d.get("unit"),
-                    d.get("status_kepegawaian"), d.get("tanggal_masuk")])
+                    d.get("status_kepegawaian"), d.get("tanggal_masuk"), d.get("tanggal_pengangkatan_pty")])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -3108,7 +3153,7 @@ async def _notify_kabid_pending_batch(bulan: int, tahun: int, created: int, back
 async def import_employees(file: UploadFile = File(...), user: UserOut = Depends(require_admin)):
     """Import employees from CSV. Required columns: nip, nama, gender, jabatan, unit.
     Optional: tempat_lahir, tanggal_lahir, agama, alamat, no_hp, email,
-              status_pernikahan, status_kepegawaian, tanggal_masuk"""
+              status_pernikahan, status_kepegawaian, tanggal_masuk, tanggal_pengangkatan_pty"""
     raw = (await file.read()).decode("utf-8-sig", errors="ignore")
     reader = csv.DictReader(io.StringIO(raw))
     imported, skipped, errors = 0, 0, []
@@ -3137,7 +3182,8 @@ async def import_employees(file: UploadFile = File(...), user: UserOut = Depends
             email=(row.get("email") or "").strip(),
             status_pernikahan=(row.get("status_pernikahan") or "").strip(),
             status_kepegawaian=(row.get("status_kepegawaian") or "").strip(),
-            tanggal_masuk=(row.get("tanggal_masuk") or "").strip(),
+            tanggal_masuk=(row.get("tanggal_masuk") or row.get("tanggal_awal_masuk_kerja") or "").strip(),
+            tanggal_pengangkatan_pty=(row.get("tanggal_pengangkatan_pty") or "").strip(),
         )
         await db.employees.insert_one(emp.model_dump())
         imported += 1
@@ -3150,10 +3196,10 @@ async def import_template(user: UserOut = Depends(require_admin)):
     w = csv.writer(out)
     w.writerow(["nip", "nama", "gender", "tempat_lahir", "tanggal_lahir", "agama",
                  "alamat", "no_hp", "email", "status_pernikahan",
-                 "jabatan", "unit", "status_kepegawaian", "tanggal_masuk"])
+                 "jabatan", "unit", "status_kepegawaian", "tanggal_masuk", "tanggal_pengangkatan_pty"])
     w.writerow(["199001010001", "Contoh Guru", "L", "Jakarta", "1990-01-01", "Islam",
                  "Jl. Contoh No. 1", "081200000000", "contoh@sekolah.id", "Menikah",
-                 "Guru Matematika", "MIPA", "PNS", "2015-07-01"])
+                 "Guru Matematika", "MIPA", "PTY", "2015-07-01", "2018-07-01"])
     out.seek(0)
     return StreamingResponse(iter([out.getvalue()]), media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=template_pegawai.csv"})
@@ -5220,10 +5266,11 @@ async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = 
 # ==================== ANALYTICS SDM ====================
 @api_router.get("/analytics/hr")
 async def analytics_hr(user: UserOut = Depends(current_user)):
-    if user.role not in ("admin", "kabid_sdm"):
+    if not user.can_view_analytics:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     now = datetime.now(timezone.utc)
-    emps = await db.employees.find({}, {"_id": 0}).to_list(5000)
+    emp_q = {"unit": user.unit or "__none__"} if user.dashboard_scope == "unit" else {}
+    emps = await db.employees.find(emp_q, {"_id": 0}).to_list(5000)
     # Growth per year (hires)
     hires_per_year: dict = {}
     for e in emps:
@@ -5253,6 +5300,8 @@ async def analytics_hr(user: UserOut = Depends(current_user)):
             else: buckets["10+ thn"] += 1
         except Exception: pass
     return {
+        "scope": user.dashboard_scope,
+        "unit_name": user.unit if user.dashboard_scope == "unit" else "",
         "total_pegawai": len(emps),
         "growth_per_year": growth,
         "masa_kerja_distribution": [{"bucket": k, "count": v} for k, v in buckets.items()],

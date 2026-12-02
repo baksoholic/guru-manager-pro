@@ -16,7 +16,7 @@ import { masaKerja } from "@/lib/date";
 const empty = {
   nip: "", nama: "", gender: "L", tempat_lahir: "", tanggal_lahir: "", agama: "",
   alamat: "", no_hp: "", email: "", status_pernikahan: "Belum Menikah",
-  jabatan: "", unit: "", status_kepegawaian: "PTY", tanggal_masuk: "",
+  jabatan: "", unit: "", status_kepegawaian: "PTY", tanggal_masuk: "", tanggal_pengangkatan_pty: "",
   status_aktif: "aktif", tanggal_resign: "", alasan_resign: "", keterangan_resign: "",
   atasan_langsung: "", penilai_tier2: "", kuota_cuti_tahunan: 12,
   keluarga: [], pendidikan: [], karir: [], pelatihan: [], custom_fields: {},
@@ -174,7 +174,18 @@ export default function EmployeeForm() {
                   <SelectContent>{[["PTY","Pegawai Tetap Yayasan (PTY)"],["PTTY","Pegawai Tidak Tetap Yayasan (PTTY)"],["PKWT","PKWT"],["CAPEG","Calon Pegawai (CAPEG)"],["Freelance","Freelance"]].map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
                 </Select>
               </Field>
-              <Field label="Tanggal Masuk"><Input type="date" value={form.tanggal_masuk} onChange={e => set("tanggal_masuk", e.target.value)} className="rounded-sm" /></Field>
+              <Field label="Tanggal Awal Masuk Kerja"><Input type="date" data-testid="input-tanggal-masuk" value={form.tanggal_masuk} onChange={e => set("tanggal_masuk", e.target.value)} className="rounded-sm" /></Field>
+              {(form.status_kepegawaian === "PTY" || form.tanggal_pengangkatan_pty) && (
+                <Field label="Tanggal Pengangkatan PTY">
+                  <Input
+                    type="date"
+                    data-testid="input-tanggal-pengangkatan-pty"
+                    value={form.tanggal_pengangkatan_pty || ""}
+                    onChange={e => set("tanggal_pengangkatan_pty", e.target.value)}
+                    className="rounded-sm border-sky-300 bg-sky-50/20"
+                  />
+                </Field>
+              )}
               <Field label="Status Keaktifan">
                 <Select value={form.status_aktif || "aktif"} onValueChange={v => set("status_aktif", v)}>
                   <SelectTrigger className="rounded-sm"><SelectValue /></SelectTrigger>
@@ -271,10 +282,20 @@ export default function EmployeeForm() {
                 </div>
               </div>
             )}
-            {form.tanggal_masuk && (
-              <div className="mt-4 pt-4 border-t border-slate-100">
-                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Masa Kerja (otomatis)</p>
-                <p className="font-mono font-semibold text-[#047857]" data-testid="masa-kerja-preview">{masaKerja(form.tanggal_masuk)}</p>
+            {(form.tanggal_masuk || (form.status_kepegawaian === "PTY" && form.tanggal_pengangkatan_pty)) && (
+              <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {form.tanggal_masuk && (
+                  <div>
+                    <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Masa Kerja Total (sejak awal masuk)</p>
+                    <p className="font-mono font-semibold text-[#047857]" data-testid="masa-kerja-preview">{masaKerja(form.tanggal_masuk)}</p>
+                  </div>
+                )}
+                {(form.status_kepegawaian === "PTY" || form.tanggal_pengangkatan_pty) && form.tanggal_pengangkatan_pty && (
+                  <div>
+                    <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Masa Kerja sebagai PTY</p>
+                    <p className="font-mono font-semibold text-sky-700" data-testid="masa-kerja-pty-preview">{masaKerja(form.tanggal_pengangkatan_pty)}</p>
+                  </div>
+                )}
               </div>
             )}
           </Card>

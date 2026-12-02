@@ -358,6 +358,12 @@ export default function EmployeeList() {
                         </span>
                       )}
                       <span className="text-[11px] font-mono text-slate-500">{e.status_kepegawaian || "—"}</span>
+                      {e.status_kepegawaian === "PTY" && (e.tanggal_masuk || e.tanggal_pengangkatan_pty) && (
+                        <div className="text-[10px] font-mono text-slate-400 leading-tight">
+                          {e.tanggal_masuk && <div>Masuk: {e.tanggal_masuk}</div>}
+                          {e.tanggal_pengangkatan_pty && <div className="text-sky-700">PTY: {e.tanggal_pengangkatan_pty}</div>}
+                        </div>
+                      )}
                     </div>
                   </TableCell>
                   <TableCell className="text-xs text-slate-600 font-mono">{e.pin_presensi || "—"}</TableCell>

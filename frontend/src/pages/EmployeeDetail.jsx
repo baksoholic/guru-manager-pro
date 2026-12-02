@@ -499,15 +499,28 @@ export default function EmployeeDetail() {
                 label="PIN Presensi (Fingerspot)"
                 value={<span className="font-mono font-semibold text-slate-800">{emp.pin_presensi || "Belum diatur"}</span>}
               />
-              <DataRow label="Tanggal Masuk" value={emp.tanggal_masuk} />
+              <DataRow label="Tanggal Awal Masuk Kerja" value={emp.tanggal_masuk} />
+              {(emp.status_kepegawaian === "PTY" || emp.tanggal_pengangkatan_pty) && (
+                <DataRow label="Tanggal Pengangkatan PTY" value={emp.tanggal_pengangkatan_pty || "Belum diisi"} />
+              )}
               <DataRow
-                label="Masa Kerja"
+                label="Masa Kerja (Total)"
                 value={
                   <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#047857]">
                     <Calendar size={13} weight="bold" /> {masaKerja(emp.tanggal_masuk)}
                   </span>
                 }
               />
+              {(emp.status_kepegawaian === "PTY" || emp.tanggal_pengangkatan_pty) && emp.tanggal_pengangkatan_pty && (
+                <DataRow
+                  label="Masa Kerja PTY"
+                  value={
+                    <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-sky-700">
+                      <Calendar size={13} weight="bold" /> {masaKerja(emp.tanggal_pengangkatan_pty)}
+                    </span>
+                  }
+                />
+              )}
               {settings.custom_employee_fields?.map((f) => (
                 <DataRow key={f.key} label={f.label} value={emp.custom_fields?.[f.key] || "-"} />
               ))}

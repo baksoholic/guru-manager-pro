@@ -24,10 +24,11 @@ import SecurityPage from "@/pages/SecurityPage";
 import CalendarPage from "@/pages/CalendarPage";
 import Layout from "@/components/Layout";
 
-function ProtectedRoute({ children, roles }) {
+function ProtectedRoute({ children, roles, allowAnalytics }) {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-slate-500 font-mono text-sm">Memuat...</div>;
   if (!user) return <Navigate to="/login" replace />;
+  if (allowAnalytics && user.can_view_analytics) return children;
   if (roles && !roles.includes(user.role)) return <Navigate to="/dashboard" replace />;
   return children;
 }
@@ -54,7 +55,7 @@ function AppRouter() {
         <Route path="/cuti" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan"]}><CutiPage /></ProtectedRoute>} />
         <Route path="/penilaian" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin"]}><PenilaianPage /></ProtectedRoute>} />
         <Route path="/presensi" element={<ProtectedRoute roles={["admin", "kabid_sdm"]}><PresensiPage /></ProtectedRoute>} />
-        <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm"]}><AnalyticsPage /></ProtectedRoute>} />
+        <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm", "kabid_keuangan"]} allowAnalytics><AnalyticsPage /></ProtectedRoute>} />
         <Route path="/master" element={<ProtectedRoute roles={["kabid_sdm"]}><MasterPage /></ProtectedRoute>} />
         <Route path="/pengguna" element={<ProtectedRoute roles={["kabid_sdm"]}><UsersPage /></ProtectedRoute>} />
         <Route path="/keamanan" element={<SecurityPage />} />
