@@ -23,7 +23,7 @@ function RekapPenilaianCard() {
     <Card data-testid="rekap-penilaian-card" className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-x-auto mb-6">
       <div className="p-4 border-b border-[#E4E4E7] flex items-center justify-between">
         <h3 className="font-display text-lg font-bold flex items-center gap-2">
-          <Star size={18} weight="bold" /> Rekap Nilai Pegawai {rec.scope === "unit" ? "— Unit Anda" : "— Seluruh Pegawai"}
+          <Star size={18} weight="bold" /> Rekap Nilai Pegawai {rec.scope === "all" ? "— Seluruh Pegawai" : "— Bawahan & Penilaian Anda"}
         </h3>
         <Badge variant="outline" className="rounded-sm text-[10px] font-mono">{rec.data.length} pegawai</Badge>
       </div>
@@ -123,7 +123,6 @@ export default function PenilaianPage() {
   const [empPresensi, setEmpPresensi] = useState(null);
 
   const isKabidSDM = user?.role === "kabid_sdm";
-  const isHR = ["admin", "kabid_sdm"].includes(user?.role);
 
   const updatePeriodSelection = (nextTahun, nextTw) => {
     const d = getTriwulanDates(nextTw, nextTahun);
@@ -141,7 +140,7 @@ export default function PenilaianPage() {
     const params = {};
     if (filterTw !== "ALL") params.triwulan = filterTw;
     if (filterTahun !== "ALL") params.tahun = Number(filterTahun);
-    const [p, e] = await Promise.all([api.get("/penilaian", { params }), api.get("/employees").catch(() => ({ data: [] }))]);
+    const [p, e] = await Promise.all([api.get("/penilaian", { params }), api.get("/penilaian/targets").catch(() => ({ data: [] }))]);
     setItems(p.data);
     setEmployees(e.data || []);
     const { data: st } = await api.get("/settings");
@@ -265,7 +264,7 @@ export default function PenilaianPage() {
   };
 
   const directSubs = employees.filter(e => user?.employee_id && e.atasan_langsung === user.employee_id);
-  const otherEmps = isHR ? employees.filter(e => !user?.employee_id || e.atasan_langsung !== user.employee_id) : [];
+  const otherEmps = isKabidSDM ? employees.filter(e => !user?.employee_id || e.atasan_langsung !== user.employee_id) : [];
   const ratees = [...directSubs, ...otherEmps];
 
   const set2Aspek = (i, k, v) =>
@@ -334,10 +333,10 @@ export default function PenilaianPage() {
         </Card>
       )}
 
-      {(isHR || ratees.length > 0) && (
+      {(isKabidSDM || ratees.length > 0) && (
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">
-            Penilaian Reguler Baru {isKabidSDM ? "(Kabid SDM — Bawahan Langsung & Pegawai)" : isHR ? "(Admin SDM)" : "(sebagai Atasan Langsung)"}
+            Penilaian Reguler Baru {isKabidSDM ? "(Kabid SDM — Bawahan Langsung & Pegawai)" : "(sebagai Atasan Langsung)"}
           </p>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
             <div className="md:col-span-2">

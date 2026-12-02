@@ -3768,12 +3768,15 @@ async def export_kehadiran(tahun: Optional[int] = None, user: UserOut = Depends(
 async def cuti_pending_count(user: UserOut = Depends(current_user)):
     atasan = 0
     subs = []
+    has_tier2 = None
     if user.employee_id:
         subs = await db.employees.find({"atasan_langsung": user.employee_id}, {"_id": 0, "id": 1}).to_list(1000)
         if subs:
             atasan = await db.cuti.count_documents({"pegawai_id": {"$in": [s["id"] for s in subs]}, "status": "pending_atasan"})
+        else:
+            has_tier2 = await db.employees.find_one({"penilai_tier2": user.employee_id}, {"_id": 0, "id": 1})
     hr = await db.cuti.count_documents({"status": "pending_kabid"}) if user.role in ("admin", "kabid_sdm") else 0
-    return {"count": atasan + hr, "atasan": atasan, "hr": hr, "is_atasan": bool(subs)}
+    return {"count": atasan + hr, "atasan": atasan, "hr": hr, "is_atasan": bool(subs or has_tier2)}
 
 
 @api_router.get("/employees/{emp_id}/struktur")
@@ -3805,11 +3808,34 @@ async def _indirect_boss_id(emp: dict) -> str:
     return (boss or {}).get("atasan_langsung") or ""
 
 
+async def _penilaian_visible_emp_ids(evaluator_emp_id: Optional[str]) -> tuple[list[str], list[str], list[str]]:
+    """Return (direct_sub_ids, indirect_sub_ids_without_override, assigned_tier2_ids) for an evaluator."""
+    if not evaluator_emp_id:
+        return [], [], []
+    direct = [e["id"] for e in await db.employees.find({"atasan_langsung": evaluator_emp_id}, {"_id": 0, "id": 1}).to_list(2000)]
+    assigned = [e["id"] for e in await db.employees.find({"penilai_tier2": evaluator_emp_id}, {"_id": 0, "id": 1}).to_list(2000)]
+    indirect = []
+    if direct:
+        indirect = [
+            e["id"]
+            for e in await db.employees.find(
+                {
+                    "atasan_langsung": {"$in": direct},
+                    "$or": [{"penilai_tier2": {"$exists": False}}, {"penilai_tier2": ""}],
+                },
+                {"_id": 0, "id": 1},
+            ).to_list(2000)
+        ]
+    return direct, indirect, assigned
+
+
 # ---------- Radar Penilaian ----------
 @api_router.get("/employees/{emp_id}/penilaian/radar")
 async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: UserOut = Depends(current_user)):
-    if user.role == "pegawai" and user.employee_id != emp_id:
-        raise HTTPException(status_code=403, detail="Tidak berhak")
+    if user.role != "kabid_sdm" and user.employee_id != emp_id:
+        direct, indirect, assigned = await _penilaian_visible_emp_ids(user.employee_id)
+        if emp_id not in (set(direct) | set(indirect) | set(assigned)):
+            raise HTTPException(status_code=403, detail="Tidak berhak")
     q = {"pegawai_id": emp_id}
     if periode: q["periode"] = periode
     p = await db.penilaian.find(q, {"_id": 0}).sort("created_at", -1).limit(1).to_list(1)
@@ -3868,19 +3894,31 @@ def _triwulan_dates(triwulan: str, tahun: int) -> tuple[str, str]:
 
 
 # ==================== PENILAIAN PEGAWAI ====================
+@api_router.get("/penilaian/targets")
+async def list_penilaian_targets(user: UserOut = Depends(current_user)):
+    """Pegawai yang dapat dipilih pada Penilaian Baru: semua untuk Kabid SDM, hanya bawahan langsung untuk lainnya."""
+    proj = {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1, "penilai_tier2": 1, "status_aktif": 1}
+    if user.role == "kabid_sdm":
+        return await db.employees.find({}, proj).sort("nama", 1).to_list(2000)
+    if not user.employee_id:
+        return []
+    return await db.employees.find({"atasan_langsung": user.employee_id}, proj).sort("nama", 1).to_list(2000)
+
+
 @api_router.get("/penilaian")
 async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str] = None,
                          tahun: Optional[int] = None, triwulan: Optional[str] = None,
                          user: UserOut = Depends(current_user)):
     q = {}
-    if user.role not in HR_ROLES:
+    if user.role != "kabid_sdm":
         visible = {user.employee_id} if user.employee_id else set()
         if user.employee_id:
-            direct = [e["id"] for e in await db.employees.find({"atasan_langsung": user.employee_id}, {"_id": 0, "id": 1}).to_list(1000)]
-            indirect = [e["id"] for e in await db.employees.find({"atasan_langsung": {"$in": direct}}, {"_id": 0, "id": 1}).to_list(1000)] if direct else []
-            assigned = [e["id"] for e in await db.employees.find({"penilai_tier2": user.employee_id}, {"_id": 0, "id": 1}).to_list(1000)]
+            direct, indirect, assigned = await _penilaian_visible_emp_ids(user.employee_id)
             visible |= set(direct) | set(indirect) | set(assigned)
-        q["pegawai_id"] = {"$in": list(visible)}
+        if pegawai_id:
+            q["pegawai_id"] = pegawai_id if pegawai_id in visible else "__none__"
+        else:
+            q["pegawai_id"] = {"$in": list(visible)}
     elif pegawai_id:
         q["pegawai_id"] = pegawai_id
     if periode:
@@ -3904,9 +3942,9 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
         assigned = (emps.get(d["pegawai_id"]) or {}).get("penilai_tier2") or ""
         tier2_target = assigned or indirect
         d["can_tier2"] = d.get("status") != "selesai" and (
-            user.role in ("admin", "kabid_sdm") or (bool(user.employee_id) and tier2_target == user.employee_id))
+            user.role == "kabid_sdm" or (bool(user.employee_id) and tier2_target == user.employee_id))
         d["can_disiplin_kabid"] = user.role == "kabid_sdm"
-        d["can_delete"] = user.role in ("admin", "kabid_sdm") or (
+        d["can_delete"] = user.role == "kabid_sdm" or (
             d.get("atasan_by") == user.user_id and d.get("status") != "selesai")
         t_start = (d.get("tanggal_mulai") or "").strip()
         t_end = (d.get("tanggal_selesai") or "").strip()
@@ -3930,7 +3968,7 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
 async def delete_penilaian(pid: str, user: UserOut = Depends(current_user)):
     p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
     if not p: raise HTTPException(status_code=404, detail="Tidak ditemukan")
-    if user.role not in ("admin", "kabid_sdm") and not (p.get("atasan_by") == user.user_id and p.get("status") != "selesai"):
+    if user.role != "kabid_sdm" and not (p.get("atasan_by") == user.user_id and p.get("status") != "selesai"):
         raise HTTPException(status_code=403, detail="Tidak berhak menghapus penilaian ini")
     await db.penilaian.delete_one({"id": pid})
     return {"ok": True}
@@ -4874,7 +4912,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     if not pegawai_id: raise HTTPException(status_code=400, detail="Pegawai wajib diisi")
     emp = await db.employees.find_one({"id": pegawai_id}, {"_id": 0})
     if not emp: raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
-    if user.role not in ("admin", "kabid_sdm") and (not user.employee_id or emp.get("atasan_langsung") != user.employee_id):
+    if user.role != "kabid_sdm" and (not user.employee_id or emp.get("atasan_langsung") != user.employee_id):
         raise HTTPException(status_code=403, detail="Bukan atasan langsung pegawai ini")
     is_kabid = user.role == "kabid_sdm"
     aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
@@ -4959,23 +4997,18 @@ async def _notify_tier2(emp: dict, pen: dict):
 @api_router.get("/reports/penilaian-recap")
 async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = None,
                           triwulan: Optional[str] = None, user: UserOut = Depends(current_user)):
-    """Rekap penilaian: Kabid SDM melihat seluruh pegawai; atasan langsung hanya pegawai di unitnya."""
+    """Rekap penilaian: Kabid SDM melihat seluruh pegawai; penilai hanya melihat bawahan langsung & tidak langsung yang ditetapkan."""
     proj = {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1, "jabatan": 1}
     if user.role == "kabid_sdm":
         emps = await db.employees.find({}, proj).sort("nama", 1).to_list(5000)
         scope = "all"
     elif user.employee_id:
-        subs = await db.employees.find({"atasan_langsung": user.employee_id}, {"_id": 0, "id": 1}).to_list(5000)
-        assigned = await db.employees.find({"penilai_tier2": user.employee_id}, {"_id": 0, "id": 1}).to_list(5000)
-        if not subs and not assigned:
-            return {"scope": "none", "data": []}  # hanya atasan langsung / tier 2 yang boleh melihat rekap
-        me = await db.employees.find_one({"id": user.employee_id}, {"_id": 0, "unit": 1}) or {}
-        direct_ids = [s["id"] for s in subs]
-        assigned_ids = [a["id"] for a in assigned]
-        indirect_ids = [e["id"] for e in await db.employees.find({"atasan_langsung": {"$in": direct_ids}}, {"_id": 0, "id": 1}).to_list(5000)] if direct_ids else []
-        emps = await db.employees.find(
-            {"$or": [{"unit": me.get("unit")}, {"id": {"$in": direct_ids + indirect_ids + assigned_ids}}]}, proj).sort("nama", 1).to_list(5000)
-        scope = "unit"
+        direct_ids, indirect_ids, assigned_ids = await _penilaian_visible_emp_ids(user.employee_id)
+        allowed_ids = sorted(set(direct_ids) | set(indirect_ids) | set(assigned_ids))
+        if not allowed_ids:
+            return {"scope": "none", "data": []}
+        emps = await db.employees.find({"id": {"$in": allowed_ids}}, proj).sort("nama", 1).to_list(5000)
+        scope = "bawahan"
     else:
         return {"scope": "none", "data": []}
     ids = [e["id"] for e in emps]
@@ -5011,7 +5044,7 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
     emp = await db.employees.find_one({"id": p["pegawai_id"]}, {"_id": 0}) or {}
     indirect = await _indirect_boss_id(emp)
     tier2_target = (emp.get("penilai_tier2") or "") or indirect
-    if user.role not in ("admin", "kabid_sdm") and not (user.employee_id and tier2_target == user.employee_id):
+    if user.role != "kabid_sdm" and not (user.employee_id and tier2_target == user.employee_id):
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
     is_kabid = user.role == "kabid_sdm"
     aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
