@@ -15,12 +15,13 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle
 } from "@/components/ui/alert-dialog";
-import { Plus, MagnifyingGlass, DownloadSimple, PencilSimple, Trash, Eye, FileCsv, FileXls, Funnel, X } from "@phosphor-icons/react";
+import { Plus, MagnifyingGlass, DownloadSimple, PencilSimple, Trash, Eye, FileCsv, FileXls, Funnel, X, ArrowsDownUp, SortAscending, SortDescending } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
 import ImportCsvDialog from "@/components/ImportCsvDialog";
+import { masaKerja, masaKerjaYears, usiaTahunBulan } from "@/lib/date";
 
 export default function EmployeeList() {
   const { user } = useAuth();
@@ -32,6 +33,8 @@ export default function EmployeeList() {
   const [unitFilter, setUnitFilter] = useState("all");
   const [statusKepegawaianFilter, setStatusKepegawaianFilter] = useState("all");
   const [jabatanFilter, setJabatanFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("nama");
+  const [sortDir, setSortDir] = useState("asc");
   const [loading, setLoading] = useState(true);
   const [toDelete, setToDelete] = useState(null);
   const [selected, setSelected] = useState(new Set());
@@ -99,19 +102,58 @@ export default function EmployeeList() {
     );
   }, [items, q, unitFilter, statusKepegawaianFilter, jabatanFilter]);
 
-  const filtered = useMemo(() => {
-    if (statusFilter === "aktif") return baseFiltered.filter(e => e.status_aktif !== "resign");
-    if (statusFilter === "resign") return baseFiltered.filter(e => e.status_aktif === "resign");
-    return baseFiltered;
-  }, [baseFiltered, statusFilter]);
+  const handleSortChange = (val) => {
+    setSortBy(val);
+    setSortDir(val === "nama" ? "asc" : "desc");
+  };
 
-  const hasActiveFilter = q.trim() !== "" || statusFilter !== "all" || unitFilter !== "all" || statusKepegawaianFilter !== "all" || jabatanFilter !== "all";
+  const filtered = useMemo(() => {
+    const byStatus =
+      statusFilter === "aktif"
+        ? baseFiltered.filter(e => e.status_aktif !== "resign")
+        : statusFilter === "resign"
+        ? baseFiltered.filter(e => e.status_aktif === "resign")
+        : [...baseFiltered];
+
+    const mult = sortDir === "asc" ? 1 : -1;
+    const metricOf = (e) => {
+      if (sortBy === "masa_kerja") {
+        const y = e.tanggal_masuk ? masaKerjaYears(e.tanggal_masuk) : null;
+        return e.tanggal_masuk ? y : null;
+      }
+      if (sortBy === "usia") {
+        const u = usiaTahunBulan(e.tanggal_lahir);
+        return u ? u.yearsFloat : null;
+      }
+      if (sortBy === "nilai_kinerja") {
+        return e.nilai_kinerja != null ? Number(e.nilai_kinerja) : null;
+      }
+      return e.nama || "";
+    };
+
+    return [...byStatus].sort((a, b) => {
+      if (sortBy === "nama") {
+        return (a.nama || "").localeCompare(b.nama || "", "id") * mult;
+      }
+      const va = metricOf(a);
+      const vb = metricOf(b);
+      if (va == null && vb == null) return (a.nama || "").localeCompare(b.nama || "", "id");
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      if (va !== vb) return (va - vb) * mult;
+      return (a.nama || "").localeCompare(b.nama || "", "id");
+    });
+  }, [baseFiltered, statusFilter, sortBy, sortDir]);
+
+  const hasActiveFilter = q.trim() !== "" || statusFilter !== "all" || unitFilter !== "all" || statusKepegawaianFilter !== "all" || jabatanFilter !== "all" || sortBy !== "nama";
   const resetFilters = () => {
     setQ("");
     setStatusFilter("all");
     setUnitFilter("all");
     setStatusKepegawaianFilter("all");
     setJabatanFilter("all");
+    setSortBy("nama");
+    setSortDir("asc");
   };
 
   const doDelete = async () => {
@@ -312,6 +354,41 @@ export default function EmployeeList() {
               </SelectContent>
             </Select>
 
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono tracking-[0.15em] uppercase text-slate-500 ml-1">
+                <ArrowsDownUp size={13} weight="bold" /> Urut:
+              </span>
+              <Select value={sortBy} onValueChange={handleSortChange}>
+                <SelectTrigger data-testid="sort-by" className="rounded-sm h-9 w-44 text-xs border-slate-200">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="nama">Nama Pegawai</SelectItem>
+                  <SelectItem value="masa_kerja">Masa Kerja</SelectItem>
+                  <SelectItem value="usia">Usia</SelectItem>
+                  <SelectItem value="nilai_kinerja">Nilai Kinerja</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="sort-dir-btn"
+                onClick={() => setSortDir(d => d === "asc" ? "desc" : "asc")}
+                className="rounded-sm h-9 px-2.5 text-xs border-slate-200 font-mono"
+                title={sortDir === "desc" ? "Menurun (Tertinggi / Tertua / Terlama)" : "Menaik (Terendah / Termuda / Terbaru)"}
+              >
+                {sortDir === "desc" ? <SortDescending size={14} weight="bold" className="mr-1" /> : <SortAscending size={14} weight="bold" className="mr-1" />}
+                {sortBy === "nama"
+                  ? sortDir === "asc" ? "A–Z" : "Z–A"
+                  : sortBy === "masa_kerja"
+                  ? sortDir === "desc" ? "Terlama" : "Terbaru"
+                  : sortBy === "usia"
+                  ? sortDir === "desc" ? "Tertua" : "Termuda"
+                  : sortDir === "desc" ? "Tertinggi" : "Terendah"}
+              </Button>
+            </div>
+
             {hasActiveFilter && (
               <Button
                 data-testid="reset-filters-btn"
@@ -342,16 +419,20 @@ export default function EmployeeList() {
                 <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Unit</TableHead>
                 <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Gender</TableHead>
                 <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Status</TableHead>
+                <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Kinerja</TableHead>
                 <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">PIN</TableHead>
                 <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500 text-right">Aksi</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow><TableCell colSpan={canEditEmployees ? 10 : 9} className="text-center py-16 text-slate-500 font-mono text-xs">Memuat data...</TableCell></TableRow>
+                <TableRow><TableCell colSpan={canEditEmployees ? 11 : 10} className="text-center py-16 text-slate-500 font-mono text-xs">Memuat data...</TableCell></TableRow>
               ) : filtered.length === 0 ? (
-                <TableRow><TableCell colSpan={canEditEmployees ? 10 : 9} className="text-center py-16 text-slate-500 font-mono text-xs">Tidak ada pegawai.</TableCell></TableRow>
-              ) : filtered.map((e, i) => (
+                <TableRow><TableCell colSpan={canEditEmployees ? 11 : 10} className="text-center py-16 text-slate-500 font-mono text-xs">Tidak ada pegawai.</TableCell></TableRow>
+              ) : filtered.map((e, i) => {
+                const mk = e.tanggal_masuk ? masaKerja(e.tanggal_masuk) : null;
+                const usia = usiaTahunBulan(e.tanggal_lahir);
+                return (
                 <TableRow key={e.id} data-testid={`row-${e.nip}`} className="border-[#E4E4E7] hover:bg-slate-50">
                   {canEditEmployees && (
                     <TableCell>
@@ -360,7 +441,16 @@ export default function EmployeeList() {
                   )}
                   <TableCell className="font-mono text-xs text-slate-400 tabular">{String(i + 1).padStart(2, "0")}</TableCell>
                   <TableCell className="font-mono text-xs tabular">{e.nip}</TableCell>
-                  <TableCell><Link to={`/pegawai/${e.id}`} className="font-medium text-slate-900 hover:text-[#047857]">{e.nama}</Link></TableCell>
+                  <TableCell>
+                    <Link to={`/pegawai/${e.id}`} className="font-medium text-slate-900 hover:text-[#047857]">{e.nama}</Link>
+                    {(usia || (mk && mk !== "-")) && (
+                      <div className="text-[10px] font-mono text-slate-400 leading-tight mt-0.5">
+                        {usia ? `Usia ${usia.label}` : ""}
+                        {usia && mk && mk !== "-" ? " · " : ""}
+                        {mk && mk !== "-" ? `Kerja ${mk}` : ""}
+                      </div>
+                    )}
+                  </TableCell>
                   <TableCell className="text-sm">{e.jabatan}</TableCell>
                   <TableCell className="text-sm text-slate-600">{e.unit}</TableCell>
                   <TableCell>
@@ -388,6 +478,19 @@ export default function EmployeeList() {
                       )}
                     </div>
                   </TableCell>
+                  <TableCell className="text-right font-mono text-xs tabular">
+                    {e.nilai_kinerja != null ? (
+                      <Badge
+                        variant="outline"
+                        className="rounded-sm font-mono text-[11px] border-emerald-200 bg-emerald-50 text-[#047857]"
+                        title={e.nilai_kinerja_periode ? `Periode: ${e.nilai_kinerja_periode}` : ""}
+                      >
+                        {Number(e.nilai_kinerja).toFixed(2)}
+                      </Badge>
+                    ) : (
+                      <span className="text-slate-300">—</span>
+                    )}
+                  </TableCell>
                   <TableCell className="text-xs text-slate-600 font-mono">{e.pin_presensi || "—"}</TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
@@ -407,7 +510,8 @@ export default function EmployeeList() {
                     </div>
                   </TableCell>
                 </TableRow>
-              ))}
+                );
+              })}
             </TableBody>
           </Table>
         </div>

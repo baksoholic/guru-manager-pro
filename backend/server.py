@@ -40,7 +40,7 @@ from urllib.parse import urlparse, quote
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import List, Optional, Literal
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, date, timezone, timedelta
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -1552,6 +1552,39 @@ def _build_employee_filter_query(
     return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
 
+def _parse_date_str(val: Optional[str]) -> Optional[date]:
+    s = (val or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+async def _attach_latest_nilai_kinerja(docs: list[dict]) -> None:
+    emp_ids = [d.get("id") for d in docs if d.get("id")]
+    if not emp_ids:
+        return
+    pens = await db.penilaian.find(
+        {"pegawai_id": {"$in": emp_ids}},
+        {"_id": 0, "pegawai_id": 1, "rata_akhir": 1, "periode": 1, "status": 1, "created_at": 1},
+    ).sort("created_at", -1).to_list(20000)
+    latest: dict = {}
+    for p in pens:
+        latest.setdefault(p["pegawai_id"], p)
+    for d in docs:
+        lp = latest.get(d.get("id"))
+        if lp and lp.get("rata_akhir") is not None:
+            d["nilai_kinerja"] = float(lp["rata_akhir"])
+            d["nilai_kinerja_periode"] = lp.get("periode") or ""
+        else:
+            d["nilai_kinerja"] = None
+            d["nilai_kinerja_periode"] = ""
+
+
 @api_router.get("/employees")
 async def list_employees(
     user: UserOut = Depends(current_user),
@@ -1578,6 +1611,7 @@ async def list_employees(
         return own + subs
 
     docs = await db.employees.find(q, {"_id": 0}).sort("nama", 1).to_list(2000)
+    await _attach_latest_nilai_kinerja(docs)
     for d in docs:
         if not d.get("status_aktif"):
             d["status_aktif"] = "aktif"
@@ -1865,6 +1899,64 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
         by_jabatan[j] = by_jabatan.get(j, 0) + 1
         by_unit[u] = by_unit.get(u, 0) + 1
         by_status[s] = by_status.get(s, 0) + 1
+
+    today = datetime.now(timezone(timedelta(hours=7))).date()
+    birthdays_this_month = []
+    approaching_retirement = []
+    for d in docs:
+        if d.get("status_aktif") == "resign":
+            continue
+        dob = _parse_date_str(d.get("tanggal_lahir"))
+        if not dob:
+            continue
+        if dob.month == today.month:
+            last_day = calendar.monthrange(today.year, dob.month)[1]
+            bday_day = min(dob.day, last_day)
+            bday_this_year = date(today.year, dob.month, bday_day)
+            days_diff = (bday_this_year - today).days
+            birthdays_this_month.append({
+                "id": d.get("id"),
+                "nip": d.get("nip") or "",
+                "nama": d.get("nama") or "",
+                "jabatan": d.get("jabatan") or "",
+                "unit": d.get("unit") or "",
+                "tanggal_lahir": d.get("tanggal_lahir") or "",
+                "tanggal_ultah": bday_this_year.isoformat(),
+                "hari": bday_day,
+                "usia_ke": today.year - dob.year,
+                "days_diff": days_diff,
+            })
+
+        pensiun_year = dob.year + 56
+        pensiun_day = min(dob.day, calendar.monthrange(pensiun_year, dob.month)[1])
+        pensiun_date = date(pensiun_year, dob.month, pensiun_day)
+        days_to_pensiun = (pensiun_date - today).days
+        if days_to_pensiun <= 5 * 366:
+            age_y = today.year - dob.year
+            age_m = today.month - dob.month
+            if today.day < dob.day:
+                age_m -= 1
+            if age_m < 0:
+                age_y -= 1
+                age_m += 12
+            approaching_retirement.append({
+                "id": d.get("id"),
+                "nip": d.get("nip") or "",
+                "nama": d.get("nama") or "",
+                "jabatan": d.get("jabatan") or "",
+                "unit": d.get("unit") or "",
+                "tanggal_lahir": d.get("tanggal_lahir") or "",
+                "tanggal_pensiun": pensiun_date.isoformat(),
+                "usia_tahun": age_y,
+                "usia_bulan": age_m,
+                "days_to_pensiun": days_to_pensiun,
+            })
+
+    birthdays_this_month.sort(
+        key=lambda x: (0 if x["days_diff"] >= 0 else 1, x["days_diff"] if x["days_diff"] >= 0 else -x["days_diff"], x["nama"].lower())
+    )
+    approaching_retirement.sort(key=lambda x: (x["days_to_pensiun"], x["nama"].lower()))
+
     return {
         "scope": user.dashboard_scope,
         "unit_name": user.unit if user.dashboard_scope == "unit" else "",
@@ -1876,6 +1968,9 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
         "jabatan": [{"name": k, "value": v} for k, v in sorted(by_jabatan.items(), key=lambda x: -x[1])],
         "unit": [{"name": k, "value": v} for k, v in sorted(by_unit.items(), key=lambda x: -x[1])],
         "status_kepegawaian": [{"name": k, "value": v} for k, v in by_status.items()],
+        "bulan_ini": BULAN_ID[today.month - 1],
+        "ulang_tahun_bulan_ini": birthdays_this_month,
+        "mendekati_pensiun": approaching_retirement,
     }
 
 

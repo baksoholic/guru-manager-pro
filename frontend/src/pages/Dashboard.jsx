@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Users, GenderIntersex, Buildings, Sparkle, IdentificationCard, CalendarPlus, TrendUp, ChartLine, Clock } from "@phosphor-icons/react";
+import { Users, GenderIntersex, Buildings, Sparkle, IdentificationCard, CalendarPlus, TrendUp, ChartLine, Clock, Cake, HourglassHigh } from "@phosphor-icons/react";
 import {
   BarChart, Bar, ComposedChart, Line, XAxis, YAxis, ResponsiveContainer, Tooltip,
   PieChart, Pie, Cell, Legend, CartesianGrid
@@ -17,6 +18,29 @@ import PresensiCard from "@/components/PresensiCard";
 const COLORS = ["#047857", "#0EA5E9", "#D97706", "#16A34A", "#DC2626", "#7C3AED", "#DB2777", "#0891B2"];
 
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
+
+const BULAN_NAMA = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+const fmtDateShort = (iso) => {
+  if (!iso) return "-";
+  const [y, m, d] = String(iso).slice(0, 10).split("-");
+  const mi = parseInt(m, 10) - 1;
+  return y && m && d && BULAN_NAMA[mi] ? `${parseInt(d, 10)} ${BULAN_NAMA[mi]} ${y}` : iso;
+};
+const fmtDayMonth = (iso) => {
+  if (!iso) return "-";
+  const [, m, d] = String(iso).slice(0, 10).split("-");
+  const mi = parseInt(m, 10) - 1;
+  return m && d && BULAN_NAMA[mi] ? `${parseInt(d, 10)} ${BULAN_NAMA[mi]}` : iso;
+};
+const fmtSisaPensiun = (days) => {
+  if (days <= 0) return "Sudah ≥ 56 thn";
+  if (days <= 45) return `${days} hari lagi`;
+  const months = Math.round(days / 30.4375);
+  if (months < 12) return `${months} bln lagi`;
+  const yrs = Math.floor(months / 12);
+  const rem = months % 12;
+  return rem > 0 ? `${yrs} thn ${rem} bln lagi` : `${yrs} thn lagi`;
+};
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -163,6 +187,116 @@ function StaffDashboard() {
           </div>
         </Card>
       )}
+
+      {/* Ulang Tahun Bulan Ini & Mendekati Masa Pensiun (56 Tahun) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-8">
+        <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6" data-testid="dashboard-birthdays-card">
+          <div className="flex items-start justify-between mb-4 gap-2">
+            <div>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-1">
+                Ulang Tahun Terdekat — {stats.bulan_ini || "Bulan Ini"}
+              </p>
+              <h3 className="font-display text-xl font-bold flex items-center gap-2">
+                <Cake size={20} weight="bold" className="text-[#047857]" />
+                Ulang Tahun Pegawai Bulan Ini
+              </h3>
+            </div>
+            <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-emerald-200 bg-emerald-50 text-[#047857]">
+              {(stats.ulang_tahun_bulan_ini || []).length} pegawai
+            </Badge>
+          </div>
+          {!(stats.ulang_tahun_bulan_ini || []).length ? (
+            <p className="text-xs font-mono text-slate-400 py-6 text-center">
+              Tidak ada pegawai aktif yang berulang tahun pada bulan ini.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto pr-1">
+              {(stats.ulang_tahun_bulan_ini || []).map((b) => {
+                const isToday = b.days_diff === 0;
+                const isSoon = b.days_diff > 0 && b.days_diff <= 7;
+                const badgeText = isToday
+                  ? "Hari ini!"
+                  : b.days_diff === 1
+                  ? "Besok"
+                  : b.days_diff > 1
+                  ? `${b.days_diff} hari lagi`
+                  : "Sudah lewat";
+                const badgeCls = isToday
+                  ? "border-[#16A34A] bg-emerald-600 text-white"
+                  : isSoon
+                  ? "border-emerald-300 bg-emerald-50 text-[#047857]"
+                  : b.days_diff > 7
+                  ? "border-sky-200 bg-sky-50 text-sky-800"
+                  : "border-slate-200 bg-slate-50 text-slate-400";
+                return (
+                  <div key={b.id} className={`py-2.5 flex items-center justify-between gap-3 ${b.days_diff < 0 ? "opacity-65" : ""}`}>
+                    <div className="min-w-0">
+                      <Link to={`/pegawai/${b.id}`} className="font-medium text-sm text-slate-900 hover:text-[#047857] truncate block">
+                        {b.nama}
+                      </Link>
+                      <p className="text-xs text-slate-500 truncate">
+                        {b.jabatan}{b.unit ? ` · ${b.unit}` : ""} · <span className="font-mono text-slate-700">{fmtDayMonth(b.tanggal_ultah)}</span> (ke-{b.usia_ke} thn)
+                      </p>
+                    </div>
+                    <Badge variant="outline" className={`rounded-sm shrink-0 font-mono text-[10px] ${badgeCls}`}>
+                      {badgeText}
+                    </Badge>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+
+        <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6" data-testid="dashboard-retirement-card">
+          <div className="flex items-start justify-between mb-4 gap-2">
+            <div>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#D97706] mb-1">
+                Proyeksi Pensiun (Batas Usia 56 Tahun)
+              </p>
+              <h3 className="font-display text-xl font-bold flex items-center gap-2">
+                <HourglassHigh size={20} weight="bold" className="text-[#D97706]" />
+                Mendekati Masa Pensiun
+              </h3>
+            </div>
+            <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-amber-200 bg-amber-50 text-amber-800">
+              {(stats.mendekati_pensiun || []).length} pegawai
+            </Badge>
+          </div>
+          {!(stats.mendekati_pensiun || []).length ? (
+            <p className="text-xs font-mono text-slate-400 py-6 text-center">
+              Belum ada pegawai aktif dalam 5 tahun menuju usia pensiun 56 tahun.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto pr-1">
+              {(stats.mendekati_pensiun || []).map((r) => {
+                const overdue = r.days_to_pensiun <= 0;
+                const urgent = r.days_to_pensiun > 0 && r.days_to_pensiun <= 365;
+                const badgeCls = overdue
+                  ? "border-[#DC2626] bg-red-50 text-[#DC2626]"
+                  : urgent
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : "border-slate-200 bg-slate-50 text-slate-700";
+                return (
+                  <div key={r.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <Link to={`/pegawai/${r.id}`} className="font-medium text-sm text-slate-900 hover:text-[#047857] truncate block">
+                        {r.nama}
+                      </Link>
+                      <p className="text-xs text-slate-500 truncate">
+                        {r.jabatan}{r.unit ? ` · ${r.unit}` : ""} · Usia <span className="font-mono text-slate-700">{r.usia_tahun} thn {r.usia_bulan} bln</span> · Pensiun <span className="font-mono">{fmtDateShort(r.tanggal_pensiun)}</span>
+                      </p>
+                    </div>
+                    <Badge variant="outline" className={`rounded-sm shrink-0 font-mono text-[10px] ${badgeCls}`}>
+                      {fmtSisaPensiun(r.days_to_pensiun)}
+                    </Badge>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      </div>
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-8">
