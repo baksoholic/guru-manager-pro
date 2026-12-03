@@ -4385,7 +4385,7 @@ async def _penilaian_visible_emp_ids(evaluator_emp_id: Optional[str]) -> tuple[l
             for e in await db.employees.find(
                 {
                     "atasan_langsung": {"$in": direct},
-                    "$or": [{"penilai_tier2": {"$exists": False}}, {"penilai_tier2": ""}],
+                    "$or": [{"penilai_tier2": {"$exists": False}}, {"penilai_tier2": ""}, {"penilai_tier2": None}],
                 },
                 {"_id": 0, "id": 1},
             ).to_list(2000)
@@ -4460,13 +4460,27 @@ def _triwulan_dates(triwulan: str, tahun: int) -> tuple[str, str]:
 # ==================== PENILAIAN PEGAWAI ====================
 @api_router.get("/penilaian/targets")
 async def list_penilaian_targets(user: UserOut = Depends(current_user)):
-    """Pegawai yang dapat dipilih pada Penilaian Baru: semua untuk Kabid SDM, hanya bawahan langsung untuk lainnya."""
+    """Pegawai yang dapat dipilih pada Penilaian Baru & Penilai Tier 2."""
     proj = {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1, "penilai_tier2": 1, "status_aktif": 1}
     if user.role == "kabid_sdm":
-        return await db.employees.find({}, proj).sort("nama", 1).to_list(2000)
+        docs = await db.employees.find({}, proj).sort("nama", 1).to_list(2000)
+        for d in docs:
+            d["is_direct"] = bool(user.employee_id and d.get("atasan_langsung") == user.employee_id)
+            d["is_tier2"] = True
+        return docs
     if not user.employee_id:
         return []
-    return await db.employees.find({"atasan_langsung": user.employee_id}, proj).sort("nama", 1).to_list(2000)
+    direct, indirect, assigned = await _penilaian_visible_emp_ids(user.employee_id)
+    visible_ids = sorted(set(direct) | set(indirect) | set(assigned))
+    if not visible_ids:
+        return []
+    direct_set = set(direct)
+    tier2_set = set(indirect) | set(assigned)
+    docs = await db.employees.find({"id": {"$in": visible_ids}}, proj).sort("nama", 1).to_list(2000)
+    for d in docs:
+        d["is_direct"] = d["id"] in direct_set
+        d["is_tier2"] = d["id"] in tier2_set
+    return docs
 
 
 @api_router.get("/penilaian")
@@ -4501,15 +4515,23 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
         async for pr in db.presensi.find({"pegawai_id": {"$in": emp_ids}}, {"_id": 0, "pegawai_id": 1, "tanggal": 1, "terlambat": 1, "jam_masuk": 1, "batas_masuk": 1}):
             pres_by_emp.setdefault(pr["pegawai_id"], []).append(pr)
     for d in docs:
+        emp_doc = emps.get(d["pegawai_id"]) or {}
         d["pegawai"] = emps.get(d["pegawai_id"])
         indirect = boss_of.get(boss_of.get(d["pegawai_id"]) or "") or ""
-        assigned = (emps.get(d["pegawai_id"]) or {}).get("penilai_tier2") or ""
+        assigned = emp_doc.get("penilai_tier2") or ""
         tier2_target = assigned or indirect
-        d["can_tier2"] = d.get("status") != "selesai" and (
+        has_t1 = bool(d.get("aspek_atasan"))
+        has_t2 = bool(d.get("aspek_atasan_tidak_langsung"))
+        d["can_tier1"] = not has_t1 and d.get("status") != "selesai" and (
+            user.role == "kabid_sdm" or (bool(user.employee_id) and emp_doc.get("atasan_langsung") == user.employee_id))
+        d["can_tier2"] = not has_t2 and d.get("status") != "selesai" and (
             user.role == "kabid_sdm" or (bool(user.employee_id) and tier2_target == user.employee_id))
         d["can_disiplin_kabid"] = user.role == "kabid_sdm"
         d["can_delete"] = user.role == "kabid_sdm" or (
-            d.get("atasan_by") == user.user_id and d.get("status") != "selesai")
+            d.get("status") != "selesai" and (
+                d.get("atasan_by") == user.user_id or (not has_t1 and d.get("atasan_tidak_langsung_by") == user.user_id)
+            )
+        )
         t_start = (d.get("tanggal_mulai") or "").strip()
         t_end = (d.get("tanggal_selesai") or "").strip()
         yr = str(d.get("tahun") or "") if d.get("tahun") else str(d.get("periode") or "")[:4]
@@ -4532,7 +4554,11 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
 async def delete_penilaian(pid: str, user: UserOut = Depends(current_user)):
     p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
     if not p: raise HTTPException(status_code=404, detail="Tidak ditemukan")
-    if user.role != "kabid_sdm" and not (p.get("atasan_by") == user.user_id and p.get("status") != "selesai"):
+    can_creator_delete = p.get("status") != "selesai" and (
+        p.get("atasan_by") == user.user_id
+        or (not p.get("aspek_atasan") and p.get("atasan_tidak_langsung_by") == user.user_id)
+    )
+    if user.role != "kabid_sdm" and not can_creator_delete:
         raise HTTPException(status_code=403, detail="Tidak berhak menghapus penilaian ini")
     await db.penilaian.delete_one({"id": pid})
     return {"ok": True}
@@ -5503,6 +5529,30 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     default_periode = f"TA {tahun}/{tahun + 1} - {triwulan}" if triwulan in ("TW1", "TW2", "TW3", "TW4") else f"TA {tahun}/{tahun + 1}"
     periode = (str(body.get("periode") or "").strip()) or default_periode
 
+    existing_t2 = await db.penilaian.find_one(
+        {"pegawai_id": pegawai_id, "periode": periode, "status": "menunggu_tier_1"},
+        {"_id": 0},
+    )
+    if existing_t2:
+        merged_doc = {
+            **existing_t2,
+            "aspek_atasan": aspek,
+            "catatan_atasan": body.get("catatan", ""),
+            "atasan_by": user.user_id,
+            "atasan_name": user.name,
+            "atasan_at": datetime.now(timezone.utc).isoformat(),
+            "status": "selesai" if existing_t2.get("aspek_atasan_tidak_langsung") else "penilaian_1_selesai",
+        }
+        if is_kabid and disiplin_val > 0:
+            merged_doc["nilai_disiplin_kabid"] = disiplin_val
+            merged_doc["catatan_disiplin_kabid"] = body.get("catatan_disiplin", "")
+            merged_doc["disiplin_by"] = user.user_id
+            merged_doc["disiplin_name"] = user.name
+            merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
+        merged_doc.update(_compute_penilaian_scores(merged_doc))
+        await db.penilaian.update_one({"id": existing_t2["id"]}, {"$set": merged_doc})
+        return merged_doc
+
     doc = {
         "id": str(uuid.uuid4()),
         "pegawai_id": pegawai_id,
@@ -5601,6 +5651,108 @@ async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = 
     return {"scope": scope, "data": data}
 
 
+@api_router.post("/penilaian/tier2")
+async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(current_user)):
+    """Penilai Tier 2 dapat langsung menilai pegawai target Tier 2 (melanjutkan Tier 1 jika ada, atau membuat baru menunggu Tier 1)."""
+    pegawai_id = body.get("pegawai_id")
+    if not pegawai_id:
+        raise HTTPException(status_code=400, detail="Pegawai wajib diisi")
+    emp = await db.employees.find_one({"id": pegawai_id}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
+    indirect = await _indirect_boss_id(emp)
+    tier2_target = (emp.get("penilai_tier2") or "") or indirect
+    if user.role != "kabid_sdm" and not (user.employee_id and tier2_target == user.employee_id):
+        raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
+
+    is_kabid = user.role == "kabid_sdm"
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+
+    now_utc = datetime.now(timezone.utc)
+    default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
+    tahun = int(body.get("tahun") or default_acad_year)
+    triwulan = str(body.get("triwulan") or "").strip().upper()
+    t_mulai = str(body.get("tanggal_mulai") or "").strip()
+    t_selesai = str(body.get("tanggal_selesai") or "").strip()
+    if triwulan in ("TW1", "TW2", "TW3", "TW4", "1", "2", "3", "4", "Q1", "Q2", "Q3", "Q4"):
+        d1, d2 = _triwulan_dates(triwulan, tahun)
+        if not t_mulai: t_mulai = d1
+        if not t_selesai: t_selesai = d2
+        triwulan = f"TW{triwulan[-1]}"
+    if t_mulai and not re.match(r"^\d{4}-\d{2}-\d{2}$", t_mulai):
+        raise HTTPException(status_code=400, detail="Format tanggal mulai penilaian harus YYYY-MM-DD")
+    if t_selesai and not re.match(r"^\d{4}-\d{2}-\d{2}$", t_selesai):
+        raise HTTPException(status_code=400, detail="Format tanggal selesai penilaian harus YYYY-MM-DD")
+    if t_mulai and t_selesai and t_mulai > t_selesai:
+        raise HTTPException(status_code=400, detail="Tanggal mulai penilaian tidak boleh melebihi tanggal akhir")
+
+    default_periode = f"TA {tahun}/{tahun + 1} - {triwulan}" if triwulan in ("TW1", "TW2", "TW3", "TW4") else f"TA {tahun}/{tahun + 1}"
+    periode = (str(body.get("periode") or "").strip()) or default_periode
+
+    existing = None
+    if body.get("penilaian_id"):
+        existing = await db.penilaian.find_one({"id": body["penilaian_id"]}, {"_id": 0})
+    if not existing:
+        existing = await db.penilaian.find_one(
+            {"pegawai_id": pegawai_id, "periode": periode, "status": {"$ne": "selesai"}},
+            {"_id": 0},
+        )
+    if existing:
+        has_t1 = bool(existing.get("aspek_atasan"))
+        merged_doc = {
+            **existing,
+            "aspek_atasan_tidak_langsung": aspek,
+            "catatan_atasan_tidak_langsung": body.get("catatan", ""),
+            "atasan_tidak_langsung_by": user.user_id,
+            "atasan_tidak_langsung_name": user.name,
+            "atasan_tidak_langsung_at": datetime.now(timezone.utc).isoformat(),
+            "status": "selesai" if has_t1 else "menunggu_tier_1",
+        }
+        if is_kabid:
+            disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0)
+            if disiplin_val > 0 and not existing.get("nilai_disiplin_kabid"):
+                merged_doc["nilai_disiplin_kabid"] = disiplin_val
+                merged_doc["disiplin_by"] = user.user_id
+                merged_doc["disiplin_name"] = user.name
+                merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
+        merged_doc.update(_compute_penilaian_scores(merged_doc))
+        await db.penilaian.update_one({"id": existing["id"]}, {"$set": merged_doc})
+        return merged_doc
+
+    disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
+    doc = {
+        "id": str(uuid.uuid4()),
+        "pegawai_id": pegawai_id,
+        "periode": periode,
+        "tahun": tahun,
+        "triwulan": triwulan or "CUSTOM",
+        "tanggal_mulai": t_mulai,
+        "tanggal_selesai": t_selesai,
+        "aspek_atasan": [],
+        "rata_atasan": 0,
+        "catatan_atasan": "",
+        "atasan_by": "", "atasan_name": "", "atasan_at": "",
+        "aspek_atasan_tidak_langsung": aspek,
+        "rata_atasan_tidak_langsung": 0,
+        "catatan_atasan_tidak_langsung": body.get("catatan", ""),
+        "atasan_tidak_langsung_by": user.user_id,
+        "atasan_tidak_langsung_name": user.name,
+        "atasan_tidak_langsung_at": datetime.now(timezone.utc).isoformat(),
+        "nilai_disiplin_kabid": disiplin_val,
+        "catatan_disiplin_kabid": "",
+        "disiplin_by": user.user_id if disiplin_val > 0 else "",
+        "disiplin_name": user.name if disiplin_val > 0 else "",
+        "disiplin_at": datetime.now(timezone.utc).isoformat() if disiplin_val > 0 else "",
+        "rata_akhir": 0,
+        "status": "menunggu_tier_1",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    doc.update(_compute_penilaian_scores(doc))
+    await db.penilaian.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
 @api_router.put("/penilaian/{pid}/atasan-tidak-langsung")
 async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(current_user)):
     p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
@@ -5612,6 +5764,7 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
     is_kabid = user.role == "kabid_sdm"
     aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    has_t1 = bool(p.get("aspek_atasan"))
     merged_doc = {
         **p,
         "aspek_atasan_tidak_langsung": aspek,
@@ -5619,7 +5772,7 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
         "atasan_tidak_langsung_by": user.user_id,
         "atasan_tidak_langsung_name": user.name,
         "atasan_tidak_langsung_at": datetime.now(timezone.utc).isoformat(),
-        "status": "selesai",
+        "status": "selesai" if has_t1 else "menunggu_tier_1",
     }
     if is_kabid:
         disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0)
@@ -5642,7 +5795,7 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
         "disiplin_name": merged_doc.get("disiplin_name", ""),
         "disiplin_at": merged_doc.get("disiplin_at", ""),
         "rata_akhir": merged_doc["rata_akhir"],
-        "status": "selesai",
+        "status": merged_doc["status"],
     }})
     return {"ok": True, "rata_akhir": merged_doc["rata_akhir"]}
 

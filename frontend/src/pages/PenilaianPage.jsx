@@ -59,12 +59,20 @@ function RekapPenilaianCard() {
                   className={`rounded-sm text-[9px] font-mono uppercase ${
                     e.status === "selesai"
                       ? "border-[#16A34A] text-[#16A34A] bg-green-50"
+                      : e.status === "menunggu_tier_1"
+                      ? "border-[#0EA5E9] text-[#0284c7] bg-sky-50"
                       : e.status
                       ? "border-[#D97706] text-[#D97706] bg-amber-50"
                       : "border-slate-300 text-slate-400"
                   }`}
                 >
-                  {e.status === "selesai" ? "Selesai" : e.status ? "Menunggu Tier 2" : "Belum dinilai"}
+                  {e.status === "selesai"
+                    ? "Selesai"
+                    : e.status === "menunggu_tier_1"
+                    ? "Menunggu Tier 1"
+                    : e.status
+                    ? "Menunggu Tier 2"
+                    : "Belum dinilai"}
                 </Badge>
               </TableCell>
             </TableRow>
@@ -117,7 +125,18 @@ export default function PenilaianPage() {
   const [filterTw, setFilterTw] = useState("ALL");
   const [filterTahun, setFilterTahun] = useState("ALL");
   const [master, setMaster] = useState([]);
-  const [tier2, setTier2] = useState(null);
+  const [tier2Form, setTier2Form] = useState({
+    id: null,
+    pegawai_id: "",
+    tahun: curYear,
+    triwulan: initTw,
+    tanggal_mulai: initDates.start,
+    tanggal_selesai: initDates.end,
+    periode: initDates.label,
+    aspek: [],
+    catatan: "",
+    presensi_ringkas: null,
+  });
   const [disiplinModal, setDisiplinModal] = useState(null);
   const [disiplinForm, setDisiplinForm] = useState({ nilai_disiplin: "", catatan: "" });
   const [empPresensi, setEmpPresensi] = useState(null);
@@ -136,6 +155,19 @@ export default function PenilaianPage() {
     }));
   };
 
+  const updateTier2PeriodSelection = (nextTahun, nextTw) => {
+    const d = getTriwulanDates(nextTw, nextTahun);
+    setTier2Form((f) => ({
+      ...f,
+      id: null,
+      tahun: nextTahun,
+      triwulan: nextTw,
+      tanggal_mulai: nextTw === "CUSTOM" ? f.tanggal_mulai : d.start,
+      tanggal_selesai: nextTw === "CUSTOM" ? f.tanggal_selesai : d.end,
+      periode: nextTw === "CUSTOM" ? `${nextTahun} (Kustom)` : d.label,
+    }));
+  };
+
   const load = async () => {
     const params = {};
     if (filterTw !== "ALL") params.triwulan = filterTw;
@@ -144,8 +176,10 @@ export default function PenilaianPage() {
     setItems(p.data);
     setEmployees(e.data || []);
     const { data: st } = await api.get("/settings");
-    setMaster(st.aspek_penilaian || []);
-    setForm(f => ({ ...f, aspek: (st.aspek_penilaian || []).map(nama => ({ nama, nilai: 0 })) }));
+    const aspekNames = st.aspek_penilaian || [];
+    setMaster(aspekNames);
+    setForm(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+    setTier2Form(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
   };
 
   const saveMaster = async () => {
@@ -217,17 +251,52 @@ export default function PenilaianPage() {
   };
 
   const submitTier2 = async () => {
-    if (!tier2) return;
-    if (tier2.aspek.some(a => !a.nama)) return toast.error("Aspek wajib diisi");
-    const missingReq = tier2.aspek.some(a => {
+    if (!tier2Form.pegawai_id && !tier2Form.id) return toast.error("Pilih pegawai target Tier 2");
+    if (tier2Form.tanggal_mulai && tier2Form.tanggal_selesai && tier2Form.tanggal_mulai > tier2Form.tanggal_selesai) {
+      return toast.error("Tanggal awal masa penilaian tidak boleh melebihi tanggal akhir");
+    }
+    if (tier2Form.aspek.some(a => !a.nama)) return toast.error("Aspek wajib diisi");
+    const missingReq = tier2Form.aspek.some(a => {
       if (!isKabidSDM && isDisiplinAspek(a.nama)) return false;
       return !a.nilai;
     });
     if (missingReq) return toast.error("Semua aspek wajib dinilai (skala 1-10)");
     try {
-      await api.put(`/penilaian/${tier2.id}/atasan-tidak-langsung`, { aspek: tier2.aspek, catatan: tier2.catatan });
-      toast.success("Penilaian 2 tersimpan");
-      setTier2(null);
+      const matchedPending =
+        (tier2Form.id && items.find(x => x.id === tier2Form.id)) ||
+        items.find(x => x.pegawai_id === tier2Form.pegawai_id && x.periode === tier2Form.periode && x.can_tier2);
+      if (matchedPending) {
+        await api.put(`/penilaian/${matchedPending.id}/atasan-tidak-langsung`, {
+          aspek: tier2Form.aspek,
+          catatan: tier2Form.catatan,
+        });
+      } else {
+        await api.post("/penilaian/tier2", {
+          pegawai_id: tier2Form.pegawai_id,
+          tahun: tier2Form.tahun,
+          triwulan: tier2Form.triwulan,
+          tanggal_mulai: tier2Form.tanggal_mulai,
+          tanggal_selesai: tier2Form.tanggal_selesai,
+          periode: tier2Form.periode,
+          aspek: tier2Form.aspek,
+          catatan: tier2Form.catatan,
+        });
+      }
+      toast.success("Penilaian Tier 2 tersimpan");
+      const resetTw = defaultTriwulan();
+      const resetDates = getTriwulanDates(resetTw, curYear);
+      setTier2Form({
+        id: null,
+        pegawai_id: "",
+        tahun: curYear,
+        triwulan: resetTw,
+        tanggal_mulai: resetDates.start,
+        tanggal_selesai: resetDates.end,
+        periode: resetDates.label,
+        aspek: master.map(nama => ({ nama, nilai: 0 })),
+        catatan: "",
+        presensi_ringkas: null,
+      });
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal");
@@ -263,17 +332,25 @@ export default function PenilaianPage() {
     }
   };
 
-  const directSubs = employees.filter(e => user?.employee_id && e.atasan_langsung === user.employee_id);
+  const directSubs = employees.filter(e => e.is_direct || (user?.employee_id && e.atasan_langsung === user.employee_id));
   const otherEmps = isKabidSDM ? employees.filter(e => !user?.employee_id || e.atasan_langsung !== user.employee_id) : [];
   const ratees = [...directSubs, ...otherEmps];
+  const tier2Targets = isKabidSDM ? employees : employees.filter(e => e.is_tier2);
+  const selectedTier2Row =
+    (tier2Form.id && items.find(x => x.id === tier2Form.id)) ||
+    items.find(x => x.pegawai_id === tier2Form.pegawai_id && x.periode === tier2Form.periode && x.can_tier2) ||
+    null;
 
   const set2Aspek = (i, k, v) =>
-    setTier2(t => ({
+    setTier2Form(t => ({
       ...t,
       aspek: t.aspek.map((a, idx) =>
         idx === i ? { ...a, [k]: k === "nilai" ? (v === "" ? 0 : Math.max(1, Math.min(10, parseFloat(v) || 0))) : v } : a
       ),
     }));
+
+  const tier2FilledVals = tier2Form.aspek.filter(a => a.nilai > 0);
+  const avgTier2Form = tier2FilledVals.length ? (tier2FilledVals.reduce((a, x) => a + x.nilai, 0) / tier2FilledVals.length).toFixed(2) : "0.00";
 
   const filledVals = form.aspek.filter(a => a.nilai > 0);
   const avgForm = filledVals.length ? (filledVals.reduce((a, x) => a + x.nilai, 0) / filledVals.length).toFixed(2) : "0.00";
@@ -334,7 +411,7 @@ export default function PenilaianPage() {
       )}
 
       {(isKabidSDM || ratees.length > 0) && (
-        <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
+        <Card id="penilaian-tier1-card" className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">
             Penilaian Reguler Baru {isKabidSDM ? "(Kabid SDM — Bawahan Langsung & Pegawai)" : "(sebagai Atasan Langsung)"}
           </p>
@@ -468,24 +545,117 @@ export default function PenilaianPage() {
         </Card>
       )}
 
-      {tier2 && (
-        <Card className="rounded-sm border border-[#0EA5E9] shadow-none bg-sky-50 p-6 mb-6">
-          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#0EA5E9] mb-3">
-            Penilaian Tier 2 — {tier2.pegawai?.nama} ({tier2.periode})
-          </p>
-          {tier2.presensi_ringkas && (
-            <div className="mb-4 p-2.5 rounded-sm border border-sky-200 bg-white/80 flex flex-wrap items-center gap-4 text-xs text-slate-700">
-              <span className="font-semibold text-sky-900">Ringkasan Presensi ({tier2.periode}):</span>
-              <span className="font-mono">Hadir: <strong>{tier2.presensi_ringkas.hadir} hari</strong></span>
-              <span className="font-mono">Terlambat: <strong>{tier2.presensi_ringkas.terlambat}× ({tier2.presensi_ringkas.menit_terlambat} mnt)</strong></span>
+      {(isKabidSDM || tier2Targets.length > 0 || tier2Form.id) && (
+        <Card id="penilaian-tier2-card" data-testid="tier2-card" className="rounded-sm border border-[#0EA5E9] shadow-none bg-sky-50/70 p-6 mb-6">
+          <div className="flex items-center justify-between gap-2 flex-wrap mb-4">
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#0284c7]">
+              Menu Penilaian Tier 2 {isKabidSDM ? "(Kabid SDM / Penilai Tier 2)" : "(Atasan Tidak Langsung / Penilai Tier 2)"}
+            </p>
+            <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-[#0EA5E9] text-[#0284c7] bg-white">
+              {tier2Targets.length} Pegawai Target Tier 2
+            </Badge>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
+            <div className="md:col-span-2">
+              <Label className="text-xs mb-1.5 block">Pegawai (Target Penilai Tier 2)</Label>
+              <Select
+                value={tier2Form.pegawai_id}
+                onValueChange={v => {
+                  const matched = items.find(x => x.pegawai_id === v && x.periode === tier2Form.periode && x.can_tier2);
+                  setTier2Form(f => ({
+                    ...f,
+                    id: matched?.id || null,
+                    pegawai_id: v,
+                    presensi_ringkas: matched?.presensi_ringkas || null,
+                  }));
+                }}
+              >
+                <SelectTrigger data-testid="tier2-pegawai" className="rounded-sm h-9 bg-white">
+                  <SelectValue placeholder="Pilih pegawai untuk dinilai Tier 2" />
+                </SelectTrigger>
+                <SelectContent>
+                  {tier2Targets.map(e => {
+                    const pendingRow = items.find(x => x.pegawai_id === e.id && x.periode === tier2Form.periode && x.can_tier2);
+                    return (
+                      <SelectItem key={e.id} value={e.id}>
+                        {e.nama} — {e.jabatan} ({e.unit}){pendingRow ? " • Tier 1 Selesai" : ""}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs mb-1.5 block">Triwulan (Tahun Pelajaran)</Label>
+              <Select value={tier2Form.triwulan} onValueChange={v => updateTier2PeriodSelection(tier2Form.tahun, v)}>
+                <SelectTrigger className="rounded-sm h-9 bg-white" data-testid="tier2-triwulan">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="TW1">Triwulan 1 (Jul–Sep)</SelectItem>
+                  <SelectItem value="TW2">Triwulan 2 (Okt–Des)</SelectItem>
+                  <SelectItem value="TW3">Triwulan 3 (Jan–Mar)</SelectItem>
+                  <SelectItem value="TW4">Triwulan 4 (Apr–Jun)</SelectItem>
+                  <SelectItem value="CUSTOM">Kustom / Lainnya</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs mb-1.5 block">Awal TA ({tier2Form.tahun}/{Number(tier2Form.tahun) + 1})</Label>
+              <Input
+                type="number"
+                min={2020}
+                max={2099}
+                value={tier2Form.tahun}
+                onChange={e => updateTier2PeriodSelection(Number(e.target.value) || curYear, tier2Form.triwulan)}
+                className="rounded-sm h-9 font-mono bg-white"
+              />
+            </div>
+            <div>
+              <Label className="text-xs mb-1.5 block">Awal Masa Penilaian</Label>
+              <Input
+                type="date"
+                value={tier2Form.tanggal_mulai || ""}
+                onChange={e => setTier2Form({ ...tier2Form, tanggal_mulai: e.target.value })}
+                className="rounded-sm h-9 font-mono text-xs bg-white"
+              />
+            </div>
+            <div>
+              <Label className="text-xs mb-1.5 block">Akhir Masa Penilaian</Label>
+              <Input
+                type="date"
+                value={tier2Form.tanggal_selesai || ""}
+                onChange={e => setTier2Form({ ...tier2Form, tanggal_selesai: e.target.value })}
+                className="rounded-sm h-9 font-mono text-xs bg-white"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Label className="text-xs mb-1.5 block">Label Periode</Label>
+              <Input value={tier2Form.periode} onChange={e => setTier2Form({ ...tier2Form, periode: e.target.value })} className="rounded-sm h-9 bg-white" />
+            </div>
+          </div>
+
+          {selectedTier2Row && (
+            <div className="mb-4 p-2.5 rounded-sm border border-sky-200 bg-white/90 flex flex-wrap items-center gap-4 text-xs text-slate-700">
+              <span className="font-semibold text-sky-900">
+                Melanjutkan Penilaian Tier 1 ({selectedTier2Row.periode}) · Nilai Atasan: <strong>{Number(selectedTier2Row.rata_atasan || 0).toFixed(2)}</strong>
+              </span>
+              {selectedTier2Row.presensi_ringkas && (
+                <>
+                  <span className="font-mono">Hadir: <strong>{selectedTier2Row.presensi_ringkas.hadir} hari</strong></span>
+                  <span className="font-mono">Terlambat: <strong>{selectedTier2Row.presensi_ringkas.terlambat}× ({selectedTier2Row.presensi_ringkas.menit_terlambat} mnt)</strong></span>
+                </>
+              )}
             </div>
           )}
-          {tier2.aspek.map((a, i) => {
+
+          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-2">Aspek Penilaian Tier 2 (skala 1-10)</p>
+          {tier2Form.aspek.map((a, i) => {
             const isDisc = isDisiplinAspek(a.nama);
             return (
               <div key={i} className="grid grid-cols-12 gap-2 mb-2 items-center">
                 <div className="col-span-8 flex items-center gap-2">
-                  <Input value={a.nama} readOnly className="rounded-sm h-9 bg-white/60" />
+                  <Input value={a.nama} readOnly className="rounded-sm h-9 bg-white/80" />
                   {isDisc && !isKabidSDM && (
                     <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-white text-purple-700">
                       Opsional
@@ -500,8 +670,9 @@ export default function PenilaianPage() {
                     step="0.5"
                     value={a.nilai || ""}
                     onChange={e => set2Aspek(i, "nilai", e.target.value)}
-                    className="rounded-sm h-9 font-mono text-center"
+                    className="rounded-sm h-9 font-mono text-center bg-white"
                     placeholder={!isKabidSDM && isDisc ? "Opsional" : "1-10"}
+                    data-testid={`tier2-aspek-nilai-${i}`}
                   />
                 </div>
               </div>
@@ -509,13 +680,25 @@ export default function PenilaianPage() {
           })}
           <div className="mb-3">
             <Label className="text-xs mb-1.5 block">Catatan Atasan Tidak Langsung / Tier 2</Label>
-            <Textarea rows={2} value={tier2.catatan || ""} onChange={e => setTier2({ ...tier2, catatan: e.target.value })} className="rounded-sm" />
+            <Textarea rows={2} value={tier2Form.catatan || ""} onChange={e => setTier2Form({ ...tier2Form, catatan: e.target.value })} className="rounded-sm bg-white" />
           </div>
-          <div className="flex gap-2">
-            <Button onClick={submitTier2} className="rounded-sm bg-[#0EA5E9] hover:bg-[#0284c7] text-white">
-              <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Tier 2
-            </Button>
-            <Button variant="ghost" onClick={() => setTier2(null)}>Batal</Button>
+          <div className="flex items-center justify-between pt-3 border-t border-sky-200/70">
+            <p className="text-sm">
+              Rata-rata Tier 2: <span className="font-mono font-bold text-lg text-[#0284c7]">{avgTier2Form}</span>
+            </p>
+            <div className="flex gap-2">
+              {(tier2Form.pegawai_id || tier2Form.id) && (
+                <Button
+                  variant="ghost"
+                  onClick={() => setTier2Form(f => ({ ...f, id: null, pegawai_id: "", aspek: master.map(nama => ({ nama, nilai: 0 })), catatan: "", presensi_ringkas: null }))}
+                >
+                  Reset
+                </Button>
+              )}
+              <Button data-testid="tier2-submit" onClick={submitTier2} className="rounded-sm bg-[#0EA5E9] hover:bg-[#0284c7] text-white">
+                <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Penilaian Tier 2
+              </Button>
+            </div>
           </div>
         </Card>
       )}
@@ -590,7 +773,7 @@ export default function PenilaianPage() {
                       <div className="text-[10px] text-slate-500 mt-0.5">{p.tanggal_mulai} s/d {p.tanggal_selesai}</div>
                     )}
                   </TableCell>
-                  <TableCell className="text-right font-mono">{p.rata_atasan.toFixed(2)}</TableCell>
+                  <TableCell className="text-right font-mono">{p.rata_atasan ? p.rata_atasan.toFixed(2) : "—"}</TableCell>
                   <TableCell className="text-right font-mono">
                     {p.rata_atasan_tidak_langsung ? p.rata_atasan_tidak_langsung.toFixed(2) : "—"}
                   </TableCell>
@@ -608,10 +791,14 @@ export default function PenilaianPage() {
                     <Badge
                       variant="outline"
                       className={`rounded-sm text-[9px] font-mono uppercase tracking-wider ${
-                        p.status === "selesai" ? "border-[#16A34A] text-[#16A34A] bg-green-50" : "border-[#D97706] text-[#D97706] bg-amber-50"
+                        p.status === "selesai"
+                          ? "border-[#16A34A] text-[#16A34A] bg-green-50"
+                          : p.status === "menunggu_tier_1"
+                          ? "border-[#0EA5E9] text-[#0284c7] bg-sky-50"
+                          : "border-[#D97706] text-[#D97706] bg-amber-50"
                       }`}
                     >
-                      {p.status === "selesai" ? "Selesai" : "Menunggu Tier 2"}
+                      {p.status === "selesai" ? "Selesai" : p.status === "menunggu_tier_1" ? "Menunggu Tier 1" : "Menunggu Tier 2"}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap">
@@ -633,11 +820,45 @@ export default function PenilaianPage() {
                           {p.nilai_disiplin_kabid > 0 ? "Edit Disiplin" : "Nilai Disiplin"}
                         </Button>
                       )}
+                      {p.can_tier1 && (
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setForm(f => ({
+                              ...f,
+                              pegawai_id: p.pegawai_id,
+                              tahun: p.tahun || curYear,
+                              triwulan: p.triwulan || initTw,
+                              tanggal_mulai: p.tanggal_mulai || f.tanggal_mulai,
+                              tanggal_selesai: p.tanggal_selesai || f.tanggal_selesai,
+                              periode: p.periode || f.periode,
+                            }));
+                            document.getElementById("penilaian-tier1-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          }}
+                          className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-7 text-[10px]"
+                        >
+                          Nilai Tier 1
+                        </Button>
+                      )}
                       {p.can_tier2 && (
                         <Button
                           size="sm"
                           data-testid={`tier2-btn-${p.id}`}
-                          onClick={() => setTier2({ ...p, aspek: master.map(nama => ({ nama, nilai: 0 })), catatan: "" })}
+                          onClick={() => {
+                            setTier2Form({
+                              id: p.id,
+                              pegawai_id: p.pegawai_id,
+                              tahun: p.tahun || curYear,
+                              triwulan: p.triwulan || initTw,
+                              tanggal_mulai: p.tanggal_mulai || initDates.start,
+                              tanggal_selesai: p.tanggal_selesai || initDates.end,
+                              periode: p.periode || initDates.label,
+                              aspek: master.map(nama => ({ nama, nilai: 0 })),
+                              catatan: "",
+                              presensi_ringkas: p.presensi_ringkas || null,
+                            });
+                            document.getElementById("penilaian-tier2-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          }}
                           className="rounded-sm bg-[#0EA5E9] hover:bg-[#0284c7] text-white h-7 text-[10px]"
                         >
                           Penilaian Tier 2

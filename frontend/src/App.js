@@ -55,7 +55,7 @@ function AppRouter() {
         <Route path="/rekap" element={<ProtectedRoute roles={["keuangan", "kabid_sdm", "kabid_keuangan"]}><RekapPage /></ProtectedRoute>} />
         <Route path="/pengumuman" element={<AnnouncementsPage />} />
         <Route path="/cuti" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan"]}><CutiPage /></ProtectedRoute>} />
-        <Route path="/penilaian" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin"]}><PenilaianPage /></ProtectedRoute>} />
+        <Route path="/penilaian" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin", "viewer"]}><PenilaianPage /></ProtectedRoute>} />
         <Route path="/presensi" element={<ProtectedRoute roles={["admin", "kabid_sdm"]}><PresensiPage /></ProtectedRoute>} />
         <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm", "kabid_keuangan"]} allowAnalytics><AnalyticsPage /></ProtectedRoute>} />
         <Route path="/master" element={<ProtectedRoute roles={["kabid_sdm"]}><MasterPage /></ProtectedRoute>} />
