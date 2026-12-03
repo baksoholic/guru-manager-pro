@@ -34,6 +34,16 @@ export function SettingsProvider({ children }) {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    if (settings?.institution_name) {
+      document.title = settings.institution_name;
+    }
+    const desc = document.querySelector('meta[name="description"]');
+    if (desc && settings?.login_description) {
+      desc.setAttribute("content", settings.login_description);
+    }
+  }, [settings?.institution_name, settings?.login_description]);
+
   return (
     <SettingsContext.Provider value={{ settings, refresh: load, setSettings }}>
       {children}
