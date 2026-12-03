@@ -9,15 +9,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck } from "@phosphor-icons/react";
+import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, CalendarCheck } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import KegiatanYayasanTab from "@/components/KegiatanYayasanTab";
 
 const isDisiplinAspek = (nama = "") => /disiplin|kehadiran|keterlambatan/i.test(nama);
 
-function RekapPenilaianCard() {
+function RekapPenilaianCard({ reloadKey }) {
   const [rec, setRec] = useState({ scope: "", data: [] });
-  useEffect(() => { api.get("/reports/penilaian-recap").then(r => setRec(r.data)).catch(() => {}); }, []);
+  useEffect(() => { api.get("/reports/penilaian-recap").then(r => setRec(r.data)).catch(() => {}); }, [reloadKey]);
   if (!rec.data?.length) return null;
   return (
     <Card data-testid="rekap-penilaian-card" className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-x-auto mb-6">
@@ -34,6 +36,7 @@ function RekapPenilaianCard() {
             <TableHead>Pegawai</TableHead>
             <TableHead>Unit</TableHead>
             <TableHead className="text-right">Disiplin (Kabid)</TableHead>
+            <TableHead className="text-right">Kegiatan Yayasan</TableHead>
             <TableHead className="text-right">Rata Akhir</TableHead>
             <TableHead>Status</TableHead>
           </TableRow>
@@ -49,6 +52,14 @@ function RekapPenilaianCard() {
               <TableCell className="text-sm text-slate-600">{e.unit}</TableCell>
               <TableCell className="text-right font-mono text-slate-700">
                 {e.nilai_disiplin_kabid > 0 ? Number(e.nilai_disiplin_kabid).toFixed(1) : "—"}
+              </TableCell>
+              <TableCell className="text-right font-mono text-xs">
+                {e.kegiatan_yayasan?.total > 0 ? (
+                  <span title={`${e.kegiatan_yayasan.hadir} dari ${e.kegiatan_yayasan.total} kegiatan (${e.kegiatan_yayasan.persen}%)`}>
+                    {e.kegiatan_yayasan.hadir}/{e.kegiatan_yayasan.total}{" "}
+                    <span className="text-[#047857] font-semibold">({Number(e.kegiatan_yayasan.nilai).toFixed(2)})</span>
+                  </span>
+                ) : "—"}
               </TableCell>
               <TableCell className="text-right font-mono font-bold text-[#047857]">
                 {e.rata_akhir != null ? e.rata_akhir.toFixed(2) : "—"}
@@ -140,8 +151,10 @@ export default function PenilaianPage() {
   const [disiplinModal, setDisiplinModal] = useState(null);
   const [disiplinForm, setDisiplinForm] = useState({ nilai_disiplin: "", catatan: "" });
   const [empPresensi, setEmpPresensi] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const isKabidSDM = user?.role === "kabid_sdm";
+  const isAdminSDM = ["admin", "kabid_sdm"].includes(user?.role);
 
   const updatePeriodSelection = (nextTahun, nextTw) => {
     const d = getTriwulanDates(nextTw, nextTahun);
@@ -180,6 +193,7 @@ export default function PenilaianPage() {
     setMaster(aspekNames);
     setForm(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
     setTier2Form(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+    setReloadKey(k => k + 1);
   };
 
   const saveMaster = async () => {
@@ -357,13 +371,37 @@ export default function PenilaianPage() {
 
   return (
     <div className="p-4 sm:p-8 lg:p-12 max-w-[1400px]">
-      <div className="mb-8">
+      <div className="mb-6">
         <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 011 — Penilaian</p>
         <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Penilaian Pegawai</h1>
         <p className="text-slate-600 mt-2 text-sm">
-          Penilaian reguler oleh Atasan Langsung & Tier 2, serta penilaian khusus aspek Kedisiplinan (kehadiran & keterlambatan) oleh Kabid SDM.
+          Penilaian reguler oleh Atasan Langsung & Tier 2, penilaian Kedisiplinan oleh Kabid SDM, serta kehadiran kegiatan Yayasan.
         </p>
       </div>
+
+      <Tabs defaultValue="penilaian" className="w-full">
+        <TabsList className="w-full justify-start bg-transparent border-b border-[#E4E4E7] rounded-none h-auto p-0 gap-0 overflow-x-auto mb-6">
+          <TabsTrigger
+            value="penilaian"
+            data-testid="tab-penilaian-kinerja"
+            className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+          >
+            <Star size={16} weight="bold" className="mr-2" /> Penilaian Kinerja
+          </TabsTrigger>
+          <TabsTrigger
+            value="kegiatan"
+            data-testid="tab-kegiatan-yayasan"
+            className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+          >
+            <CalendarCheck size={16} weight="bold" className="mr-2" /> Kehadiran Kegiatan Yayasan
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="kegiatan" className="mt-0">
+          <KegiatanYayasanTab isAdminSDM={isAdminSDM} onAttendanceSaved={load} />
+        </TabsContent>
+
+        <TabsContent value="penilaian" className="mt-0">
 
       {isKabidSDM && (
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6" data-testid="aspek-master-card">
@@ -703,7 +741,7 @@ export default function PenilaianPage() {
         </Card>
       )}
 
-      <RekapPenilaianCard />
+      <RekapPenilaianCard reloadKey={reloadKey} />
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-x-auto">
         <div className="p-4 border-b border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-display text-lg font-bold flex items-center gap-2">
@@ -744,6 +782,7 @@ export default function PenilaianPage() {
               <TableHead className="text-right">Nilai Atasan</TableHead>
               <TableHead className="text-right">Nilai Tier 2</TableHead>
               <TableHead className="text-right">Disiplin (Kabid SDM)</TableHead>
+              <TableHead className="text-right">Kegiatan Yayasan</TableHead>
               <TableHead className="text-right">Rata Akhir</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="text-right">Aksi</TableHead>
@@ -752,7 +791,7 @@ export default function PenilaianPage() {
           <TableBody>
             {items.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center py-8 text-slate-400 font-mono text-xs">
+                <TableCell colSpan={9} className="text-center py-8 text-slate-400 font-mono text-xs">
                   Belum ada penilaian.
                 </TableCell>
               </TableRow>
@@ -784,6 +823,19 @@ export default function PenilaianPage() {
                       </Badge>
                     ) : (
                       <span className="text-xs text-slate-400 italic">Menunggu Kabid</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-xs">
+                    {p.kegiatan_yayasan?.total > 0 ? (
+                      <Badge
+                        variant="outline"
+                        className="rounded-sm text-[10px] font-mono border-emerald-200 bg-emerald-50 text-[#047857]"
+                        title={`Hadir ${p.kegiatan_yayasan.hadir} dari ${p.kegiatan_yayasan.total} kegiatan (${p.kegiatan_yayasan.persen}%)`}
+                      >
+                        {p.kegiatan_yayasan.hadir}/{p.kegiatan_yayasan.total} · {Number(p.kegiatan_yayasan.nilai).toFixed(2)}
+                      </Badge>
+                    ) : (
+                      <span className="text-xs text-slate-400">—</span>
                     )}
                   </TableCell>
                   <TableCell className="text-right font-mono font-bold text-[#047857]">{p.rata_akhir.toFixed(2)}</TableCell>
@@ -947,6 +999,8 @@ export default function PenilaianPage() {
           )}
         </DialogContent>
       </Dialog>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

@@ -1564,21 +1564,71 @@ def _parse_date_str(val: Optional[str]) -> Optional[date]:
     return None
 
 
+async def _kegiatan_summary_by_year(years: set[int]) -> dict[int, tuple[int, dict[str, int]]]:
+    """Return {tahun: (total_kegiatan, {emp_id: hadir_count})} across all requested years."""
+    clean_years = sorted({int(y) for y in years if y})
+    if not clean_years:
+        return {}
+    events = await db.kegiatan_yayasan.find(
+        {"tahun": {"$in": clean_years}},
+        {"_id": 0, "tahun": 1, "peserta_hadir": 1},
+    ).to_list(5000)
+    res: dict[int, tuple[int, dict[str, int]]] = {y: (0, {}) for y in clean_years}
+    for ev in events:
+        yr = int(ev.get("tahun") or 0)
+        if yr not in res:
+            res[yr] = (0, {})
+        tot, counts = res[yr]
+        tot += 1
+        for eid in set(ev.get("peserta_hadir") or []):
+            counts[eid] = counts.get(eid, 0) + 1
+        res[yr] = (tot, counts)
+    return res
+
+
+def _kegiatan_emp_info(emp_id: str, yr: int, summary_map: dict[int, tuple[int, dict[str, int]]]) -> dict:
+    tot, counts = summary_map.get(yr, (0, {}))
+    if tot <= 0:
+        return {"tahun": yr, "hadir": 0, "total": 0, "persen": None, "nilai": None}
+    hadir = int(counts.get(emp_id, 0))
+    rasio = hadir / tot
+    return {
+        "tahun": yr,
+        "hadir": hadir,
+        "total": tot,
+        "persen": round(rasio * 100, 1),
+        "nilai": round(rasio * 10, 2),
+    }
+
+
+def _penilaian_year_of(doc: dict) -> int:
+    yr = str(doc.get("tahun") or "") if doc.get("tahun") else str(doc.get("periode") or "")[:4]
+    if yr.isdigit():
+        return int(yr)
+    now_wib = datetime.now(timezone(timedelta(hours=7)))
+    return now_wib.year
+
+
 async def _attach_latest_nilai_kinerja(docs: list[dict]) -> None:
     emp_ids = [d.get("id") for d in docs if d.get("id")]
     if not emp_ids:
         return
     pens = await db.penilaian.find(
         {"pegawai_id": {"$in": emp_ids}},
-        {"_id": 0, "pegawai_id": 1, "rata_akhir": 1, "periode": 1, "status": 1, "created_at": 1},
+        {"_id": 0, "pegawai_id": 1, "tahun": 1, "periode": 1, "aspek_atasan": 1, "aspek_atasan_tidak_langsung": 1, "nilai_disiplin_kabid": 1, "rata_akhir": 1, "status": 1, "created_at": 1},
     ).sort("created_at", -1).to_list(20000)
     latest: dict = {}
     for p in pens:
         latest.setdefault(p["pegawai_id"], p)
+    years = {_penilaian_year_of(p) for p in latest.values()}
+    keg_map = await _kegiatan_summary_by_year(years)
     for d in docs:
         lp = latest.get(d.get("id"))
-        if lp and lp.get("rata_akhir") is not None:
-            d["nilai_kinerja"] = float(lp["rata_akhir"])
+        if lp:
+            yr = _penilaian_year_of(lp)
+            kinfo = _kegiatan_emp_info(d.get("id") or "", yr, keg_map)
+            scores = _compute_penilaian_scores(lp, kinfo["nilai"])
+            d["nilai_kinerja"] = float(scores["rata_akhir"])
             d["nilai_kinerja_periode"] = lp.get("periode") or ""
         else:
             d["nilai_kinerja"] = None
@@ -4521,7 +4571,12 @@ async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: User
              if (r["atasan"] and r["atasan"] < target)
              or (r["atasan_tidak_langsung"] and r["atasan_tidak_langsung"] < target)
              or (r.get("kabid_disiplin") and r["kabid_disiplin"] < target)]
-    return {"available": True, "periode": pen.get("periode"), "rata_akhir": pen.get("rata_akhir"),
+    yr = _penilaian_year_of(pen)
+    keg_map = await _kegiatan_summary_by_year({yr})
+    kinfo = _kegiatan_emp_info(emp_id, yr, keg_map)
+    scores = _compute_penilaian_scores(pen, kinfo["nilai"])
+    return {"available": True, "periode": pen.get("periode"), "rata_akhir": scores["rata_akhir"],
+             "kegiatan_yayasan": kinfo,
              "aspek": rows, "target_min": target, "di_bawah_target": below}
 
 
@@ -4609,6 +4664,8 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
     if emp_ids:
         async for pr in db.presensi.find({"pegawai_id": {"$in": emp_ids}}, {"_id": 0, "pegawai_id": 1, "tanggal": 1, "terlambat": 1, "jam_masuk": 1, "batas_masuk": 1}):
             pres_by_emp.setdefault(pr["pegawai_id"], []).append(pr)
+    keg_years = {_penilaian_year_of(d) for d in docs}
+    keg_map = await _kegiatan_summary_by_year(keg_years)
     for d in docs:
         emp_doc = emps.get(d["pegawai_id"]) or {}
         d["pegawai"] = emps.get(d["pegawai_id"])
@@ -4629,9 +4686,8 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
         )
         t_start = (d.get("tanggal_mulai") or "").strip()
         t_end = (d.get("tanggal_selesai") or "").strip()
-        yr = str(d.get("tahun") or "") if d.get("tahun") else str(d.get("periode") or "")[:4]
-        if not yr.isdigit():
-            yr = str(datetime.now(timezone.utc).year)
+        yr_num = _penilaian_year_of(d)
+        yr = str(yr_num)
         stat = {"hadir": 0, "terlambat": 0, "menit_terlambat": 0}
         for pr in pres_by_emp.get(d["pegawai_id"], []):
             tgl = pr.get("tanggal") or ""
@@ -4642,6 +4698,9 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
                     stat["terlambat"] += 1
                     stat["menit_terlambat"] += _menit_telat(pr.get("jam_masuk", ""), pr.get("batas_masuk", ""))
         d["presensi_ringkas"] = stat
+        kinfo = _kegiatan_emp_info(d["pegawai_id"], yr_num, keg_map)
+        d["kegiatan_yayasan"] = kinfo
+        d.update(_compute_penilaian_scores(d, kinfo["nilai"]))
     return docs
 
 
@@ -5569,7 +5628,7 @@ async def _aspek_nilai(given: Optional[list], allow_skip_disiplin: bool = False)
     return aspek
 
 
-def _compute_penilaian_scores(doc: dict) -> dict:
+def _compute_penilaian_scores(doc: dict, nilai_kegiatan: Optional[float] = None) -> dict:
     v1_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan") or [])}
     v2_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan_tidak_langsung") or [])}
     dk = float(doc.get("nilai_disiplin_kabid") or 0)
@@ -5581,14 +5640,141 @@ def _compute_penilaian_scores(doc: dict) -> dict:
 
     all_names = list(dict.fromkeys(list(v1_map.keys()) + list(v2_map.keys())))
     per_aspek = []
+    has_kegiatan_aspect = False
     for n in all_names:
         vals = [v for v in (v1_map.get(n, 0), v2_map.get(n, 0)) if v > 0]
         if _is_disiplin(n) and dk > 0:
             vals.append(dk)
+        if "kegiatan yayasan" in n.lower() and nilai_kegiatan is not None:
+            vals.append(float(nilai_kegiatan))
+            has_kegiatan_aspect = True
         if vals:
             per_aspek.append(sum(vals) / len(vals))
+    if nilai_kegiatan is not None and not has_kegiatan_aspect:
+        per_aspek.append(float(nilai_kegiatan))
     rata_akhir = round(sum(per_aspek) / len(per_aspek), 2) if per_aspek else 0
     return {"rata_atasan": rata_atasan, "rata_atasan_tidak_langsung": rata_2, "rata_akhir": rata_akhir}
+
+
+# ==================== KEGIATAN YAYASAN (Kehadiran 1 Tahun) ====================
+@api_router.get("/kegiatan-yayasan")
+async def list_kegiatan_yayasan(tahun: Optional[int] = None, user: UserOut = Depends(current_user)):
+    q = {"tahun": int(tahun)} if tahun else {}
+    docs = await db.kegiatan_yayasan.find(q, {"_id": 0}).sort([("tanggal", 1), ("created_at", 1)]).to_list(1000)
+    for d in docs:
+        hadir_ids = list(dict.fromkeys(d.get("peserta_hadir") or []))
+        d["peserta_hadir"] = hadir_ids
+        d["total_hadir"] = len(hadir_ids)
+    return docs
+
+
+@api_router.post("/kegiatan-yayasan")
+async def create_kegiatan_yayasan(body: dict, user: UserOut = Depends(require_admin)):
+    nama = str(body.get("nama") or "").strip()
+    tanggal = str(body.get("tanggal") or "").strip()
+    if not nama:
+        raise HTTPException(status_code=400, detail="Nama kegiatan wajib diisi")
+    parsed = _parse_date_str(tanggal)
+    if not parsed:
+        raise HTTPException(status_code=400, detail="Tanggal kegiatan wajib diisi dengan format YYYY-MM-DD")
+    tahun = int(body.get("tahun") or parsed.year)
+    peserta = list(dict.fromkeys(str(x) for x in (body.get("peserta_hadir") or []) if x))
+    doc = {
+        "id": str(uuid.uuid4()),
+        "nama": nama,
+        "tanggal": parsed.isoformat(),
+        "tahun": tahun,
+        "keterangan": str(body.get("keterangan") or "").strip(),
+        "peserta_hadir": peserta,
+        "created_by": user.user_id,
+        "created_by_name": user.name,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.kegiatan_yayasan.insert_one(doc)
+    doc.pop("_id", None)
+    doc["total_hadir"] = len(peserta)
+    return doc
+
+
+@api_router.put("/kegiatan-yayasan/{keg_id}")
+async def update_kegiatan_yayasan(keg_id: str, body: dict, user: UserOut = Depends(require_admin)):
+    existing = await db.kegiatan_yayasan.find_one({"id": keg_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Kegiatan tidak ditemukan")
+    updates: dict = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    if "nama" in body:
+        nama = str(body.get("nama") or "").strip()
+        if not nama:
+            raise HTTPException(status_code=400, detail="Nama kegiatan wajib diisi")
+        updates["nama"] = nama
+    if "tanggal" in body:
+        parsed = _parse_date_str(body.get("tanggal"))
+        if not parsed:
+            raise HTTPException(status_code=400, detail="Format tanggal kegiatan tidak valid")
+        updates["tanggal"] = parsed.isoformat()
+    if "tahun" in body and body.get("tahun"):
+        updates["tahun"] = int(body["tahun"])
+    if "keterangan" in body:
+        updates["keterangan"] = str(body.get("keterangan") or "").strip()
+    if "peserta_hadir" in body:
+        updates["peserta_hadir"] = list(dict.fromkeys(str(x) for x in (body.get("peserta_hadir") or []) if x))
+    await db.kegiatan_yayasan.update_one({"id": keg_id}, {"$set": updates})
+    merged = {**existing, **updates}
+    merged["total_hadir"] = len(merged.get("peserta_hadir") or [])
+    return merged
+
+
+@api_router.put("/kegiatan-yayasan/{keg_id}/kehadiran")
+async def save_kegiatan_kehadiran(keg_id: str, body: dict, user: UserOut = Depends(require_admin)):
+    existing = await db.kegiatan_yayasan.find_one({"id": keg_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Kegiatan tidak ditemukan")
+    peserta = list(dict.fromkeys(str(x) for x in (body.get("peserta_hadir") or []) if x))
+    await db.kegiatan_yayasan.update_one(
+        {"id": keg_id},
+        {"$set": {
+            "peserta_hadir": peserta,
+            "attendance_updated_by": user.name,
+            "attendance_updated_at": datetime.now(timezone.utc).isoformat(),
+        }},
+    )
+    return {"ok": True, "id": keg_id, "peserta_hadir": peserta, "total_hadir": len(peserta)}
+
+
+@api_router.delete("/kegiatan-yayasan/{keg_id}")
+async def delete_kegiatan_yayasan(keg_id: str, user: UserOut = Depends(require_admin)):
+    res = await db.kegiatan_yayasan.delete_one({"id": keg_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Kegiatan tidak ditemukan")
+    return {"ok": True}
+
+
+@api_router.get("/kegiatan-yayasan/rekap")
+async def rekap_kegiatan_yayasan(tahun: Optional[int] = None, user: UserOut = Depends(current_user)):
+    yr = int(tahun or datetime.now(timezone(timedelta(hours=7))).year)
+    proj = {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1, "jabatan": 1, "status_aktif": 1}
+    if user.role in HR_ROLES:
+        emps = await db.employees.find({"status_aktif": {"$ne": "resign"}}, proj).sort("nama", 1).to_list(5000)
+    elif user.employee_id:
+        direct_ids, indirect_ids, assigned_ids = await _penilaian_visible_emp_ids(user.employee_id)
+        allowed_ids = sorted({user.employee_id} | set(direct_ids) | set(indirect_ids) | set(assigned_ids))
+        emps = await db.employees.find({"id": {"$in": allowed_ids}}, proj).sort("nama", 1).to_list(5000)
+    else:
+        return {"tahun": yr, "total_kegiatan": 0, "data": []}
+    keg_map = await _kegiatan_summary_by_year({yr})
+    tot, counts = keg_map.get(yr, (0, {}))
+    rows = []
+    for e in emps:
+        info = _kegiatan_emp_info(e["id"], yr, keg_map)
+        rows.append({
+            **e,
+            "hadir_count": info["hadir"],
+            "total_kegiatan": info["total"],
+            "tidak_hadir_count": max(0, info["total"] - info["hadir"]),
+            "persen": info["persen"],
+            "nilai": info["nilai"],
+        })
+    return {"tahun": yr, "total_kegiatan": tot, "data": rows}
 
 
 @api_router.post("/penilaian")
@@ -5732,15 +5918,22 @@ async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = 
     latest: dict = {}
     for p in pens:
         latest.setdefault(p["pegawai_id"], p)
+    now_yr = datetime.now(timezone(timedelta(hours=7))).year
+    keg_years = {int(tahun) if tahun else _penilaian_year_of(p) for p in latest.values()} | {int(tahun) if tahun else now_yr}
+    keg_map = await _kegiatan_summary_by_year(keg_years)
     data = []
     for e in emps:
         p = latest.get(e["id"])
+        yr_num = _penilaian_year_of(p) if p else (int(tahun) if tahun else now_yr)
+        kinfo = _kegiatan_emp_info(e["id"], yr_num, keg_map)
+        rata_akhir = _compute_penilaian_scores(p, kinfo["nilai"])["rata_akhir"] if p else None
         data.append({**e,
                      "periode": p.get("periode") if p else None,
                      "rata_atasan": p.get("rata_atasan") if p else None,
                      "rata_atasan_tidak_langsung": p.get("rata_atasan_tidak_langsung") if p else None,
                      "nilai_disiplin_kabid": p.get("nilai_disiplin_kabid") if p else None,
-                     "rata_akhir": p.get("rata_akhir") if p else None,
+                     "kegiatan_yayasan": kinfo,
+                     "rata_akhir": rata_akhir,
                      "status": p.get("status") if p else None})
     data.sort(key=lambda x: (x["rata_akhir"] is None, -(x["rata_akhir"] or 0)))
     return {"scope": scope, "data": data}
