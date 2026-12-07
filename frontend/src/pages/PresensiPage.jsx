@@ -347,11 +347,12 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
     } finally { setTesting(false); }
   };
 
-  const ackStuckQueue = async () => {
-    if (!diag?.quee_id) return;
+  const ackStuckQueue = async (overrideQid) => {
+    const qid = overrideQid ?? diag?.quee_id ?? cfg?.last_skipped_quee_id;
+    if (qid === null || qid === undefined || String(qid).trim() === "") return;
     setAckingStuck(true);
     try {
-      const { data } = await api.post("/presensi/fingerspot/ack-stuck", { quee_id: diag.quee_id });
+      const { data } = await api.post("/presensi/fingerspot/ack-stuck", { quee_id: String(qid) });
       toast.success(data.sync?.message || "Antrean macet di-ACK dan sinkronisasi lanjutan dijalankan");
       setDiag(null);
       await loadConfig();
@@ -488,12 +489,11 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
           </Select>
         </div>
         <div className="md:col-span-2">
-          <Label className="text-xs mb-1.5 block font-medium">Batas Masuk Default</Label>
-          <Input
-            type="time"
+          <Label className="text-xs mb-1.5 block font-medium">Batas Masuk Default (24 Jam)</Label>
+          <Time24Input
             value={cfg.jam_masuk_default || "07:30"}
-            onChange={e => setCfg({ ...cfg, jam_masuk_default: e.target.value })}
-            className="rounded-sm h-10 font-mono"
+            onChange={val => setCfg({ ...cfg, jam_masuk_default: val })}
+            placeholder="07:30"
           />
         </div>
         <div className="md:col-span-4 flex flex-wrap gap-2">
@@ -539,12 +539,23 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
       )}
 
       {connected && (
-        <div className="mb-3 flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-sm px-3 py-2">
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-sm px-3 py-2">
           <span>Masa Aktif API: <strong className="text-slate-900">{cfg.due_date || "—"}</strong></span>
           <span>·</span>
-          <span>Limit Push Server: <strong className="text-slate-900">{cfg.limit_push_server ?? "—"}</strong></span>
+          <span>Limit Push: <strong className="text-slate-900">{cfg.limit_push_server ?? "—"}</strong></span>
+          <span>·</span>
+          <span>Limit GPS: <strong className="text-slate-900">{cfg.limit_push_server_gps ?? "—"}</strong></span>
           <span>·</span>
           <span>Webhook URL: <code className="text-[#047857] select-all">{window.location.origin}{cfg.webhook_path || "/api/presensi/fingerspot/webhook"}</code></span>
+          <span>·</span>
+          <span>
+            Webhook terakhir:{" "}
+            <strong className={cfg.last_webhook_at ? "text-emerald-700" : "text-amber-700"}>
+              {cfg.last_webhook_at
+                ? `${new Date(cfg.last_webhook_at).toLocaleString("id-ID")}${cfg.last_webhook_info ? ` (${cfg.last_webhook_info})` : ""}`
+                : "Belum pernah diterima (pastikan URL Webhook dipasang di dashboard Fingerspot.io)"}
+            </strong>
+          </span>
         </div>
       )}
 
@@ -559,15 +570,18 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
                 </span>
               </p>
               <p className="text-slate-700 mt-0.5">
-                Jumlah di antrean Push Server: <strong>{diag.attlog_count}</strong> · Due Date: <strong>{diag.api_info?.due_date || "—"}</strong> · Limit Push: <strong>{diag.api_info?.limit_push_server ?? "—"}</strong>
-                {diag.quee_id ? <> · Queue ID: <strong>{String(diag.quee_id)}</strong></> : null}
+                Jumlah di antrean Push Server: <strong>{diag.attlog_count}</strong> · Due Date: <strong>{diag.api_info?.due_date || "—"}</strong> · Limit Push: <strong>{diag.api_info?.limit_push_server ?? "—"}</strong> · Limit GPS: <strong>{diag.api_info?.limit_push_server_gps ?? "—"}</strong>
+                {diag.quee_id !== null && diag.quee_id !== undefined && String(diag.quee_id) !== "" ? <> · Queue ID: <strong>{String(diag.quee_id)}</strong></> : null}
               </p>
+              {diag.raw_payload_keys?.length > 0 && (
+                <p className="text-slate-600 mt-0.5">Payload Keys: {diag.raw_payload_keys.join(", ")}</p>
+              )}
             </div>
-            {diag.quee_id && diag.attlog_count > 0 && (
+            {diag.quee_id !== null && diag.quee_id !== undefined && String(diag.quee_id) !== "" && diag.attlog_count > 0 && (
               <Button
                 size="sm"
                 variant="outline"
-                onClick={ackStuckQueue}
+                onClick={() => ackStuckQueue(diag.quee_id)}
                 disabled={ackingStuck}
                 className="rounded-sm h-8 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 text-[11px]"
               >
@@ -575,17 +589,41 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
               </Button>
             )}
           </div>
-          {diag.sample_item && (
+          {(diag.sample_item !== null && diag.sample_item !== undefined) ? (
             <pre className="p-2 rounded-sm bg-white border border-sky-200 text-[11px] text-slate-700 overflow-x-auto max-h-40">
               {JSON.stringify(diag.sample_item, null, 2)}
             </pre>
-          )}
+          ) : diag.raw_payload ? (
+            <pre className="p-2 rounded-sm bg-white border border-sky-200 text-[11px] text-slate-700 overflow-x-auto max-h-40">
+              {JSON.stringify(diag.raw_payload, null, 2)}
+            </pre>
+          ) : null}
         </div>
       )}
 
-      {cfg.last_skipped_sample && !diag && (
-        <div className="mb-3 p-3 rounded-sm border border-amber-200 bg-amber-50/60 text-xs font-mono">
-          <p className="font-semibold text-amber-900 mb-1">Sampel data antrean terakhir yang formatnya dilewati:</p>
+      {cfg.last_skipped_sample && (
+        <div className="mb-3 p-3 rounded-sm border border-amber-200 bg-amber-50/60 text-xs font-mono space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-semibold text-amber-900">Sampel data antrean terakhir yang formatnya dilewati:</p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                {cfg.last_skipped_quee_id ? <>Queue ID: <strong>{cfg.last_skipped_quee_id}</strong></> : "Queue ID tidak ditemukan di payload"}
+                {cfg.last_skipped_payload_keys ? <> · Keys: {cfg.last_skipped_payload_keys}</> : null}
+                {cfg.last_ack_error ? <> · ACK: <span className="text-red-700">{cfg.last_ack_error}</span></> : null}
+              </p>
+            </div>
+            {cfg.last_skipped_quee_id && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => ackStuckQueue(cfg.last_skipped_quee_id)}
+                disabled={ackingStuck}
+                className="rounded-sm h-8 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 text-[11px]"
+              >
+                {ackingStuck ? "Memproses..." : "Lewati & Ack Antrean Ini"}
+              </Button>
+            )}
+          </div>
           <pre className="p-2 rounded-sm bg-white border border-amber-200 text-[11px] text-slate-700 overflow-x-auto max-h-32">
             {cfg.last_skipped_sample}
           </pre>
