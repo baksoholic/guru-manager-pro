@@ -321,6 +321,8 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
     last_sync_at: "",
     last_sync_status: "",
     last_sync_message: "",
+    dev_api_token: "",
+    dev_cloud_id: "",
     total_logs: 0,
     unmatched_logs: 0,
     unmatched_pins: [],
@@ -329,6 +331,14 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
   const [syncing, setSyncing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [ackingStuck, setAckingStuck] = useState(false);
+  const [pullingDev, setPullingDev] = useState(false);
+  const [showDevPanel, setShowDevPanel] = useState(false);
+  const [devRange, setDevRange] = useState(() => {
+    const today = new Date();
+    const weekAgo = new Date(today.getTime() - 7 * 86400000);
+    const fmt = (d) => d.toISOString().slice(0, 10);
+    return { start: fmt(weekAgo), end: fmt(today) };
+  });
   const [diag, setDiag] = useState(null);
   const [reprocessing, setReprocessing] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
@@ -385,20 +395,45 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
   }, [refreshKey]);
 
   const saveConfig = async () => {
-    if (!cfg.api_key?.trim()) return toast.error("API Key Fingerspot.io wajib diisi");
+    const hasPush = Boolean(cfg.api_key?.trim());
+    const hasDev = Boolean(cfg.dev_api_token?.trim() && cfg.dev_cloud_id?.trim());
+    if (!hasPush && !hasDev) return toast.error("API Key Fingerspot.io atau API Token & Cloud ID Developer wajib diisi");
     setSaving(true);
     try {
       const { data } = await api.put("/presensi/fingerspot/config", {
-        api_key: cfg.api_key.trim(),
+        api_key: (cfg.api_key || "").trim(),
         enabled: cfg.enabled,
         auto_ack: cfg.auto_ack,
         sync_interval: Number(cfg.sync_interval) || 60,
         jam_masuk_default: cfg.jam_masuk_default || "07:30",
+        dev_api_token: (cfg.dev_api_token || "").trim(),
+        dev_cloud_id: (cfg.dev_cloud_id || "").trim(),
       });
       setCfg(data);
-      toast.success(`Terhubung ke ${data.company_name || "Fingerspot.io"} (Port ${data.device_port})`);
-    } catch (e) { err(e, "Gagal menghubungkan API Key Fingerspot.io"); }
+      toast.success(data.company_name ? `Terhubung ke ${data.company_name} (Port ${data.device_port})` : "Konfigurasi Fingerspot tersimpan");
+    } catch (e) { err(e, "Gagal menyimpan konfigurasi Fingerspot.io"); }
     finally { setSaving(false); }
+  };
+
+  const pullDeveloperAttlog = async () => {
+    if (!cfg.dev_api_token?.trim() || !cfg.dev_cloud_id?.trim()) {
+      return toast.error("Isi API Token dan Cloud ID dari developer.fingerspot.io terlebih dahulu");
+    }
+    setPullingDev(true);
+    try {
+      const { data } = await api.post("/presensi/fingerspot/pull-attlog", {
+        dev_api_token: cfg.dev_api_token.trim(),
+        dev_cloud_id: cfg.dev_cloud_id.trim(),
+        start_date: devRange.start,
+        end_date: devRange.end,
+      });
+      toast.success(`Tarik ${data.saved || 0} log scan (${data.start_date} s/d ${data.end_date}), ${data.processed_days || 0} hari presensi diperbarui`);
+      await loadConfig();
+      if (showLogs) await loadLogs();
+      onSynced?.();
+    } catch (e) {
+      err(e, "Gagal menarik data dari developer.fingerspot.io");
+    } finally { setPullingDev(false); }
   };
 
   const syncNow = async () => {
@@ -501,7 +536,7 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
             <FloppyDisk size={14} weight="bold" className="mr-1.5" />
             {saving ? "Menguji..." : "Simpan & Uji Koneksi"}
           </Button>
-          <Button onClick={syncNow} disabled={syncing || !cfg.api_key} className="rounded-sm h-10 bg-[#047857] hover:bg-[#065F46] text-white" data-testid="fps-sync-now-btn">
+          <Button onClick={syncNow} disabled={syncing || (!cfg.api_key && !(cfg.dev_api_token && cfg.dev_cloud_id))} className="rounded-sm h-10 bg-[#047857] hover:bg-[#065F46] text-white" data-testid="fps-sync-now-btn">
             <ArrowsClockwise size={14} weight="bold" className={`mr-1.5 ${syncing ? "animate-spin" : ""}`} />
             {syncing ? "Menarik..." : "Sinkronkan Sekarang"}
           </Button>
@@ -629,6 +664,81 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
           </pre>
         </div>
       )}
+
+      {diag && diag.attlog_count === 0 && diag.fps_success && (
+        <div className="mb-3 p-3 rounded-sm border border-amber-200 bg-amber-50/70 text-xs text-amber-950 space-y-1">
+          <p className="font-semibold">Mengapa antrean Push Server kosong (<code className="font-mono">attlog: []</code>) meski ada scan baru setelah 1 Desember?</p>
+          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900">
+            <li>Server Push Fingerspot (<code className="font-mono">fdevice.com:{diag.used_port}</code>) hanya mengirim scan baru saat fitur <strong>Push Server / Auto Push GPS</strong> di dashboard <code className="font-mono">fingerspot.io</code> aktif dan masih dalam kuota (saat ini Limit Push: {diag.api_info?.limit_push_server ?? 1}, Limit GPS: {diag.api_info?.limit_push_server_gps ?? 0}). Scan lama yang sudah lewat tidak masuk ulang ke antrean Push.</li>
+            <li><strong>Webhook</strong> juga baru aktif jika URL Webhook (<code className="font-mono">{window.location.origin}/api/presensi/fingerspot/webhook</code>) ditempel di pengaturan Webhook <code className="font-mono">fingerspot.io / developer.fingerspot.io</code>.</li>
+            <li>Untuk menarik langsung data tanggal <strong>2 Desember s/d hari ini</strong>, gunakan panel <strong>Tarik Data Rentang Tanggal (API Developer Fingerspot)</strong> di bawah ini dengan API Token &amp; Cloud ID.</li>
+          </ul>
+        </div>
+      )}
+
+      <div className="mb-3 border border-slate-200 rounded-sm bg-slate-50/60">
+        <button
+          type="button"
+          onClick={() => setShowDevPanel(v => !v)}
+          className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-slate-700 hover:bg-slate-100/70"
+        >
+          <span>
+            Tarik Data Rentang Tanggal / Backfill via API Developer (<code className="font-mono">developer.fingerspot.io/api/get_attlog</code>)
+            {cfg.dev_api_token && cfg.dev_cloud_id ? <span className="ml-2 font-mono text-[10px] text-[#047857]">● Terkonfigurasi</span> : null}
+          </span>
+          <span className="font-mono text-[11px] text-slate-500">{showDevPanel ? "▲ Tutup" : "▼ Buka"}</span>
+        </button>
+        {showDevPanel && (
+          <div className="p-3 pt-2 border-t border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-white">
+            <div className="md:col-span-4">
+              <Label className="text-xs mb-1 block">API Token (developer.fingerspot.io)</Label>
+              <Input
+                value={cfg.dev_api_token || ""}
+                onChange={e => setCfg({ ...cfg, dev_api_token: e.target.value })}
+                placeholder="Bearer API Token dari developer.fingerspot.io"
+                className="rounded-sm h-9 font-mono text-xs"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <Label className="text-xs mb-1 block">Cloud ID Perangkat (pisahkan koma jika &gt;1)</Label>
+              <Input
+                value={cfg.dev_cloud_id || ""}
+                onChange={e => setCfg({ ...cfg, dev_cloud_id: e.target.value })}
+                placeholder="Contoh: C263045..."
+                className="rounded-sm h-9 font-mono text-xs"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Label className="text-xs mb-1 block">Dari Tanggal</Label>
+              <Input
+                type="date"
+                value={devRange.start}
+                onChange={e => setDevRange({ ...devRange, start: e.target.value })}
+                className="rounded-sm h-9 font-mono text-xs"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Label className="text-xs mb-1 block">Sampai Tanggal</Label>
+              <Input
+                type="date"
+                value={devRange.end}
+                onChange={e => setDevRange({ ...devRange, end: e.target.value })}
+                className="rounded-sm h-9 font-mono text-xs"
+              />
+            </div>
+            <div className="md:col-span-1">
+              <Button
+                type="button"
+                onClick={pullDeveloperAttlog}
+                disabled={pullingDev}
+                className="w-full rounded-sm h-9 bg-[#047857] hover:bg-[#065F46] text-white text-xs"
+              >
+                {pullingDev ? "..." : "Tarik"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {cfg.unmatched_pins?.length > 0 && (
         <div className="mt-3 p-3 rounded-sm border border-amber-300 bg-amber-50/70 flex flex-wrap items-center justify-between gap-3">

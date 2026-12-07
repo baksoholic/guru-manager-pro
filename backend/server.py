@@ -5624,25 +5624,28 @@ async def _fingerspot_sync_once() -> dict:
     async with _fingerspot_sync_lock:
         st = await db.settings.find_one({"_id": "app"}) or {}
         apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
-        if not apikey:
-            return {"ok": False, "message": "API Key Fingerspot.io belum dikonfigurasi"}
+        dev_token = (st.get("fingerspot_dev_api_token") or "").strip()
+        dev_clouds = [c.strip() for c in str(st.get("fingerspot_dev_cloud_id") or "").split(",") if c.strip()]
+        if not apikey and not (dev_token and dev_clouds):
+            return {"ok": False, "message": "API Key Push Server atau API Token developer.fingerspot.io belum dikonfigurasi"}
 
         now_iso = datetime.now(timezone.utc).isoformat()
         device_port = int(st.get("fingerspot_device_port") or 0)
-        try:
-            info = await _fingerspot_check_apikey(apikey)
-            device_port = int(info.get("device_port") or device_port or 8010)
-            await db.settings.update_one({"_id": "app"}, {"$set": {
-                "fingerspot_device_port": device_port,
-                "fingerspot_company_id": info.get("company_id") or "",
-                "fingerspot_company_name": info.get("company_name") or "",
-                "fingerspot_due_date": info.get("due_date") or "",
-                "fingerspot_limit_push_server": int(info.get("limit_push_server") or 0),
-                "fingerspot_limit_push_server_gps": int(info.get("limit_push_server_gps") or 0),
-            }}, upsert=True)
-        except Exception:
-            if not device_port:
-                device_port = 8010
+        if apikey:
+            try:
+                info = await _fingerspot_check_apikey(apikey)
+                device_port = int(info.get("device_port") or device_port or 8010)
+                await db.settings.update_one({"_id": "app"}, {"$set": {
+                    "fingerspot_device_port": device_port,
+                    "fingerspot_company_id": info.get("company_id") or "",
+                    "fingerspot_company_name": info.get("company_name") or "",
+                    "fingerspot_due_date": info.get("due_date") or "",
+                    "fingerspot_limit_push_server": int(info.get("limit_push_server") or 0),
+                    "fingerspot_limit_push_server_gps": int(info.get("limit_push_server_gps") or 0),
+                }}, upsert=True)
+            except Exception:
+                if not device_port:
+                    device_port = 8010
 
         auto_ack = st.get("fingerspot_auto_ack", True)
         total_fetched = 0
@@ -5652,7 +5655,7 @@ async def _fingerspot_sync_once() -> dict:
         last_ack_error = ""
 
         # Drain up to 10 batches per sync so queued multi-day logs catch up cleanly
-        for _batch in range(10):
+        for _batch in range(10 if apikey else 0):
             payload, used_port, fetch_err = await _fetch_fps_cronjob(apikey, device_port)
             if payload is None:
                 if total_fetched > 0:
@@ -5673,14 +5676,13 @@ async def _fingerspot_sync_once() -> dict:
                 low_msg = last_payload_msg.lower()
                 is_empty_queue = any(k in low_msg for k in ("kosong", "empty", "tidak ada", "tidak ditemukan", "not found", "no data"))
                 if is_empty_queue:
-                    msg = f"Antrean Push Server kosong ({last_payload_msg or '0 log baru'}). Pastikan paket Push Server aktif / Webhook diarahkan ke HRMS."
                     await db.settings.update_one({"_id": "app"}, {"$set": {
-                        "fingerspot_last_sync_at": now_iso,
-                        "fingerspot_last_sync_status": "ok",
-                        "fingerspot_last_sync_message": msg,
+                        "fingerspot_last_skipped_sample": "",
+                        "fingerspot_last_skipped_quee_id": "",
+                        "fingerspot_last_skipped_payload_keys": "",
+                        "fingerspot_last_ack_error": "",
                     }}, upsert=True)
-                    reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30")
-                    return {"ok": True, "fetched": 0, "acked": 0, "message": msg, **reproc}
+                    break
                 msg = last_payload_msg or "Respon Fingerspot.io gagal"
                 await db.settings.update_one({"_id": "app"}, {"$set": {
                     "fingerspot_last_sync_at": now_iso,
@@ -5693,6 +5695,17 @@ async def _fingerspot_sync_once() -> dict:
             if isinstance(attlog, dict):
                 attlog = [attlog]
             if not attlog:
+                if total_skipped == 0:
+                    await db.settings.update_one(
+                        {"_id": "app"},
+                        {"$set": {
+                            "fingerspot_last_skipped_sample": "",
+                            "fingerspot_last_skipped_quee_id": "",
+                            "fingerspot_last_skipped_payload_keys": "",
+                            "fingerspot_last_ack_error": "",
+                        }},
+                        upsert=True,
+                    )
                 break
 
             qids = _extract_fps_qids(payload.get("quee_id"), payload=payload, items=attlog if isinstance(attlog, list) else None)
@@ -5812,8 +5825,23 @@ async def _fingerspot_sync_once() -> dict:
             if not auto_ack or not qids or batch_acked == 0 or (batch_fetched == 0 and batch_blank_heartbeats == 0):
                 break
 
+        # Optional Developer API (developer.fingerspot.io/api/get_attlog) recent-days sync when configured
+        dev_fetched = 0
+        dev_err = ""
+        if dev_token and dev_clouds:
+            wib_now = datetime.now(timezone(timedelta(hours=7))).date()
+            d_start = (wib_now - timedelta(days=2)).isoformat()
+            d_end = wib_now.isoformat()
+            dev_res = await _pull_developer_attlog(dev_token, dev_clouds, d_start, d_end)
+            dev_fetched = int(dev_res.get("saved") or 0)
+            dev_err = str(dev_res.get("error") or "")
+
         reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30")
         notes = []
+        if dev_fetched:
+            notes.append(f"+{dev_fetched} log API Developer")
+        if dev_err:
+            notes.append(f"API Dev: {dev_err}")
         if total_skipped:
             notes.append(f"{total_skipped} dilewati")
         if total_fetched > 0 and auto_ack and total_acked == 0:
@@ -5827,7 +5855,85 @@ async def _fingerspot_sync_once() -> dict:
             "fingerspot_last_sync_status": "ok",
             "fingerspot_last_sync_message": msg,
         }}, upsert=True)
-        return {"ok": True, "fetched": total_fetched, "acked": total_acked, "skipped": total_skipped, "message": msg, **reproc}
+        return {"ok": True, "fetched": total_fetched + dev_fetched, "acked": total_acked, "skipped": total_skipped, "message": msg, **reproc}
+
+
+async def _pull_developer_attlog(dev_token: str, cloud_ids: list[str], start_date: str, end_date: str) -> dict:
+    """Pull historical or recent logs directly via developer.fingerspot.io/api/get_attlog."""
+    token = (dev_token or "").strip()
+    cids = [c.strip() for c in cloud_ids if c and c.strip()]
+    if not token or not cids:
+        return {"ok": False, "saved": 0, "error": "API Token & Cloud ID belum diisi"}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    saved = 0
+    errors = []
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+
+    for cid in cids:
+        resp_data = None
+        last_err = ""
+        for date_pair in ((f"{start_date} 00:00:00", f"{end_date} 23:59:59"), (start_date, end_date)):
+            body = {
+                "trans_id": uuid.uuid4().hex[:12],
+                "cloud_id": cid,
+                "start_date": date_pair[0],
+                "end_date": date_pair[1],
+            }
+            for base_url in ("https://developer.fingerspot.io/api/get_attlog", "http://developer.fingerspot.io/api/get_attlog"):
+                try:
+                    async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as hc:
+                        r = await hc.post(base_url, json=body, headers=headers)
+                    j = r.json()
+                    if isinstance(j, dict):
+                        if j.get("success") or isinstance(j.get("data"), list):
+                            resp_data = j
+                            last_err = ""
+                            break
+                        last_err = str(j.get("message") or j.get("error") or f"HTTP {r.status_code}")
+                    else:
+                        last_err = f"HTTP {r.status_code}"
+                except Exception as ex:
+                    last_err = str(ex)
+            if resp_data is not None:
+                break
+
+        if resp_data is None:
+            errors.append(f"{cid}: {last_err or 'gagal'}")
+            continue
+
+        rows = resp_data.get("data") or resp_data.get("attlog") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            item_with_cloud = dict(item)
+            if not item_with_cloud.get("cloud_id"):
+                item_with_cloud["cloud_id"] = cid
+            pin, attlog_str, dt, rec_cid = _extract_fps_item(item_with_cloud)
+            if not pin or not dt:
+                continue
+            await db.fingerspot_logs.update_one(
+                {"pin": pin, "attlog": attlog_str, "cloud_id": rec_cid},
+                {
+                    "$set": {
+                        "tanggal": dt.date().isoformat(),
+                        "jam": dt.strftime("%H:%M"),
+                        "verify": item.get("verify"),
+                        "status_scan": item.get("status_scan") if item.get("status_scan") is not None else item.get("status"),
+                        "latitude": str(item.get("latitude") or ""),
+                        "longitude": str(item.get("longitude") or ""),
+                        "address": str(item.get("address") or ""),
+                        "synced_at": now_iso,
+                    },
+                    "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
+                },
+                upsert=True,
+            )
+            saved += 1
+
+    return {"ok": len(errors) == 0 or saved > 0, "saved": saved, "error": "; ".join(errors[:3]) if errors else ""}
 
 
 async def _fingerspot_sync_loop():
@@ -5839,8 +5945,9 @@ async def _fingerspot_sync_loop():
             st = await db.settings.find_one({"_id": "app"}) or {}
             interval = max(15, int(st.get("fingerspot_sync_interval") or 60))
             apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
-            enabled = st.get("fingerspot_enabled", bool(apikey))
-            if enabled and apikey:
+            has_dev = bool((st.get("fingerspot_dev_api_token") or "").strip() and (st.get("fingerspot_dev_cloud_id") or "").strip())
+            enabled = st.get("fingerspot_enabled", bool(apikey or has_dev))
+            if enabled and (apikey or has_dev):
                 await _fingerspot_sync_once()
         except asyncio.CancelledError:
             break
@@ -5878,6 +5985,8 @@ async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
         "last_skipped_quee_id": st.get("fingerspot_last_skipped_quee_id") or "",
         "last_skipped_payload_keys": st.get("fingerspot_last_skipped_payload_keys") or "",
         "last_ack_error": st.get("fingerspot_last_ack_error") or "",
+        "dev_api_token": st.get("fingerspot_dev_api_token") or "",
+        "dev_cloud_id": st.get("fingerspot_dev_cloud_id") or "",
         "total_logs": total_logs,
         "unmatched_logs": unmatched_logs,
         "unmatched_pins": sorted([p for p in unmatched_pins if p])[:50],
@@ -5892,12 +6001,17 @@ async def put_fingerspot_config(body: dict, user: UserOut = Depends(require_admi
     interval = max(15, min(3600, int(body.get("sync_interval") or 60)))
     jam_default = _jam(str(body.get("jam_masuk_default") or "07:30")) or "07:30"
 
+    dev_token = (body.get("dev_api_token") or "").strip()
+    dev_cloud = (body.get("dev_cloud_id") or "").strip()
+
     update = {
         "fingerspot_api_key": apikey,
         "fingerspot_enabled": enabled,
         "fingerspot_auto_ack": auto_ack,
         "fingerspot_sync_interval": interval,
         "fingerspot_jam_masuk_default": jam_default,
+        "fingerspot_dev_api_token": dev_token,
+        "fingerspot_dev_cloud_id": dev_cloud,
     }
     if apikey:
         info = await _fingerspot_check_apikey(apikey)
@@ -5910,7 +6024,8 @@ async def put_fingerspot_config(body: dict, user: UserOut = Depends(require_admi
             "fingerspot_limit_push_server_gps": info["limit_push_server_gps"],
         })
     else:
-        update["fingerspot_enabled"] = False
+        if not (dev_token and dev_cloud):
+            update["fingerspot_enabled"] = False
 
     await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
     return await get_fingerspot_config(user)
@@ -5937,6 +6052,13 @@ async def test_fingerspot_pull(user: UserOut = Depends(require_admin)):
     attlog = (payload or {}).get("attlog") if (payload or {}).get("attlog") is not None else ((payload or {}).get("data") or (payload or {}).get("result") or (payload or {}).get("rows") or [])
     attlog_list = attlog if isinstance(attlog, list) else ([attlog] if attlog else [])
     qids = _extract_fps_qids((payload or {}).get("quee_id"), payload=payload if isinstance(payload, dict) else None, items=attlog_list)
+    if len(attlog_list) == 0 and payload is not None:
+        await db.settings.update_one({"_id": "app"}, {"$set": {
+            "fingerspot_last_skipped_sample": "",
+            "fingerspot_last_skipped_quee_id": "",
+            "fingerspot_last_skipped_payload_keys": "",
+            "fingerspot_last_ack_error": "",
+        }}, upsert=True)
     return {
         "api_info": api_info,
         "used_port": used_port,
@@ -5980,6 +6102,39 @@ async def ack_stuck_fingerspot_queue(body: dict, user: UserOut = Depends(require
     }}, upsert=True)
     sync_res = await _fingerspot_sync_once()
     return {"acked": acked, "sync": sync_res}
+
+
+@api_router.post("/presensi/fingerspot/pull-attlog")
+async def pull_fingerspot_developer_attlog(body: dict, user: UserOut = Depends(require_admin)):
+    """Backfill/pull attendance logs directly from developer.fingerspot.io/api/get_attlog for a date range."""
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    token = (body.get("dev_api_token") or st.get("fingerspot_dev_api_token") or "").strip()
+    cloud_raw = body.get("dev_cloud_id") or st.get("fingerspot_dev_cloud_id") or ""
+    cids = [c.strip() for c in str(cloud_raw).split(",") if c.strip()]
+    if not token or not cids:
+        raise HTTPException(status_code=400, detail="API Token developer.fingerspot.io dan Cloud ID wajib diisi")
+    wib_today = datetime.now(timezone(timedelta(hours=7))).date()
+    start_date = (body.get("start_date") or (wib_today - timedelta(days=7)).isoformat()).strip()[:10]
+    end_date = (body.get("end_date") or wib_today.isoformat()).strip()[:10]
+
+    # Persist token & cloud_id if submitted directly from form
+    await db.settings.update_one({"_id": "app"}, {"$set": {
+        "fingerspot_dev_api_token": token,
+        "fingerspot_dev_cloud_id": ", ".join(cids),
+    }}, upsert=True)
+
+    res = await _pull_developer_attlog(token, cids, start_date, end_date)
+    if not res.get("ok") and not res.get("saved"):
+        raise HTTPException(status_code=502, detail=f"Gagal tarik data dari developer.fingerspot.io: {res.get('error')}")
+    reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30")
+    return {
+        "ok": True,
+        "saved": res.get("saved", 0),
+        "error": res.get("error", ""),
+        "start_date": start_date,
+        "end_date": end_date,
+        **reproc,
+    }
 
 
 @api_router.api_route("/presensi/fingerspot/webhook", methods=["GET", "HEAD"])
