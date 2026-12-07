@@ -1641,12 +1641,13 @@ async def _attach_latest_nilai_kinerja(docs: list[dict]) -> None:
         latest.setdefault(p["pegawai_id"], p)
     years = {_penilaian_year_of(p) for p in latest.values()}
     keg_map = await _kegiatan_summary_by_year(years)
+    b_u, b_k = _penilaian_weights(await db.settings.find_one({"_id": "app"}))
     for d in docs:
         lp = latest.get(d.get("id"))
         if lp:
             yr = _penilaian_year_of(lp)
             kinfo = _kegiatan_emp_info(d.get("id") or "", yr, keg_map)
-            scores = _compute_penilaian_scores(lp, kinfo["nilai"])
+            scores = _compute_penilaian_scores(lp, kinfo["nilai"], b_u, b_k)
             d["nilai_kinerja"] = float(scores["rata_akhir"])
             d["nilai_kinerja_periode"] = lp.get("periode") or ""
         else:
@@ -2086,6 +2087,8 @@ async def get_settings(response: Response, user: UserOut = Depends(current_user)
         "custom_employee_fields": s.get("custom_employee_fields", []),
         "aspek_penilaian": s.get("aspek_penilaian") or DEFAULT_ASPEK,
         "aspek_khusus_jabatan": s.get("aspek_khusus_jabatan") or {},
+        "bobot_umum": _penilaian_weights(s)[0],
+        "bobot_khusus": _penilaian_weights(s)[1],
         "jam_masuk_jabatan": s.get("jam_masuk_jabatan") or {},
         "aturan_presensi_jabatan": s.get("aturan_presensi_jabatan") or {},
         "qris_path": s.get("qris_path", ""),
@@ -2286,12 +2289,27 @@ def _aspek_for_jabatan(st: dict, jabatan: Optional[str]) -> tuple[list[str], lis
     return umum, khusus
 
 
+def _penilaian_weights(st: Optional[dict]) -> tuple[float, float]:
+    s = st or {}
+    try:
+        b_u = float(s["penilaian_bobot_umum"]) if s.get("penilaian_bobot_umum") is not None else 60.0
+        b_k = float(s["penilaian_bobot_khusus"]) if s.get("penilaian_bobot_khusus") is not None else 40.0
+    except (TypeError, ValueError):
+        return 60.0, 40.0
+    if b_u < 0 or b_k < 0 or abs((b_u + b_k) - 100.0) > 0.05:
+        return 60.0, 40.0
+    return round(b_u, 2), round(b_k, 2)
+
+
 @api_router.get("/penilaian-aspek")
 async def get_aspek(user: UserOut = Depends(current_user)):
     s = await db.settings.find_one({"_id": "app"}) or {}
+    b_u, b_k = _penilaian_weights(s)
     return {
         "aspek_penilaian": s.get("aspek_penilaian") or DEFAULT_ASPEK,
         "aspek_khusus_jabatan": s.get("aspek_khusus_jabatan") or {},
+        "bobot_umum": b_u,
+        "bobot_khusus": b_k,
     }
 
 
@@ -2301,12 +2319,26 @@ async def put_aspek(body: dict, user: UserOut = Depends(require_superadmin)):
     s_cur = await db.settings.find_one({"_id": "app"}) or {}
     raw_khusus = body.get("aspek_khusus_jabatan") if "aspek_khusus_jabatan" in body else (s_cur.get("aspek_khusus_jabatan") or {})
     umum, khusus = _normalize_aspek_map(raw_umum, raw_khusus)
+    cur_u, cur_k = _penilaian_weights(s_cur)
+    try:
+        b_u = float(body["bobot_umum"]) if body.get("bobot_umum") is not None else cur_u
+        b_k = float(body["bobot_khusus"]) if body.get("bobot_khusus") is not None else (round(100.0 - b_u, 2) if body.get("bobot_umum") is not None else cur_k)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Bobot aspek harus berupa angka")
+    if b_u < 0 or b_k < 0 or abs((b_u + b_k) - 100.0) > 0.05:
+        raise HTTPException(status_code=400, detail="Total bobot Aspek Umum + Aspek Khusus harus tepat 100%")
+    b_u, b_k = round(b_u, 2), round(b_k, 2)
     await db.settings.update_one(
         {"_id": "app"},
-        {"$set": {"aspek_penilaian": umum, "aspek_khusus_jabatan": khusus}},
+        {"$set": {
+            "aspek_penilaian": umum,
+            "aspek_khusus_jabatan": khusus,
+            "penilaian_bobot_umum": b_u,
+            "penilaian_bobot_khusus": b_k,
+        }},
         upsert=True,
     )
-    return {"aspek_penilaian": umum, "aspek_khusus_jabatan": khusus}
+    return {"aspek_penilaian": umum, "aspek_khusus_jabatan": khusus, "bobot_umum": b_u, "bobot_khusus": b_k}
 
 
 def _normalize_hhmm_or_raise(val: str, label: str) -> str:
@@ -4713,8 +4745,11 @@ async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: User
     yr = _penilaian_year_of(pen)
     keg_map = await _kegiatan_summary_by_year({yr})
     kinfo = _kegiatan_emp_info(emp_id, yr, keg_map)
-    scores = _compute_penilaian_scores(pen, kinfo["nilai"])
+    b_u, b_k = _penilaian_weights(await db.settings.find_one({"_id": "app"}))
+    scores = _compute_penilaian_scores(pen, kinfo["nilai"], b_u, b_k)
     return {"available": True, "periode": pen.get("periode"), "rata_akhir": scores["rata_akhir"],
+             "rata_umum": scores["rata_umum"], "rata_khusus": scores["rata_khusus"],
+             "bobot_umum": scores["bobot_umum"], "bobot_khusus": scores["bobot_khusus"],
              "kegiatan_yayasan": kinfo,
              "aspek": rows, "target_min": target, "di_bawah_target": below}
 
@@ -4879,6 +4914,7 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
     keg_years = {_penilaian_year_of(d) for d in docs}
     keg_map = await _kegiatan_summary_by_year(keg_years)
     locked_periods = await _locked_period_keys()
+    b_u, b_k = _penilaian_weights(await db.settings.find_one({"_id": "app"}))
     for d in docs:
         emp_doc = emps.get(d["pegawai_id"]) or {}
         d["pegawai"] = emps.get(d["pegawai_id"])
@@ -4922,7 +4958,7 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
         d["presensi_ringkas"] = stat
         kinfo = _kegiatan_emp_info(d["pegawai_id"], yr_num, keg_map)
         d["kegiatan_yayasan"] = kinfo
-        d.update(_compute_penilaian_scores(d, kinfo["nilai"]))
+        d.update(_compute_penilaian_scores(d, kinfo["nilai"], b_u, b_k))
     return docs
 
 
@@ -6440,9 +6476,18 @@ async def _aspek_nilai(given: Optional[list], allow_skip_disiplin: bool = False,
     return aspek
 
 
-def _compute_penilaian_scores(doc: dict, nilai_kegiatan: Optional[float] = None) -> dict:
-    v1_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan") or [])}
-    v2_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan_tidak_langsung") or [])}
+def _compute_penilaian_scores(
+    doc: dict,
+    nilai_kegiatan: Optional[float] = None,
+    bobot_umum: float = 60.0,
+    bobot_khusus: float = 40.0,
+) -> dict:
+    v1_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan") or []) if isinstance(a, dict)}
+    v2_map = {a["nama"]: float(a.get("nilai", 0) or 0) for a in (doc.get("aspek_atasan_tidak_langsung") or []) if isinstance(a, dict)}
+    kat_map: dict[str, str] = {}
+    for a in (doc.get("aspek_atasan") or []) + (doc.get("aspek_atasan_tidak_langsung") or []):
+        if isinstance(a, dict) and a.get("nama") and a.get("kategori") and a["nama"] not in kat_map:
+            kat_map[a["nama"]] = str(a["kategori"]).strip().lower()
     dk = float(doc.get("nilai_disiplin_kabid") or 0)
 
     v1_vals = [v for v in v1_map.values() if v > 0]
@@ -6451,7 +6496,8 @@ def _compute_penilaian_scores(doc: dict, nilai_kegiatan: Optional[float] = None)
     rata_2 = round(sum(v2_vals) / len(v2_vals), 2) if v2_vals else 0
 
     all_names = list(dict.fromkeys(list(v1_map.keys()) + list(v2_map.keys())))
-    per_aspek = []
+    umum_scores: list[float] = []
+    khusus_scores: list[float] = []
     has_kegiatan_aspect = False
     for n in all_names:
         vals = [v for v in (v1_map.get(n, 0), v2_map.get(n, 0)) if v > 0]
@@ -6461,11 +6507,44 @@ def _compute_penilaian_scores(doc: dict, nilai_kegiatan: Optional[float] = None)
             vals.append(float(nilai_kegiatan))
             has_kegiatan_aspect = True
         if vals:
-            per_aspek.append(sum(vals) / len(vals))
+            avg_item = sum(vals) / len(vals)
+            if kat_map.get(n) == "khusus":
+                khusus_scores.append(avg_item)
+            else:
+                umum_scores.append(avg_item)
     if nilai_kegiatan is not None and not has_kegiatan_aspect:
-        per_aspek.append(float(nilai_kegiatan))
-    rata_akhir = round(sum(per_aspek) / len(per_aspek), 2) if per_aspek else 0
-    return {"rata_atasan": rata_atasan, "rata_atasan_tidak_langsung": rata_2, "rata_akhir": rata_akhir}
+        umum_scores.append(float(nilai_kegiatan))
+
+    rata_umum = round(sum(umum_scores) / len(umum_scores), 2) if umum_scores else 0
+    rata_khusus = round(sum(khusus_scores) / len(khusus_scores), 2) if khusus_scores else 0
+    if umum_scores and khusus_scores:
+        raw_umum = sum(umum_scores) / len(umum_scores)
+        raw_khusus = sum(khusus_scores) / len(khusus_scores)
+        rata_akhir = round(raw_umum * (bobot_umum / 100.0) + raw_khusus * (bobot_khusus / 100.0), 2)
+    elif umum_scores:
+        rata_akhir = rata_umum
+    elif khusus_scores:
+        rata_akhir = rata_khusus
+    else:
+        rata_akhir = 0
+    return {
+        "rata_atasan": rata_atasan,
+        "rata_atasan_tidak_langsung": rata_2,
+        "rata_umum": rata_umum,
+        "rata_khusus": rata_khusus,
+        "bobot_umum": bobot_umum,
+        "bobot_khusus": bobot_khusus,
+        "rata_akhir": rata_akhir,
+    }
+
+
+async def _score_penilaian_doc(doc: dict) -> dict:
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    b_u, b_k = _penilaian_weights(st)
+    yr = _penilaian_year_of(doc)
+    keg_map = await _kegiatan_summary_by_year({yr})
+    kinfo = _kegiatan_emp_info(doc.get("pegawai_id") or "", yr, keg_map)
+    return _compute_penilaian_scores(doc, kinfo["nilai"], b_u, b_k)
 
 
 # ==================== KEGIATAN YAYASAN (Kehadiran 1 Tahun) ====================
@@ -6653,7 +6732,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
             merged_doc["disiplin_by"] = user.user_id
             merged_doc["disiplin_name"] = user.name
             merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
-        merged_doc.update(_compute_penilaian_scores(merged_doc))
+        merged_doc.update(await _score_penilaian_doc(merged_doc))
         await db.penilaian.update_one({"id": existing_any["id"]}, {"$set": merged_doc})
         return merged_doc
 
@@ -6682,7 +6761,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
         "status": "penilaian_1_selesai",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    doc.update(_compute_penilaian_scores(doc))
+    doc.update(await _score_penilaian_doc(doc))
     await db.penilaian.insert_one(doc)
     doc.pop("_id", None)
     background.add_task(_notify_tier2, emp, doc)
@@ -6744,19 +6823,24 @@ async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = 
     now_yr = datetime.now(timezone(timedelta(hours=7))).year
     keg_years = {int(tahun) if tahun else _penilaian_year_of(p) for p in latest.values()} | {int(tahun) if tahun else now_yr}
     keg_map = await _kegiatan_summary_by_year(keg_years)
+    b_u, b_k = _penilaian_weights(await db.settings.find_one({"_id": "app"}))
     data = []
     for e in emps:
         p = latest.get(e["id"])
         yr_num = _penilaian_year_of(p) if p else (int(tahun) if tahun else now_yr)
         kinfo = _kegiatan_emp_info(e["id"], yr_num, keg_map)
-        rata_akhir = _compute_penilaian_scores(p, kinfo["nilai"])["rata_akhir"] if p else None
+        sc = _compute_penilaian_scores(p, kinfo["nilai"], b_u, b_k) if p else None
         data.append({**e,
                      "periode": p.get("periode") if p else None,
                      "rata_atasan": p.get("rata_atasan") if p else None,
                      "rata_atasan_tidak_langsung": p.get("rata_atasan_tidak_langsung") if p else None,
                      "nilai_disiplin_kabid": p.get("nilai_disiplin_kabid") if p else None,
                      "kegiatan_yayasan": kinfo,
-                     "rata_akhir": rata_akhir,
+                     "rata_umum": sc["rata_umum"] if sc else None,
+                     "rata_khusus": sc["rata_khusus"] if sc else None,
+                     "bobot_umum": b_u,
+                     "bobot_khusus": b_k,
+                     "rata_akhir": sc["rata_akhir"] if sc else None,
                      "status": p.get("status") if p else None})
     data.sort(key=lambda x: (x["rata_akhir"] is None, -(x["rata_akhir"] or 0)))
     return {"scope": scope, "data": data}
@@ -6833,7 +6917,7 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
                 merged_doc["disiplin_by"] = user.user_id
                 merged_doc["disiplin_name"] = user.name
                 merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
-        merged_doc.update(_compute_penilaian_scores(merged_doc))
+        merged_doc.update(await _score_penilaian_doc(merged_doc))
         await db.penilaian.update_one({"id": existing["id"]}, {"$set": merged_doc})
         return merged_doc
 
@@ -6865,7 +6949,7 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
         "status": "menunggu_tier_1",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    doc.update(_compute_penilaian_scores(doc))
+    doc.update(await _score_penilaian_doc(doc))
     await db.penilaian.insert_one(doc)
     doc.pop("_id", None)
     return doc
@@ -6906,7 +6990,7 @@ async def update_penilaian_1(pid: str, body: dict, user: UserOut = Depends(curre
             merged_doc["disiplin_by"] = user.user_id
             merged_doc["disiplin_name"] = user.name
             merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
-    scores = _compute_penilaian_scores(merged_doc)
+    scores = await _score_penilaian_doc(merged_doc)
     merged_doc.update(scores)
     await db.penilaian.update_one({"id": pid}, {"$set": {
         "aspek_atasan": merged_doc["aspek_atasan"],
@@ -6915,6 +6999,8 @@ async def update_penilaian_1(pid: str, body: dict, user: UserOut = Depends(curre
         "atasan_by": merged_doc["atasan_by"],
         "atasan_name": merged_doc["atasan_name"],
         "atasan_at": merged_doc["atasan_at"],
+        "rata_umum": merged_doc.get("rata_umum", 0),
+        "rata_khusus": merged_doc.get("rata_khusus", 0),
         "rata_akhir": merged_doc["rata_akhir"],
         "status": merged_doc["status"],
     }})
@@ -6951,7 +7037,7 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
             merged_doc["disiplin_by"] = user.user_id
             merged_doc["disiplin_name"] = user.name
             merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
-    scores = _compute_penilaian_scores(merged_doc)
+    scores = await _score_penilaian_doc(merged_doc)
     merged_doc.update(scores)
     await db.penilaian.update_one({"id": pid}, {"$set": {
         "aspek_atasan_tidak_langsung": merged_doc["aspek_atasan_tidak_langsung"],
@@ -6964,6 +7050,8 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
         "disiplin_by": merged_doc.get("disiplin_by", ""),
         "disiplin_name": merged_doc.get("disiplin_name", ""),
         "disiplin_at": merged_doc.get("disiplin_at", ""),
+        "rata_umum": merged_doc.get("rata_umum", 0),
+        "rata_khusus": merged_doc.get("rata_khusus", 0),
         "rata_akhir": merged_doc["rata_akhir"],
         "status": merged_doc["status"],
     }})
@@ -6993,13 +7081,15 @@ async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = 
         "disiplin_name": user.name,
         "disiplin_at": datetime.now(timezone.utc).isoformat(),
     }
-    scores = _compute_penilaian_scores(merged_doc)
+    scores = await _score_penilaian_doc(merged_doc)
     await db.penilaian.update_one({"id": pid}, {"$set": {
         "nilai_disiplin_kabid": nilai,
         "catatan_disiplin_kabid": merged_doc["catatan_disiplin_kabid"],
         "disiplin_by": merged_doc["disiplin_by"],
         "disiplin_name": merged_doc["disiplin_name"],
         "disiplin_at": merged_doc["disiplin_at"],
+        "rata_umum": scores.get("rata_umum", 0),
+        "rata_khusus": scores.get("rata_khusus", 0),
         "rata_akhir": scores["rata_akhir"],
     }})
     return {"ok": True, "nilai_disiplin_kabid": nilai, "rata_akhir": scores["rata_akhir"]}

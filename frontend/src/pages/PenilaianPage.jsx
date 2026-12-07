@@ -63,6 +63,11 @@ function RekapPenilaianCard({ reloadKey }) {
               </TableCell>
               <TableCell className="text-right font-mono font-bold text-[#047857]">
                 {e.rata_akhir != null ? e.rata_akhir.toFixed(2) : "—"}
+                {e.rata_khusus > 0 && (
+                  <span className="block text-[9px] font-normal text-slate-500">
+                    U({e.bobot_umum ?? 60}%): {Number(e.rata_umum || 0).toFixed(2)} · K({e.bobot_khusus ?? 40}%): {Number(e.rata_khusus || 0).toFixed(2)}
+                  </span>
+                )}
               </TableCell>
               <TableCell>
                 <Badge
@@ -137,6 +142,8 @@ export default function PenilaianPage() {
   const [filterTahun, setFilterTahun] = useState("ALL");
   const [master, setMaster] = useState([]);
   const [khususMap, setKhususMap] = useState({});
+  const [bobotUmum, setBobotUmum] = useState(60);
+  const [bobotKhusus, setBobotKhusus] = useState(40);
   const [jabatans, setJabatans] = useState([]);
   const [selectedJabatan, setSelectedJabatan] = useState("");
   const [tier2Form, setTier2Form] = useState({
@@ -348,6 +355,8 @@ export default function PenilaianPage() {
     setLocks(lk.data || []);
     setMaster(aspekNames);
     setKhususMap(kMap);
+    setBobotUmum(Number(st.bobot_umum ?? 60));
+    setBobotKhusus(Number(st.bobot_khusus ?? 40));
     setJabatans(jabSorted);
     setSelectedJabatan(prev => (prev && jabSorted.includes(prev)) ? prev : (jabSorted[0] || ""));
 
@@ -365,13 +374,20 @@ export default function PenilaianPage() {
   };
 
   const saveMaster = async () => {
+    const bU = Number(bobotUmum);
+    const bK = Number(bobotKhusus);
+    if (Number.isNaN(bU) || Number.isNaN(bK) || bU < 0 || bK < 0 || Math.abs((bU + bK) - 100) > 0.05) {
+      return toast.error("Total bobot Aspek Umum + Aspek Khusus harus 100%");
+    }
     try {
       await api.put("/penilaian-aspek", {
         aspek: master,
         aspek_umum: master,
         aspek_khusus_jabatan: khususMap,
+        bobot_umum: bU,
+        bobot_khusus: bK,
       });
-      toast.success("Aspek umum & aspek khusus per jabatan tersimpan");
+      toast.success(`Aspek & bobot (${bU}% Umum / ${bK}% Khusus) tersimpan`);
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal");
@@ -564,11 +580,30 @@ export default function PenilaianPage() {
       ),
     }));
 
-  const tier2FilledVals = tier2Form.aspek.filter(a => a.nilai > 0);
-  const avgTier2Form = tier2FilledVals.length ? (tier2FilledVals.reduce((a, x) => a + x.nilai, 0) / tier2FilledVals.length).toFixed(2) : "0.00";
+  const computeWeightedFormStats = (aspekList) => {
+    const uVals = (aspekList || []).filter(a => (a.kategori || "umum") !== "khusus" && a.nilai > 0).map(a => Number(a.nilai));
+    const kVals = (aspekList || []).filter(a => a.kategori === "khusus" && a.nilai > 0).map(a => Number(a.nilai));
+    const rU = uVals.length ? uVals.reduce((s, x) => s + x, 0) / uVals.length : 0;
+    const rK = kVals.length ? kVals.reduce((s, x) => s + x, 0) / kVals.length : 0;
+    let total = 0;
+    if (uVals.length && kVals.length) {
+      total = rU * (Number(bobotUmum) / 100) + rK * (Number(bobotKhusus) / 100);
+    } else if (uVals.length) {
+      total = rU;
+    } else if (kVals.length) {
+      total = rK;
+    }
+    return {
+      total: total.toFixed(2),
+      umum: rU.toFixed(2),
+      khusus: rK.toFixed(2),
+      hasKhusus: kVals.length > 0,
+      hasUmum: uVals.length > 0,
+    };
+  };
 
-  const filledVals = form.aspek.filter(a => a.nilai > 0);
-  const avgForm = filledVals.length ? (filledVals.reduce((a, x) => a + x.nilai, 0) / filledVals.length).toFixed(2) : "0.00";
+  const tier2Stats = computeWeightedFormStats(tier2Form.aspek);
+  const tier1Stats = computeWeightedFormStats(form.aspek);
 
   return (
     <div className="p-4 sm:p-8 lg:p-12 max-w-[1400px]">
@@ -695,17 +730,52 @@ export default function PenilaianPage() {
             <div>
               <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Aspek Penilaian (hanya Kabid SDM)</p>
               <p className="text-xs text-slate-600 mt-0.5">
-                Pisahkan aspek yang berlaku untuk semua pegawai (<strong>Aspek Umum</strong>) dan aspek khusus yang dapat dikustomisasi per <strong>Jabatan</strong>.
+                Pisahkan aspek yang berlaku untuk semua pegawai (<strong>Aspek Umum + Kehadiran Agenda Yayasan</strong>) dan aspek khusus yang dapat dikustomisasi per <strong>Jabatan</strong>.
               </p>
             </div>
-            <Button
-              size="sm"
-              data-testid="master-aspek-save"
-              onClick={saveMaster}
-              className="rounded-sm h-9 bg-[#047857] hover:bg-[#065F46] text-white"
-            >
-              <FloppyDisk size={13} weight="bold" className="mr-1.5" /> Simpan Semua Aspek
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-sm px-3 py-1.5 text-xs">
+                <span className="font-mono text-slate-600">Bobot Umum+Yayasan:</span>
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={bobotUmum}
+                  onChange={e => {
+                    const v = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    setBobotUmum(v);
+                    setBobotKhusus(Math.round((100 - v) * 100) / 100);
+                  }}
+                  className="w-16 h-7 text-center font-mono rounded-sm bg-white"
+                  data-testid="bobot-umum-input"
+                />
+                <span className="font-mono text-slate-500">%</span>
+                <span className="text-slate-300">|</span>
+                <span className="font-mono text-[#047857]">Khusus:</span>
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={bobotKhusus}
+                  onChange={e => {
+                    const v = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    setBobotKhusus(v);
+                    setBobotUmum(Math.round((100 - v) * 100) / 100);
+                  }}
+                  className="w-16 h-7 text-center font-mono rounded-sm bg-white"
+                  data-testid="bobot-khusus-input"
+                />
+                <span className="font-mono text-[#047857]">%</span>
+              </div>
+              <Button
+                size="sm"
+                data-testid="master-aspek-save"
+                onClick={saveMaster}
+                className="rounded-sm h-9 bg-[#047857] hover:bg-[#065F46] text-white"
+              >
+                <FloppyDisk size={13} weight="bold" className="mr-1.5" /> Simpan Semua Aspek
+              </Button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -713,8 +783,8 @@ export default function PenilaianPage() {
             <div data-testid="aspek-umum-section" className="p-4 rounded-sm border border-slate-200 bg-slate-50/40">
               <div className="flex items-center justify-between mb-3">
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-slate-800">1. Aspek Umum</p>
-                  <p className="text-[11px] text-slate-500">Sama dan muncul untuk semua jabatan pegawai</p>
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-800">1. Aspek Umum ({bobotUmum}%)</p>
+                  <p className="text-[11px] text-slate-500">Sama untuk semua jabatan (+ Kehadiran Agenda Yayasan)</p>
                 </div>
                 <Badge variant="outline" className="rounded-sm text-[10px] font-mono bg-white">
                   {master.filter(x => String(x || "").trim()).length} aspek
@@ -755,7 +825,7 @@ export default function PenilaianPage() {
             <div data-testid="aspek-khusus-section" className="p-4 rounded-sm border border-emerald-200 bg-emerald-50/20">
               <div className="flex items-center justify-between mb-3">
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#047857]">2. Aspek Khusus (Per Jabatan)</p>
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#047857]">2. Aspek Khusus ({bobotKhusus}%)</p>
                   <p className="text-[11px] text-slate-500">Kustomisasi aspek tambahan khusus jabatan tertentu</p>
                 </div>
                 <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-emerald-300 bg-white text-[#047857]">
@@ -1038,10 +1108,15 @@ export default function PenilaianPage() {
             <Label className="text-xs mb-1.5 block">Catatan</Label>
             <Textarea rows={2} disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)} value={form.catatan} onChange={e => setForm({ ...form, catatan: e.target.value })} className="rounded-sm" />
           </div>
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-            <p className="text-sm">
-              Rata-rata: <span className="font-mono font-bold text-lg text-[#047857]">{avgForm}</span>
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+            <div className="text-sm">
+              Rata-rata Terbobot: <span className="font-mono font-bold text-lg text-[#047857]">{tier1Stats.total}</span>
+              {tier1Stats.hasKhusus && (
+                <span className="block text-[11px] font-mono text-slate-500">
+                  Umum ({bobotUmum}%): {tier1Stats.umum} · Khusus ({bobotKhusus}%): {tier1Stats.khusus}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               {editingTier1Id && (
                 <Button
@@ -1247,10 +1322,15 @@ export default function PenilaianPage() {
             <Label className="text-xs mb-1.5 block">Catatan Atasan Tidak Langsung / Tier 2</Label>
             <Textarea rows={2} value={tier2Form.catatan || ""} onChange={e => setTier2Form({ ...tier2Form, catatan: e.target.value })} className="rounded-sm bg-white" />
           </div>
-          <div className="flex items-center justify-between pt-3 border-t border-sky-200/70">
-            <p className="text-sm">
-              Rata-rata Tier 2: <span className="font-mono font-bold text-lg text-[#0284c7]">{avgTier2Form}</span>
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-sky-200/70">
+            <div className="text-sm">
+              Rata-rata Tier 2 Terbobot: <span className="font-mono font-bold text-lg text-[#0284c7]">{tier2Stats.total}</span>
+              {tier2Stats.hasKhusus && (
+                <span className="block text-[11px] font-mono text-slate-600">
+                  Umum ({bobotUmum}%): {tier2Stats.umum} · Khusus ({bobotKhusus}%): {tier2Stats.khusus}
+                </span>
+              )}
+            </div>
             <div className="flex gap-2">
               {(tier2Form.pegawai_id || tier2Form.id) && (
                 <Button
@@ -1365,7 +1445,14 @@ export default function PenilaianPage() {
                       <span className="text-xs text-slate-400">—</span>
                     )}
                   </TableCell>
-                  <TableCell className="text-right font-mono font-bold text-[#047857]">{p.rata_akhir.toFixed(2)}</TableCell>
+                  <TableCell className="text-right font-mono font-bold text-[#047857]">
+                    {p.rata_akhir.toFixed(2)}
+                    {p.rata_khusus > 0 && (
+                      <span className="block text-[9px] font-normal text-slate-500">
+                        U({p.bobot_umum ?? 60}%): {Number(p.rata_umum || 0).toFixed(2)} · K({p.bobot_khusus ?? 40}%): {Number(p.rata_khusus || 0).toFixed(2)}
+                      </span>
+                    )}
+                  </TableCell>
                   <TableCell>
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge
