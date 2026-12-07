@@ -247,6 +247,7 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [ackingStuck, setAckingStuck] = useState(false);
   const [diag, setDiag] = useState(null);
   const [reprocessing, setReprocessing] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
@@ -263,6 +264,21 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
     } catch (e) {
       err(e, "Gagal menguji koneksi Push Server Fingerspot.io");
     } finally { setTesting(false); }
+  };
+
+  const ackStuckQueue = async () => {
+    if (!diag?.quee_id) return;
+    setAckingStuck(true);
+    try {
+      const { data } = await api.post("/presensi/fingerspot/ack-stuck", { quee_id: diag.quee_id });
+      toast.success(data.sync?.message || "Antrean macet di-ACK dan sinkronisasi lanjutan dijalankan");
+      setDiag(null);
+      await loadConfig();
+      if (showLogs) await loadLogs();
+      onSynced?.();
+    } catch (e) {
+      err(e, "Gagal melewati antrean Fingerspot");
+    } finally { setAckingStuck(false); }
   };
 
   const loadConfig = async () => {
@@ -452,16 +468,46 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
       )}
 
       {diag && (
-        <div className="mb-3 p-3 rounded-sm border border-sky-200 bg-sky-50/70 text-xs font-mono space-y-1">
-          <p className="font-semibold text-sky-900">
-            Hasil Diagnosa Server Fingerspot (Port {diag.used_port}):{" "}
-            <span className={diag.fps_success ? "text-emerald-700" : "text-amber-700"}>
-              {diag.fps_message || (diag.fps_success ? "OK" : "Gagal / Antrean Kosong")}
-            </span>
-          </p>
-          <p className="text-slate-700">
-            Jumlah di antrean Push Server: <strong>{diag.attlog_count}</strong> · Due Date: <strong>{diag.api_info?.due_date || "—"}</strong> · Limit Push: <strong>{diag.api_info?.limit_push_server ?? "—"}</strong>
-          </p>
+        <div className="mb-3 p-3 rounded-sm border border-sky-200 bg-sky-50/70 text-xs font-mono space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-semibold text-sky-900">
+                Hasil Diagnosa Server Fingerspot (Port {diag.used_port}):{" "}
+                <span className={diag.fps_success ? "text-emerald-700" : "text-amber-700"}>
+                  {diag.fps_message || (diag.fps_success ? "OK" : "Gagal / Antrean Kosong")}
+                </span>
+              </p>
+              <p className="text-slate-700 mt-0.5">
+                Jumlah di antrean Push Server: <strong>{diag.attlog_count}</strong> · Due Date: <strong>{diag.api_info?.due_date || "—"}</strong> · Limit Push: <strong>{diag.api_info?.limit_push_server ?? "—"}</strong>
+                {diag.quee_id ? <> · Queue ID: <strong>{String(diag.quee_id)}</strong></> : null}
+              </p>
+            </div>
+            {diag.quee_id && diag.attlog_count > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={ackStuckQueue}
+                disabled={ackingStuck}
+                className="rounded-sm h-8 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 text-[11px]"
+              >
+                {ackingStuck ? "Memproses..." : "Lewati & Ack Antrean Ini"}
+              </Button>
+            )}
+          </div>
+          {diag.sample_item && (
+            <pre className="p-2 rounded-sm bg-white border border-sky-200 text-[11px] text-slate-700 overflow-x-auto max-h-40">
+              {JSON.stringify(diag.sample_item, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {cfg.last_skipped_sample && !diag && (
+        <div className="mb-3 p-3 rounded-sm border border-amber-200 bg-amber-50/60 text-xs font-mono">
+          <p className="font-semibold text-amber-900 mb-1">Sampel data antrean terakhir yang formatnya dilewati:</p>
+          <pre className="p-2 rounded-sm bg-white border border-amber-200 text-[11px] text-slate-700 overflow-x-auto max-h-32">
+            {cfg.last_skipped_sample}
+          </pre>
         </div>
       )}
 

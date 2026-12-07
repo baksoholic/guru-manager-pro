@@ -5409,19 +5409,67 @@ def _extract_fps_qids(raw_qids) -> list[str]:
     return [s]
 
 
+def _parse_fps_dt(val) -> Optional[datetime]:
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        ts = float(val)
+        if ts > 1e12:
+            ts /= 1000.0
+        if ts > 1e9:
+            try:
+                return datetime.fromtimestamp(ts, tz=timezone(timedelta(hours=7))).replace(tzinfo=None)
+            except Exception:
+                return None
+        return None
+    s = str(val).strip()
+    if not s or s.startswith("0000-00-00"):
+        return None
+    if s.isdigit():
+        if len(s) == 14:
+            try:
+                return datetime.strptime(s, "%Y%m%d%H%M%S")
+            except ValueError:
+                pass
+        if len(s) in (10, 13):
+            return _parse_fps_dt(int(s))
+    dt = _parse_dt(s, _DT_FORMATS)
+    if dt:
+        return dt
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%d-%b-%Y %H:%M:%S", "%d %b %Y %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    try:
+        iso = s.replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(iso)
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone(timedelta(hours=7))).replace(tzinfo=None)
+        return parsed
+    except Exception:
+        return None
+
+
 def _extract_fps_item(item: dict) -> tuple[str, str, Optional[datetime], str]:
-    pin = str(item.get("pin") or item.get("PIN") or item.get("user_id") or "").strip()
-    attlog_str = str(
-        item.get("attlog")
-        or item.get("scan")
-        or item.get("scan_date")
-        or item.get("scan_at")
-        or item.get("datetime")
-        or item.get("waktu")
-        or ""
-    ).strip()
+    pin = ""
+    for pk in ("pin", "PIN", "Pin", "nik", "NIK", "nip", "NIP", "user_id", "userid", "id_pegawai", "finger_id", "employee_pin"):
+        if pk in item and item[pk] is not None and str(item[pk]).strip() != "":
+            pin = str(item[pk]).strip()
+            break
+    attlog_raw = None
+    for dk in ("attlog", "ATTLOG", "scan", "scan_date", "scan_at", "scan_time", "scanlog", "datetime", "date_time", "waktu", "tgl_jam", "created_at"):
+        if dk in item and item[dk] is not None and str(item[dk]).strip() != "":
+            attlog_raw = item[dk]
+            break
+    if attlog_raw is None:
+        d_part = str(item.get("tanggal") or item.get("tgl") or item.get("date") or "").strip()
+        t_part = str(item.get("jam") or item.get("time") or "").strip()
+        if d_part:
+            attlog_raw = f"{d_part} {t_part or '00:00:00'}".strip()
+    attlog_str = str(attlog_raw or "").strip()
     cloud_id = str(item.get("cloud_id") or item.get("sn") or item.get("device_id") or "").strip()
-    dt = _parse_dt(attlog_str, _DT_FORMATS)
+    dt = _parse_fps_dt(attlog_raw)
     return pin, attlog_str, dt, cloud_id
 
 
@@ -5596,13 +5644,31 @@ async def _fingerspot_sync_once() -> dict:
 
             qids = _extract_fps_qids(payload.get("quee_id"))
             batch_fetched = 0
+            batch_skipped = 0
+            batch_blank_heartbeats = 0
+            last_skipped_sample = ""
             for idx, item in enumerate(attlog):
                 if not isinstance(item, dict):
+                    batch_skipped += 1
                     total_skipped += 1
+                    last_skipped_sample = str(item)[:500]
                     continue
                 pin, attlog_str, dt, cloud_id = _extract_fps_item(item)
                 if not pin or not dt:
+                    batch_skipped += 1
                     total_skipped += 1
+                    import json as _json
+                    last_skipped_sample = _json.dumps(item, ensure_ascii=False, default=str)[:800]
+                    is_empty_packet = (not pin) or (not attlog_str) or attlog_str.startswith("0000-00-00")
+                    if is_empty_packet:
+                        batch_blank_heartbeats += 1
+                    await db.fingerspot_skipped_logs.insert_one({
+                        "id": str(uuid.uuid4()),
+                        "quee_id": qids[idx] if idx < len(qids) else (qids[0] if qids else None),
+                        "raw": item,
+                        "is_empty_packet": is_empty_packet,
+                        "synced_at": now_iso,
+                    })
                     continue
 
                 doc_key = {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id}
@@ -5629,20 +5695,36 @@ async def _fingerspot_sync_once() -> dict:
                 total_fetched += 1
 
             batch_acked = 0
-            if auto_ack and qids:
+            should_ack_batch = auto_ack and qids and (
+                batch_fetched > 0 or (batch_skipped > 0 and batch_blank_heartbeats == batch_skipped)
+            )
+            if should_ack_batch:
                 for qid in dict.fromkeys(qids):
                     if await _fingerspot_ack(apikey, used_port, qid):
                         batch_acked += 1
                         total_acked += 1
 
-            # Stop looping if ACK wasn't sent/accepted so we don't re-pull the same batch 10x
-            if not auto_ack or not qids or batch_acked == 0 or batch_fetched == 0:
+            if last_skipped_sample:
+                await db.settings.update_one(
+                    {"_id": "app"},
+                    {"$set": {"fingerspot_last_skipped_sample": last_skipped_sample}},
+                    upsert=True,
+                )
+            elif batch_fetched > 0:
+                await db.settings.update_one(
+                    {"_id": "app"},
+                    {"$set": {"fingerspot_last_skipped_sample": ""}},
+                    upsert=True,
+                )
+
+            # Continue draining if ACK succeeded on either valid logs or unblocking blank packets
+            if not auto_ack or not qids or batch_acked == 0 or (batch_fetched == 0 and batch_blank_heartbeats == 0):
                 break
 
         reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30")
         notes = []
         if total_skipped:
-            notes.append(f"{total_skipped} dilewati (format tidak dikenali)")
+            notes.append(f"{total_skipped} dilewati")
         if total_fetched > 0 and auto_ack and total_acked == 0:
             notes.append("peringatan: ACK antrean gagal")
         suffix = f" ({'; '.join(notes)})" if notes else ""
@@ -5698,6 +5780,7 @@ async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
         "last_sync_status": st.get("fingerspot_last_sync_status") or "",
         "last_sync_message": st.get("fingerspot_last_sync_message") or "",
         "last_webhook_at": st.get("fingerspot_last_webhook_at") or "",
+        "last_skipped_sample": st.get("fingerspot_last_skipped_sample") or "",
         "total_logs": total_logs,
         "unmatched_logs": unmatched_logs,
         "unmatched_pins": sorted([p for p in unmatched_pins if p])[:50],
@@ -5763,8 +5846,31 @@ async def test_fingerspot_pull(user: UserOut = Depends(require_admin)):
         "fps_message": (payload or {}).get("message") if payload else (fetch_err or "Tidak ada respon"),
         "attlog_count": len(attlog) if isinstance(attlog, list) else (1 if attlog else 0),
         "quee_id": (payload or {}).get("quee_id") if payload else None,
-        "sample_item": attlog[0] if isinstance(attlog, list) and attlog else None,
+        "sample_item": attlog[0] if isinstance(attlog, list) and attlog else (attlog if isinstance(attlog, dict) else None),
+        "raw_payload_keys": sorted(list(payload.keys())) if isinstance(payload, dict) else [],
     }
+
+
+@api_router.post("/presensi/fingerspot/ack-stuck")
+async def ack_stuck_fingerspot_queue(body: dict, user: UserOut = Depends(require_admin)):
+    """Explicitly ACK a stuck quee_id after inspection, then immediately run sync to drain subsequent items."""
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
+    if not apikey:
+        raise HTTPException(status_code=400, detail="API Key Fingerspot.io belum diisi")
+    port = int(st.get("fingerspot_device_port") or 8010)
+    qids = _extract_fps_qids(body.get("quee_id"))
+    if not qids:
+        raise HTTPException(status_code=400, detail="quee_id wajib diisi")
+    acked = 0
+    for qid in dict.fromkeys(qids):
+        if await _fingerspot_ack(apikey, port, qid):
+            acked += 1
+    if acked == 0:
+        raise HTTPException(status_code=502, detail="Gagal mengirim ACK fps_response ke fdevice.com")
+    await db.settings.update_one({"_id": "app"}, {"$set": {"fingerspot_last_skipped_sample": ""}}, upsert=True)
+    sync_res = await _fingerspot_sync_once()
+    return {"acked": acked, "sync": sync_res}
 
 
 @api_router.post("/presensi/fingerspot/webhook")
