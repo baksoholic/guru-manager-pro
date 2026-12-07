@@ -136,6 +136,9 @@ export default function PenilaianPage() {
   const [filterTw, setFilterTw] = useState("ALL");
   const [filterTahun, setFilterTahun] = useState("ALL");
   const [master, setMaster] = useState([]);
+  const [khususMap, setKhususMap] = useState({});
+  const [jabatans, setJabatans] = useState([]);
+  const [selectedJabatan, setSelectedJabatan] = useState("");
   const [tier2Form, setTier2Form] = useState({
     id: null,
     pegawai_id: "",
@@ -178,13 +181,59 @@ export default function PenilaianPage() {
     );
   };
 
-  const applyTier1Match = (pegawaiId, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai, sourceList = allItems, aspekMaster = master) => {
+  const getEmployeeJabatan = (pegawaiId, fallbackJab = "", empList = employees) => {
+    const found = empList.find(e => e.id === pegawaiId);
+    return String(found?.jabatan || fallbackJab || "").trim();
+  };
+
+  const getAspectsForJabatan = (jabatanName, umumList = master, kMap = khususMap) => {
+    const umum = (umumList || []).map(x => String(x || "").trim()).filter(Boolean);
+    const umumLow = new Set(umum.map(u => u.toLowerCase()));
+    const target = String(jabatanName || "").trim();
+    let rawK = [];
+    if (target && kMap && typeof kMap === "object") {
+      if (Array.isArray(kMap[target])) {
+        rawK = kMap[target];
+      } else {
+        const tLow = target.toLowerCase();
+        const matchKey = Object.keys(kMap).find(k => String(k || "").trim().toLowerCase() === tLow);
+        if (matchKey && Array.isArray(kMap[matchKey])) rawK = kMap[matchKey];
+      }
+    }
+    const khusus = [];
+    const seenK = new Set();
+    for (const raw of rawK) {
+      const s = String(raw || "").trim();
+      if (!s) continue;
+      const low = s.toLowerCase();
+      if (umumLow.has(low) || seenK.has(low)) continue;
+      seenK.add(low);
+      khusus.push(s);
+    }
+    return [
+      ...umum.map(nama => ({ nama, kategori: "umum" })),
+      ...khusus.map(nama => ({ nama, kategori: "khusus" })),
+    ];
+  };
+
+  const buildFormAspects = (pegawaiId, existingAspek = [], fallbackJab = "", umumList = master, kMap = khususMap, empList = employees) => {
+    const existingMap = Object.fromEntries((existingAspek || []).map(a => [a.nama, Number(a.nilai) || 0]));
+    const jab = getEmployeeJabatan(pegawaiId, fallbackJab, empList);
+    const defs = getAspectsForJabatan(jab, umumList, kMap);
+    if (defs.length) {
+      return defs.map(d => ({ nama: d.nama, kategori: d.kategori, nilai: existingMap[d.nama] || 0 }));
+    }
+    return (existingAspek || []).map(a => ({ nama: a.nama, kategori: a.kategori || "umum", nilai: Number(a.nilai) || 0 }));
+  };
+
+  const applyTier1Match = (
+    pegawaiId, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai,
+    sourceList = allItems, aspekMaster = master, kMap = khususMap, empList = employees
+  ) => {
     const d = getTriwulanDates(nextTw, nextTahun);
     const m = findMatchingAppraisal(sourceList, pegawaiId, nextTahun, nextTw, nextPeriode);
     const hasT1 = Boolean(m?.aspek_atasan?.length);
     if (m && hasT1) {
-      const existingMap = Object.fromEntries((m.aspek_atasan || []).map(a => [a.nama, Number(a.nilai) || 0]));
-      const names = aspekMaster.length ? aspekMaster : (m.aspek_atasan || []).map(a => a.nama);
       setEditingTier1Id(m.is_locked ? null : m.id);
       setTier1LockedDoc(m.is_locked ? m : null);
       setForm({
@@ -194,7 +243,7 @@ export default function PenilaianPage() {
         tanggal_mulai: m.tanggal_mulai || nextMulai || d.start,
         tanggal_selesai: m.tanggal_selesai || nextSelesai || d.end,
         periode: m.periode || nextPeriode,
-        aspek: names.map(nama => ({ nama, nilai: existingMap[nama] || 0 })),
+        aspek: buildFormAspects(pegawaiId, m.aspek_atasan || [], m.pegawai?.jabatan, aspekMaster, kMap, empList),
         catatan: m.catatan_atasan || "",
       });
     } else {
@@ -207,19 +256,20 @@ export default function PenilaianPage() {
         tanggal_mulai: nextMulai ?? d.start,
         tanggal_selesai: nextSelesai ?? d.end,
         periode: nextPeriode,
-        aspek: aspekMaster.map(nama => ({ nama, nilai: 0 })),
+        aspek: buildFormAspects(pegawaiId, [], m?.pegawai?.jabatan, aspekMaster, kMap, empList),
         catatan: "",
       });
     }
   };
 
-  const applyTier2Match = (pegawaiId, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai, sourceList = allItems, aspekMaster = master) => {
+  const applyTier2Match = (
+    pegawaiId, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai,
+    sourceList = allItems, aspekMaster = master, kMap = khususMap, empList = employees
+  ) => {
     const d = getTriwulanDates(nextTw, nextTahun);
     const m = findMatchingAppraisal(sourceList, pegawaiId, nextTahun, nextTw, nextPeriode);
     const hasT2 = Boolean(m?.aspek_atasan_tidak_langsung?.length);
     if (m && hasT2) {
-      const existingMap = Object.fromEntries((m.aspek_atasan_tidak_langsung || []).map(a => [a.nama, Number(a.nilai) || 0]));
-      const names = aspekMaster.length ? aspekMaster : (m.aspek_atasan_tidak_langsung || []).map(a => a.nama);
       setTier2Form({
         id: m.id,
         pegawai_id: pegawaiId,
@@ -228,7 +278,7 @@ export default function PenilaianPage() {
         tanggal_mulai: m.tanggal_mulai || nextMulai || d.start,
         tanggal_selesai: m.tanggal_selesai || nextSelesai || d.end,
         periode: m.periode || nextPeriode,
-        aspek: names.map(nama => ({ nama, nilai: existingMap[nama] || 0 })),
+        aspek: buildFormAspects(pegawaiId, m.aspek_atasan_tidak_langsung || [], m.pegawai?.jabatan, aspekMaster, kMap, empList),
         catatan: m.catatan_atasan_tidak_langsung || "",
         presensi_ringkas: m.presensi_ringkas || null,
         isEditingExisting: true,
@@ -243,7 +293,7 @@ export default function PenilaianPage() {
         tanggal_mulai: m?.tanggal_mulai || nextMulai || d.start,
         tanggal_selesai: m?.tanggal_selesai || nextSelesai || d.end,
         periode: m?.periode || nextPeriode,
-        aspek: aspekMaster.map(nama => ({ nama, nilai: 0 })),
+        aspek: buildFormAspects(pegawaiId, [], m?.pegawai?.jabatan, aspekMaster, kMap, empList),
         catatan: "",
         presensi_ringkas: m?.presensi_ringkas || null,
         isEditingExisting: false,
@@ -272,37 +322,56 @@ export default function PenilaianPage() {
     const params = {};
     if (filterTw !== "ALL") params.triwulan = filterTw;
     if (filterTahun !== "ALL") params.tahun = Number(filterTahun);
-    const [p, pAll, e, lk] = await Promise.all([
+    const [p, pAll, e, lk, stRes, jabRes] = await Promise.all([
       api.get("/penilaian", { params }),
       (filterTw !== "ALL" || filterTahun !== "ALL") ? api.get("/penilaian") : Promise.resolve(null),
       api.get("/penilaian/targets").catch(() => ({ data: [] })),
       api.get("/penilaian/locks").catch(() => ({ data: [] })),
+      api.get("/settings"),
+      api.get("/master/jabatans").catch(() => ({ data: [] })),
     ]);
     const allList = pAll ? (pAll.data || []) : (p.data || []);
+    const empList = e.data || [];
+    const st = stRes.data || {};
+    const aspekNames = st.aspek_penilaian || [];
+    const kMap = st.aspek_khusus_jabatan || {};
+    const jabSet = new Set([
+      ...(jabRes.data || []).map(j => String(j.nama || "").trim()).filter(Boolean),
+      ...empList.map(emp => String(emp.jabatan || "").trim()).filter(Boolean),
+      ...Object.keys(kMap).map(k => String(k || "").trim()).filter(Boolean),
+    ]);
+    const jabSorted = Array.from(jabSet).sort((a, b) => a.localeCompare(b));
+
     setItems(p.data || []);
     setAllItems(allList);
-    setEmployees(e.data || []);
+    setEmployees(empList);
     setLocks(lk.data || []);
-    const { data: st } = await api.get("/settings");
-    const aspekNames = st.aspek_penilaian || [];
     setMaster(aspekNames);
+    setKhususMap(kMap);
+    setJabatans(jabSorted);
+    setSelectedJabatan(prev => (prev && jabSorted.includes(prev)) ? prev : (jabSorted[0] || ""));
+
     if (form.pegawai_id) {
-      applyTier1Match(form.pegawai_id, form.tahun, form.triwulan, form.periode, form.tanggal_mulai, form.tanggal_selesai, allList, aspekNames);
+      applyTier1Match(form.pegawai_id, form.tahun, form.triwulan, form.periode, form.tanggal_mulai, form.tanggal_selesai, allList, aspekNames, kMap, empList);
     } else {
-      setForm(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+      setForm(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, kategori: "umum", nilai: 0 })) }));
     }
     if (tier2Form.pegawai_id) {
-      applyTier2Match(tier2Form.pegawai_id, tier2Form.tahun, tier2Form.triwulan, tier2Form.periode, tier2Form.tanggal_mulai, tier2Form.tanggal_selesai, allList, aspekNames);
+      applyTier2Match(tier2Form.pegawai_id, tier2Form.tahun, tier2Form.triwulan, tier2Form.periode, tier2Form.tanggal_mulai, tier2Form.tanggal_selesai, allList, aspekNames, kMap, empList);
     } else {
-      setTier2Form(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+      setTier2Form(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, kategori: "umum", nilai: 0 })) }));
     }
     setReloadKey(k => k + 1);
   };
 
   const saveMaster = async () => {
     try {
-      await api.put("/penilaian-aspek", { aspek: master });
-      toast.success("Aspek penilaian tersimpan");
+      await api.put("/penilaian-aspek", {
+        aspek: master,
+        aspek_umum: master,
+        aspek_khusus_jabatan: khususMap,
+      });
+      toast.success("Aspek umum & aspek khusus per jabatan tersimpan");
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal");
@@ -364,7 +433,7 @@ export default function PenilaianPage() {
         tanggal_mulai: resetDates.start,
         tanggal_selesai: resetDates.end,
         periode: resetDates.label,
-        aspek: master.map(nama => ({ nama, nilai: 0 })),
+        aspek: master.map(nama => ({ nama, kategori: "umum", nilai: 0 })),
         catatan: "",
       });
       load();
@@ -437,9 +506,11 @@ export default function PenilaianPage() {
         tanggal_mulai: resetDates.start,
         tanggal_selesai: resetDates.end,
         periode: resetDates.label,
-        aspek: master.map(nama => ({ nama, nilai: 0 })),
+        aspek: master.map(nama => ({ nama, kategori: "umum", nilai: 0 })),
         catatan: "",
         presensi_ringkas: null,
+        isEditingExisting: false,
+        isLocked: false,
       });
       load();
     } catch (e) {
@@ -620,45 +691,178 @@ export default function PenilaianPage() {
 
       {isKabidSDM && (
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6" data-testid="aspek-master-card">
-          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Aspek Penilaian (hanya Kabid SDM)</p>
-          {master.map((n, i) => (
-            <div key={i} className="flex gap-2 mb-2">
-              <Input
-                data-testid={`master-aspek-${i}`}
-                value={n}
-                onChange={e => setMaster(master.map((x, idx) => idx === i ? e.target.value : x))}
-                className="rounded-sm h-9"
-                placeholder="Nama aspek"
-              />
-              <Button
-                variant="ghost"
-                size="icon"
-                data-testid={`master-aspek-del-${i}`}
-                onClick={() => setMaster(master.filter((_, idx) => idx !== i))}
-                className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"
-              >
-                <Trash size={14} weight="bold" />
-              </Button>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100">
+            <div>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Aspek Penilaian (hanya Kabid SDM)</p>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Pisahkan aspek yang berlaku untuk semua pegawai (<strong>Aspek Umum</strong>) dan aspek khusus yang dapat dikustomisasi per <strong>Jabatan</strong>.
+              </p>
             </div>
-          ))}
-          <div className="flex gap-2 mt-3">
-            <Button
-              variant="outline"
-              size="sm"
-              data-testid="master-aspek-add"
-              onClick={() => setMaster([...master, ""])}
-              className="rounded-sm border-dashed h-9"
-            >
-              <Plus size={12} weight="bold" className="mr-1.5" /> Tambah Aspek
-            </Button>
             <Button
               size="sm"
               data-testid="master-aspek-save"
               onClick={saveMaster}
               className="rounded-sm h-9 bg-[#047857] hover:bg-[#065F46] text-white"
             >
-              <FloppyDisk size={12} weight="bold" className="mr-1.5" /> Simpan Aspek
+              <FloppyDisk size={13} weight="bold" className="mr-1.5" /> Simpan Semua Aspek
             </Button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Bagian 1: Aspek Umum */}
+            <div data-testid="aspek-umum-section" className="p-4 rounded-sm border border-slate-200 bg-slate-50/40">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-800">1. Aspek Umum</p>
+                  <p className="text-[11px] text-slate-500">Sama dan muncul untuk semua jabatan pegawai</p>
+                </div>
+                <Badge variant="outline" className="rounded-sm text-[10px] font-mono bg-white">
+                  {master.filter(x => String(x || "").trim()).length} aspek
+                </Badge>
+              </div>
+              {master.map((n, i) => (
+                <div key={i} className="flex gap-2 mb-2">
+                  <Input
+                    data-testid={`master-aspek-${i}`}
+                    value={n}
+                    onChange={e => setMaster(master.map((x, idx) => idx === i ? e.target.value : x))}
+                    className="rounded-sm h-9 bg-white"
+                    placeholder="Nama aspek umum"
+                  />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    data-testid={`master-aspek-del-${i}`}
+                    onClick={() => setMaster(master.filter((_, idx) => idx !== i))}
+                    className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"
+                  >
+                    <Trash size={14} weight="bold" />
+                  </Button>
+                </div>
+              ))}
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="master-aspek-add"
+                onClick={() => setMaster([...master, ""])}
+                className="rounded-sm border-dashed h-9 mt-2 bg-white"
+              >
+                <Plus size={12} weight="bold" className="mr-1.5" /> Tambah Aspek Umum
+              </Button>
+            </div>
+
+            {/* Bagian 2: Aspek Khusus per Jabatan */}
+            <div data-testid="aspek-khusus-section" className="p-4 rounded-sm border border-emerald-200 bg-emerald-50/20">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#047857]">2. Aspek Khusus (Per Jabatan)</p>
+                  <p className="text-[11px] text-slate-500">Kustomisasi aspek tambahan khusus jabatan tertentu</p>
+                </div>
+                <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-emerald-300 bg-white text-[#047857]">
+                  {Object.values(khususMap).filter(arr => Array.isArray(arr) && arr.some(x => String(x || "").trim())).length} jabatan dikustom
+                </Badge>
+              </div>
+
+              <div className="mb-3">
+                <Label className="text-xs mb-1.5 block">Pilih Jabatan</Label>
+                <Select value={selectedJabatan} onValueChange={setSelectedJabatan}>
+                  <SelectTrigger data-testid="khusus-jabatan-select" className="rounded-sm h-9 bg-white">
+                    <SelectValue placeholder="Pilih jabatan..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {jabatans.map(j => {
+                      const cnt = (khususMap[j] || []).filter(x => String(x || "").trim()).length;
+                      return (
+                        <SelectItem key={j} value={j}>
+                          {j}{cnt > 0 ? ` (${cnt} aspek khusus)` : ""}
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {Object.entries(khususMap).some(([, arr]) => Array.isArray(arr) && arr.some(x => String(x || "").trim())) && (
+                <div className="flex flex-wrap gap-1.5 mb-3">
+                  {Object.entries(khususMap).map(([jab, arr]) => {
+                    const cnt = (arr || []).filter(x => String(x || "").trim()).length;
+                    if (!cnt) return null;
+                    const active = jab === selectedJabatan;
+                    return (
+                      <button
+                        key={jab}
+                        type="button"
+                        onClick={() => setSelectedJabatan(jab)}
+                        className={`px-2 py-0.5 rounded-sm border text-[10px] font-mono transition ${
+                          active
+                            ? "border-[#047857] bg-[#047857] text-white"
+                            : "border-emerald-300 bg-white text-[#047857] hover:bg-emerald-50"
+                        }`}
+                      >
+                        {jab} ({cnt})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selectedJabatan ? (
+                <>
+                  {(khususMap[selectedJabatan] || []).length === 0 ? (
+                    <p className="text-xs text-slate-500 italic py-2">
+                      Belum ada aspek khusus untuk jabatan <strong>{selectedJabatan}</strong>. Klik tombol di bawah untuk menambah.
+                    </p>
+                  ) : (
+                    (khususMap[selectedJabatan] || []).map((n, i) => (
+                      <div key={i} className="flex gap-2 mb-2">
+                        <Input
+                          data-testid={`khusus-aspek-${i}`}
+                          value={n}
+                          onChange={e =>
+                            setKhususMap(prev => ({
+                              ...prev,
+                              [selectedJabatan]: (prev[selectedJabatan] || []).map((x, idx) => idx === i ? e.target.value : x),
+                            }))
+                          }
+                          className="rounded-sm h-9 bg-white"
+                          placeholder={`Aspek khusus untuk ${selectedJabatan}`}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          data-testid={`khusus-aspek-del-${i}`}
+                          onClick={() =>
+                            setKhususMap(prev => ({
+                              ...prev,
+                              [selectedJabatan]: (prev[selectedJabatan] || []).filter((_, idx) => idx !== i),
+                            }))
+                          }
+                          className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"
+                        >
+                          <Trash size={14} weight="bold" />
+                        </Button>
+                      </div>
+                    ))
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="khusus-aspek-add"
+                    onClick={() =>
+                      setKhususMap(prev => ({
+                        ...prev,
+                        [selectedJabatan]: [...(prev[selectedJabatan] || []), ""],
+                      }))
+                    }
+                    className="rounded-sm border-dashed border-emerald-400 text-[#047857] hover:bg-emerald-50 h-9 mt-2 bg-white"
+                  >
+                    <Plus size={12} weight="bold" className="mr-1.5" /> Tambah Aspek Khusus ({selectedJabatan})
+                  </Button>
+                </>
+              ) : (
+                <p className="text-xs text-slate-400 font-mono">Belum ada data master jabatan.</p>
+              )}
+            </div>
           </div>
         </Card>
       )}
@@ -771,36 +975,65 @@ export default function PenilaianPage() {
             </div>
           )}
 
-          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-2">Aspek Penilaian (skala 1-10)</p>
-          {form.aspek.map((a, i) => {
-            const isDisc = isDisiplinAspek(a.nama);
+          {(() => {
+            const tier1Jab = getEmployeeJabatan(form.pegawai_id);
+            const umumIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => (a.kategori || "umum") !== "khusus");
+            const khususIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => a.kategori === "khusus");
+            const renderRow = ({ a, idx }) => {
+              const isDisc = isDisiplinAspek(a.nama);
+              return (
+                <div key={idx} className="grid grid-cols-12 gap-2 mb-2 items-center">
+                  <div className="col-span-8 sm:col-span-9 flex items-center gap-2">
+                    <Input value={a.nama} readOnly className={`rounded-sm h-9 ${a.kategori === "khusus" ? "bg-emerald-50/50 border-emerald-200" : "bg-slate-50"}`} data-testid={`aspek-nama-${idx}`} />
+                    {a.kategori === "khusus" && (
+                      <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-emerald-300 bg-emerald-50 text-[#047857]">
+                        Khusus Jabatan
+                      </Badge>
+                    )}
+                    {isDisc && (
+                      <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-purple-50 text-purple-800">
+                        {isKabidSDM ? "Dinilai Kabid SDM" : "Opsional (Dinilai Kabid SDM)"}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="col-span-4 sm:col-span-3">
+                    <Input
+                      type="number"
+                      min={1}
+                      max={10}
+                      step="0.5"
+                      disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)}
+                      value={a.nilai || ""}
+                      onChange={e => setAspek(idx, "nilai", e.target.value)}
+                      className="rounded-sm h-9 font-mono text-center"
+                      placeholder={!isKabidSDM && isDisc ? "Opsional" : "1-10"}
+                      data-testid={`aspek-nilai-${idx}`}
+                    />
+                  </div>
+                </div>
+              );
+            };
             return (
-              <div key={i} className="grid grid-cols-12 gap-2 mb-2 items-center">
-                <div className="col-span-8 sm:col-span-9 flex items-center gap-2">
-                  <Input value={a.nama} readOnly className="rounded-sm h-9 bg-slate-50" data-testid={`aspek-nama-${i}`} />
-                  {isDisc && (
-                    <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-purple-50 text-purple-800">
-                      {isKabidSDM ? "Dinilai Kabid SDM" : "Opsional (Dinilai Kabid SDM)"}
-                    </Badge>
-                  )}
-                </div>
-                <div className="col-span-4 sm:col-span-3">
-                  <Input
-                    type="number"
-                    min={1}
-                    max={10}
-                    step="0.5"
-                    disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)}
-                    value={a.nilai || ""}
-                    onChange={e => setAspek(i, "nilai", e.target.value)}
-                    className="rounded-sm h-9 font-mono text-center"
-                    placeholder={!isKabidSDM && isDisc ? "Opsional" : "1-10"}
-                    data-testid={`aspek-nilai-${i}`}
-                  />
-                </div>
-              </div>
+              <>
+                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-2">
+                  Aspek Umum — Semua Jabatan (Skala 1-10)
+                </p>
+                {umumIndices.map(renderRow)}
+                {khususIndices.length > 0 ? (
+                  <div className="mt-4 pt-3 border-t border-emerald-100">
+                    <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] font-semibold mb-2">
+                      Aspek Khusus Jabatan: {tier1Jab || "Terpilih"} (Skala 1-10)
+                    </p>
+                    {khususIndices.map(renderRow)}
+                  </div>
+                ) : tier1Jab ? (
+                  <p className="text-[11px] font-mono text-slate-400 mt-2 mb-2">
+                    Tidak ada aspek khusus tambahan untuk jabatan {tier1Jab}.
+                  </p>
+                ) : null}
+              </>
             );
-          })}
+          })()}
           <div className="mb-3">
             <Label className="text-xs mb-1.5 block">Catatan</Label>
             <Textarea rows={2} disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)} value={form.catatan} onChange={e => setForm({ ...form, catatan: e.target.value })} className="rounded-sm" />
@@ -826,7 +1059,7 @@ export default function PenilaianPage() {
                       tanggal_mulai: resetDates.start,
                       tanggal_selesai: resetDates.end,
                       periode: resetDates.label,
-                      aspek: master.map(nama => ({ nama, nilai: 0 })),
+                      aspek: master.map(nama => ({ nama, kategori: "umum", nilai: 0 })),
                       catatan: "",
                     });
                   }}
@@ -953,35 +1186,63 @@ export default function PenilaianPage() {
             </div>
           )}
 
-          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-2">Aspek Penilaian Tier 2 (skala 1-10)</p>
-          {tier2Form.aspek.map((a, i) => {
-            const isDisc = isDisiplinAspek(a.nama);
+          {(() => {
+            const tier2Jab = getEmployeeJabatan(tier2Form.pegawai_id, selectedTier2Row?.pegawai?.jabatan);
+            const umumIndices = tier2Form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => (a.kategori || "umum") !== "khusus");
+            const khususIndices = tier2Form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => a.kategori === "khusus");
+            const renderTier2Row = ({ a, idx }) => {
+              const isDisc = isDisiplinAspek(a.nama);
+              return (
+                <div key={idx} className="grid grid-cols-12 gap-2 mb-2 items-center">
+                  <div className="col-span-8 flex items-center gap-2">
+                    <Input value={a.nama} readOnly className={`rounded-sm h-9 ${a.kategori === "khusus" ? "bg-emerald-50/70 border-emerald-200" : "bg-white/80"}`} />
+                    {a.kategori === "khusus" && (
+                      <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-emerald-300 bg-white text-[#047857]">
+                        Khusus Jabatan
+                      </Badge>
+                    )}
+                    {isDisc && !isKabidSDM && (
+                      <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-white text-purple-700">
+                        Opsional
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="col-span-4">
+                    <Input
+                      type="number"
+                      min={1}
+                      max={10}
+                      step="0.5"
+                      disabled={Boolean(tier2Form.isLocked)}
+                      value={a.nilai || ""}
+                      onChange={e => set2Aspek(idx, "nilai", e.target.value)}
+                      className="rounded-sm h-9 font-mono text-center bg-white"
+                      placeholder={!isKabidSDM && isDisc ? "Opsional" : "1-10"}
+                      data-testid={`tier2-aspek-nilai-${idx}`}
+                    />
+                  </div>
+                </div>
+              );
+            };
             return (
-              <div key={i} className="grid grid-cols-12 gap-2 mb-2 items-center">
-                <div className="col-span-8 flex items-center gap-2">
-                  <Input value={a.nama} readOnly className="rounded-sm h-9 bg-white/80" />
-                  {isDisc && !isKabidSDM && (
-                    <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-white text-purple-700">
-                      Opsional
-                    </Badge>
-                  )}
-                </div>
-                <div className="col-span-4">
-                  <Input
-                    type="number"
-                    min={1}
-                    max={10}
-                    step="0.5"
-                    value={a.nilai || ""}
-                    onChange={e => set2Aspek(i, "nilai", e.target.value)}
-                    className="rounded-sm h-9 font-mono text-center bg-white"
-                    placeholder={!isKabidSDM && isDisc ? "Opsional" : "1-10"}
-                    data-testid={`tier2-aspek-nilai-${i}`}
-                  />
-                </div>
-              </div>
+              <>
+                <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-2">Aspek Umum Tier 2 (skala 1-10)</p>
+                {umumIndices.map(renderTier2Row)}
+                {khususIndices.length > 0 ? (
+                  <div className="mt-4 pt-3 border-t border-sky-200/70">
+                    <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#0284c7] font-semibold mb-2">
+                      Aspek Khusus Jabatan: {tier2Jab || "Terpilih"} (skala 1-10)
+                    </p>
+                    {khususIndices.map(renderTier2Row)}
+                  </div>
+                ) : tier2Jab ? (
+                  <p className="text-[11px] font-mono text-slate-500 mt-2 mb-2">
+                    Tidak ada aspek khusus tambahan untuk jabatan {tier2Jab}.
+                  </p>
+                ) : null}
+              </>
             );
-          })}
+          })()}
           <div className="mb-3">
             <Label className="text-xs mb-1.5 block">Catatan Atasan Tidak Langsung / Tier 2</Label>
             <Textarea rows={2} value={tier2Form.catatan || ""} onChange={e => setTier2Form({ ...tier2Form, catatan: e.target.value })} className="rounded-sm bg-white" />
@@ -994,7 +1255,7 @@ export default function PenilaianPage() {
               {(tier2Form.pegawai_id || tier2Form.id) && (
                 <Button
                   variant="ghost"
-                  onClick={() => setTier2Form(f => ({ ...f, id: null, pegawai_id: "", aspek: master.map(nama => ({ nama, nilai: 0 })), catatan: "", presensi_ringkas: null }))}
+                  onClick={() => setTier2Form(f => ({ ...f, id: null, pegawai_id: "", aspek: master.map(nama => ({ nama, kategori: "umum", nilai: 0 })), catatan: "", presensi_ringkas: null, isEditingExisting: false, isLocked: false }))}
                 >
                   Reset
                 </Button>
@@ -1150,6 +1411,7 @@ export default function PenilaianPage() {
                           size="sm"
                           onClick={() => {
                             setEditingTier1Id(null);
+                            setTier1LockedDoc(null);
                             setForm(f => ({
                               ...f,
                               pegawai_id: p.pegawai_id,
@@ -1158,6 +1420,7 @@ export default function PenilaianPage() {
                               tanggal_mulai: p.tanggal_mulai || f.tanggal_mulai,
                               tanggal_selesai: p.tanggal_selesai || f.tanggal_selesai,
                               periode: p.periode || f.periode,
+                              aspek: buildFormAspects(p.pegawai_id, [], p.pegawai?.jabatan),
                             }));
                             document.getElementById("penilaian-tier1-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
                           }}
@@ -1172,12 +1435,9 @@ export default function PenilaianPage() {
                           variant="outline"
                           data-testid={`edit-tier1-btn-${p.id}`}
                           onClick={() => {
-                            const existingMap = Object.fromEntries((p.aspek_atasan || []).map(a => [a.nama, Number(a.nilai) || 0]));
-                            const mergedAspek = (master.length ? master : (p.aspek_atasan || []).map(a => a.nama)).map(nama => ({
-                              nama,
-                              nilai: existingMap[nama] || 0,
-                            }));
+                            const mergedAspek = buildFormAspects(p.pegawai_id, p.aspek_atasan || [], p.pegawai?.jabatan);
                             setEditingTier1Id(p.id);
+                            setTier1LockedDoc(null);
                             setForm({
                               pegawai_id: p.pegawai_id,
                               tahun: p.tahun || curYear,
@@ -1208,9 +1468,11 @@ export default function PenilaianPage() {
                               tanggal_mulai: p.tanggal_mulai || initDates.start,
                               tanggal_selesai: p.tanggal_selesai || initDates.end,
                               periode: p.periode || initDates.label,
-                              aspek: master.map(nama => ({ nama, nilai: 0 })),
+                              aspek: buildFormAspects(p.pegawai_id, [], p.pegawai?.jabatan),
                               catatan: "",
                               presensi_ringkas: p.presensi_ringkas || null,
+                              isEditingExisting: false,
+                              isLocked: Boolean(p.is_locked),
                             });
                             document.getElementById("penilaian-tier2-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
                           }}
@@ -1225,11 +1487,7 @@ export default function PenilaianPage() {
                           variant="outline"
                           data-testid={`edit-tier2-btn-${p.id}`}
                           onClick={() => {
-                            const existingMap = Object.fromEntries((p.aspek_atasan_tidak_langsung || []).map(a => [a.nama, Number(a.nilai) || 0]));
-                            const mergedAspek = (master.length ? master : (p.aspek_atasan_tidak_langsung || []).map(a => a.nama)).map(nama => ({
-                              nama,
-                              nilai: existingMap[nama] || 0,
-                            }));
+                            const mergedAspek = buildFormAspects(p.pegawai_id, p.aspek_atasan_tidak_langsung || [], p.pegawai?.jabatan);
                             setTier2Form({
                               id: p.id,
                               pegawai_id: p.pegawai_id,
@@ -1241,6 +1499,8 @@ export default function PenilaianPage() {
                               aspek: mergedAspek,
                               catatan: p.catatan_atasan_tidak_langsung || "",
                               presensi_ringkas: p.presensi_ringkas || null,
+                              isEditingExisting: true,
+                              isLocked: Boolean(p.is_locked),
                             });
                             document.getElementById("penilaian-tier2-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
                           }}

@@ -2085,6 +2085,7 @@ async def get_settings(response: Response, user: UserOut = Depends(current_user)
         "login_bg_path": s.get("login_bg_path", ""),
         "custom_employee_fields": s.get("custom_employee_fields", []),
         "aspek_penilaian": s.get("aspek_penilaian") or DEFAULT_ASPEK,
+        "aspek_khusus_jabatan": s.get("aspek_khusus_jabatan") or {},
         "jam_masuk_jabatan": s.get("jam_masuk_jabatan") or {},
         "aturan_presensi_jabatan": s.get("aturan_presensi_jabatan") or {},
         "qris_path": s.get("qris_path", ""),
@@ -2217,13 +2218,95 @@ def _label_pokok(status: str) -> str:
     return TATAP_MUKA if c == "PTTY" else ("Tunjangan Pokok" if c in ("PKWT", "Freelance") else "Gaji Pokok")
 
 
+def _normalize_aspek_map(umum_raw, khusus_raw) -> tuple[list[str], dict[str, list[str]]]:
+    umum: list[str] = []
+    umum_seen: set[str] = set()
+    for n in (umum_raw or []):
+        s = str(n).strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in umum_seen:
+            raise HTTPException(status_code=400, detail=f"Aspek umum '{s}' duplikat")
+        umum_seen.add(low)
+        umum.append(s)
+    if not umum:
+        raise HTTPException(status_code=400, detail="Minimal 1 Aspek Umum wajib diisi")
+
+    khusus_out: dict[str, list[str]] = {}
+    if isinstance(khusus_raw, dict):
+        for raw_jab, raw_list in khusus_raw.items():
+            jab = str(raw_jab or "").strip()
+            if not jab:
+                continue
+            items: list[str] = []
+            seen_k: set[str] = set()
+            for n in (raw_list or []):
+                s = str(n).strip()
+                if not s:
+                    continue
+                low = s.lower()
+                if low in umum_seen:
+                    raise HTTPException(status_code=400, detail=f"Aspek khusus '{s}' pada jabatan '{jab}' sudah ada di Aspek Umum")
+                if low in seen_k:
+                    raise HTTPException(status_code=400, detail=f"Aspek khusus '{s}' pada jabatan '{jab}' duplikat")
+                seen_k.add(low)
+                items.append(s)
+            if items:
+                khusus_out[jab] = items
+    return umum, khusus_out
+
+
+def _aspek_for_jabatan(st: dict, jabatan: Optional[str]) -> tuple[list[str], list[str]]:
+    umum = [str(n).strip() for n in (st.get("aspek_penilaian") or DEFAULT_ASPEK) if str(n).strip()]
+    umum_low = {u.lower() for u in umum}
+    khusus_map = st.get("aspek_khusus_jabatan") or {}
+    target = str(jabatan or "").strip()
+    raw_k = []
+    if target and isinstance(khusus_map, dict):
+        if target in khusus_map:
+            raw_k = khusus_map.get(target) or []
+        else:
+            t_low = target.lower()
+            for k, v in khusus_map.items():
+                if str(k or "").strip().lower() == t_low:
+                    raw_k = v or []
+                    break
+    khusus: list[str] = []
+    seen_k: set[str] = set()
+    for n in raw_k:
+        s = str(n).strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in umum_low or low in seen_k:
+            continue
+        seen_k.add(low)
+        khusus.append(s)
+    return umum, khusus
+
+
+@api_router.get("/penilaian-aspek")
+async def get_aspek(user: UserOut = Depends(current_user)):
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    return {
+        "aspek_penilaian": s.get("aspek_penilaian") or DEFAULT_ASPEK,
+        "aspek_khusus_jabatan": s.get("aspek_khusus_jabatan") or {},
+    }
+
+
 @api_router.put("/penilaian-aspek")
 async def put_aspek(body: dict, user: UserOut = Depends(require_superadmin)):
-    names = [str(n).strip() for n in (body.get("aspek") or []) if str(n).strip()]
-    if not names or len(set(names)) != len(names):
-        raise HTTPException(status_code=400, detail="Aspek wajib diisi dan tidak boleh duplikat")
-    await db.settings.update_one({"_id": "app"}, {"$set": {"aspek_penilaian": names}}, upsert=True)
-    return {"aspek_penilaian": names}
+    raw_umum = body.get("aspek_umum") if body.get("aspek_umum") is not None else body.get("aspek")
+    s_cur = await db.settings.find_one({"_id": "app"}) or {}
+    raw_khusus = body.get("aspek_khusus_jabatan") if "aspek_khusus_jabatan" in body else (s_cur.get("aspek_khusus_jabatan") or {})
+    umum, khusus = _normalize_aspek_map(raw_umum, raw_khusus)
+    await db.settings.update_one(
+        {"_id": "app"},
+        {"$set": {"aspek_penilaian": umum, "aspek_khusus_jabatan": khusus}},
+        upsert=True,
+    )
+    return {"aspek_penilaian": umum, "aspek_khusus_jabatan": khusus}
 
 
 def _normalize_hhmm_or_raise(val: str, label: str) -> str:
@@ -4609,10 +4692,10 @@ async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: User
     pen = p[0]
     merged: dict = {}
     for a in pen.get("aspek_atasan", []):
-        merged.setdefault(a["nama"], {"nama": a["nama"], "atasan": 0, "atasan_tidak_langsung": 0, "kabid_disiplin": 0})
+        merged.setdefault(a["nama"], {"nama": a["nama"], "kategori": a.get("kategori") or "umum", "atasan": 0, "atasan_tidak_langsung": 0, "kabid_disiplin": 0})
         merged[a["nama"]]["atasan"] = float(a.get("nilai", 0) or 0)
     for a in pen.get("aspek_atasan_tidak_langsung", []):
-        merged.setdefault(a["nama"], {"nama": a["nama"], "atasan": 0, "atasan_tidak_langsung": 0, "kabid_disiplin": 0})
+        merged.setdefault(a["nama"], {"nama": a["nama"], "kategori": a.get("kategori") or "umum", "atasan": 0, "atasan_tidak_langsung": 0, "kabid_disiplin": 0})
         merged[a["nama"]]["atasan_tidak_langsung"] = float(a.get("nilai", 0) or 0)
     dk = float(pen.get("nilai_disiplin_kabid") or 0)
     if dk > 0:
@@ -6338,11 +6421,15 @@ def _is_disiplin(nama: str) -> bool:
     return any(k in s for k in ("disiplin", "kehadiran", "keterlambatan"))
 
 
-async def _aspek_nilai(given: Optional[list], allow_skip_disiplin: bool = False) -> list:
+async def _aspek_nilai(given: Optional[list], allow_skip_disiplin: bool = False, jabatan: Optional[str] = None) -> list:
     st = await db.settings.find_one({"_id": "app"}) or {}
+    umum, khusus = _aspek_for_jabatan(st, jabatan)
     nilai = {a.get("nama"): a.get("nilai") for a in (given or []) if isinstance(a, dict)}
     try:
-        aspek = [{"nama": n, "nilai": float(nilai.get(n) or 0)} for n in (st.get("aspek_penilaian") or DEFAULT_ASPEK)]
+        aspek = (
+            [{"nama": n, "nilai": float(nilai.get(n) or 0), "kategori": "umum"} for n in umum]
+            + [{"nama": n, "nilai": float(nilai.get(n) or 0), "kategori": "khusus"} for n in khusus]
+        )
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Nilai aspek harus angka")
     for a in aspek:
@@ -6511,7 +6598,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     if user.role != "kabid_sdm" and (not user.employee_id or emp.get("atasan_langsung") != user.employee_id):
         raise HTTPException(status_code=403, detail="Bukan atasan langsung pegawai ini")
     is_kabid = user.role == "kabid_sdm"
-    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
     disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
 
     now_utc = datetime.now(timezone.utc)
@@ -6690,7 +6777,7 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
 
     is_kabid = user.role == "kabid_sdm"
-    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
 
     now_utc = datetime.now(timezone.utc)
     default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
@@ -6801,7 +6888,7 @@ async def update_penilaian_1(pid: str, body: dict, user: UserOut = Depends(curre
     if not is_allowed:
         raise HTTPException(status_code=403, detail="Hanya atasan langsung penilai atau Kabid SDM yang dapat mengubah nilai Tier 1")
     is_kabid = user.role == "kabid_sdm"
-    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
     has_t2 = bool(p.get("aspek_atasan_tidak_langsung"))
     merged_doc = {
         **p,
@@ -6846,7 +6933,7 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
     if user.role != "kabid_sdm" and p.get("atasan_tidak_langsung_by") != user.user_id and not (user.employee_id and tier2_target == user.employee_id):
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
     is_kabid = user.role == "kabid_sdm"
-    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
     has_t1 = bool(p.get("aspek_atasan"))
     merged_doc = {
         **p,
