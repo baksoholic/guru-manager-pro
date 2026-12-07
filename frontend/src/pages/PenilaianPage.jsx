@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, CalendarCheck } from "@phosphor-icons/react";
+import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, CalendarCheck, Lock, LockOpen, PencilSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import KegiatanYayasanTab from "@/components/KegiatanYayasanTab";
 
@@ -152,9 +152,17 @@ export default function PenilaianPage() {
   const [disiplinForm, setDisiplinForm] = useState({ nilai_disiplin: "", catatan: "" });
   const [empPresensi, setEmpPresensi] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [locks, setLocks] = useState([]);
+  const [lockControl, setLockControl] = useState({ tahun: curYear, triwulan: initTw });
+  const [editingTier1Id, setEditingTier1Id] = useState(null);
 
   const isKabidSDM = user?.role === "kabid_sdm";
   const isAdminSDM = ["admin", "kabid_sdm"].includes(user?.role);
+
+  const isPeriodLocked = (yr, tw) => {
+    const tStr = String(tw || "CUSTOM").trim().toUpperCase();
+    return locks.some(l => Number(l.tahun) === Number(yr) && String(l.triwulan).trim().toUpperCase() === tStr);
+  };
 
   const updatePeriodSelection = (nextTahun, nextTw) => {
     const d = getTriwulanDates(nextTw, nextTahun);
@@ -185,14 +193,19 @@ export default function PenilaianPage() {
     const params = {};
     if (filterTw !== "ALL") params.triwulan = filterTw;
     if (filterTahun !== "ALL") params.tahun = Number(filterTahun);
-    const [p, e] = await Promise.all([api.get("/penilaian", { params }), api.get("/penilaian/targets").catch(() => ({ data: [] }))]);
+    const [p, e, lk] = await Promise.all([
+      api.get("/penilaian", { params }),
+      api.get("/penilaian/targets").catch(() => ({ data: [] })),
+      api.get("/penilaian/locks").catch(() => ({ data: [] })),
+    ]);
     setItems(p.data);
     setEmployees(e.data || []);
+    setLocks(lk.data || []);
     const { data: st } = await api.get("/settings");
     const aspekNames = st.aspek_penilaian || [];
     setMaster(aspekNames);
-    setForm(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
-    setTier2Form(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+    setForm(f => ({ ...f, aspek: editingTier1Id ? f.aspek : aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+    setTier2Form(f => ({ ...f, aspek: f.id ? f.aspek : aspekNames.map(nama => ({ nama, nilai: 0 })) }));
     setReloadKey(k => k + 1);
   };
 
@@ -244,8 +257,14 @@ export default function PenilaianPage() {
     });
     if (missingRequired) return toast.error("Semua aspek wajib dinilai (skala 1-10)");
     try {
-      await api.post("/penilaian", form);
-      toast.success("Penilaian tersimpan");
+      if (editingTier1Id) {
+        await api.put(`/penilaian/${editingTier1Id}/atasan`, { aspek: form.aspek, catatan: form.catatan });
+        toast.success("Nilai Tier 1 berhasil diperbarui");
+      } else {
+        await api.post("/penilaian", form);
+        toast.success("Penilaian tersimpan");
+      }
+      setEditingTier1Id(null);
       const resetTw = defaultTriwulan();
       const resetDates = getTriwulanDates(resetTw, curYear);
       setForm({
@@ -261,6 +280,27 @@ export default function PenilaianPage() {
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal");
+    }
+  };
+
+  const togglePeriodLock = async (tahunVal, twVal, shouldLock) => {
+    try {
+      await api.post("/penilaian/locks", { tahun: Number(tahunVal), triwulan: twVal, locked: shouldLock });
+      toast.success(shouldLock ? `Masa penilaian TA ${tahunVal}/${Number(tahunVal) + 1} (${twVal}) dikunci` : `Kunci masa penilaian TA ${tahunVal}/${Number(tahunVal) + 1} (${twVal}) dibuka`);
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengubah status kunci periode");
+    }
+  };
+
+  const toggleRowLock = async (p) => {
+    try {
+      const next = !p.is_locked;
+      await api.put(`/penilaian/${p.id}/lock`, { locked: next });
+      toast.success(next ? "Penilaian dikunci" : "Kunci penilaian dibuka");
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengubah kunci penilaian");
     }
   };
 
@@ -404,6 +444,91 @@ export default function PenilaianPage() {
         <TabsContent value="penilaian" className="mt-0">
 
       {isKabidSDM && (
+        <Card className="rounded-sm border border-amber-300 shadow-none bg-amber-50/40 p-5 mb-6" data-testid="penilaian-lock-card">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-amber-800 mb-1 flex items-center gap-1.5">
+                <Lock size={13} weight="bold" /> Penguncian Masa Penilaian (Kabid SDM)
+              </p>
+              <p className="text-xs text-slate-600">
+                Kunci masa penilaian yang telah selesai agar nilai tidak dapat diubah lagi oleh penilai.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={String(lockControl.tahun)} onValueChange={v => setLockControl(c => ({ ...c, tahun: Number(v) }))}>
+                <SelectTrigger className="w-32 rounded-sm h-9 bg-white font-mono text-xs" data-testid="lock-tahun-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {[curYear - 1, curYear, curYear + 1].map(y => (
+                    <SelectItem key={y} value={String(y)}>TA {y}/{y + 1}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={lockControl.triwulan} onValueChange={v => setLockControl(c => ({ ...c, triwulan: v }))}>
+                <SelectTrigger className="w-32 rounded-sm h-9 bg-white text-xs" data-testid="lock-tw-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="TW1">TW1 (Jul–Sep)</SelectItem>
+                  <SelectItem value="TW2">TW2 (Okt–Des)</SelectItem>
+                  <SelectItem value="TW3">TW3 (Jan–Mar)</SelectItem>
+                  <SelectItem value="TW4">TW4 (Apr–Jun)</SelectItem>
+                  <SelectItem value="CUSTOM">Kustom</SelectItem>
+                </SelectContent>
+              </Select>
+              {isPeriodLocked(lockControl.tahun, lockControl.triwulan) ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="unlock-period-btn"
+                  onClick={() => togglePeriodLock(lockControl.tahun, lockControl.triwulan, false)}
+                  className="rounded-sm h-9 border-emerald-400 bg-white text-[#047857] hover:bg-emerald-50"
+                >
+                  <LockOpen size={14} weight="bold" className="mr-1.5" /> Buka Kunci Periode
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  data-testid="lock-period-btn"
+                  onClick={() => togglePeriodLock(lockControl.tahun, lockControl.triwulan, true)}
+                  className="rounded-sm h-9 bg-[#D97706] hover:bg-[#b45309] text-white"
+                >
+                  <Lock size={14} weight="bold" className="mr-1.5" /> Kunci Masa Penilaian
+                </Button>
+              )}
+            </div>
+          </div>
+          {locks.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-amber-200/70">
+              <span className="text-[11px] font-mono text-slate-600">Periode dikunci:</span>
+              {locks.map(l => (
+                <Badge key={`${l.tahun}-${l.triwulan}`} variant="outline" className="rounded-sm font-mono text-[10px] border-red-300 bg-red-50 text-[#DC2626] flex items-center gap-1.5">
+                  <Lock size={11} weight="bold" /> TA {l.tahun}/{Number(l.tahun) + 1} · {l.triwulan}
+                  <button
+                    type="button"
+                    onClick={() => togglePeriodLock(l.tahun, l.triwulan, false)}
+                    className="ml-1 underline hover:text-red-900"
+                    title="Buka kunci periode ini"
+                  >
+                    Buka
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {!isKabidSDM && locks.length > 0 && (
+        <div className="mb-4 p-3 rounded-sm border border-amber-300 bg-amber-50/70 text-xs text-amber-900 flex flex-wrap items-center gap-2">
+          <Lock size={15} weight="bold" className="text-amber-700 shrink-0" />
+          <span>Masa penilaian dikunci oleh Kabid SDM untuk:</span>
+          {locks.map(l => (
+            <Badge key={`${l.tahun}-${l.triwulan}`} variant="outline" className="rounded-sm font-mono text-[10px] border-amber-300 bg-white text-amber-900">
+              TA {l.tahun}/{Number(l.tahun) + 1} ({l.triwulan})
+            </Badge>
+          ))}
+        </div>
+      )}
+
+      {isKabidSDM && (
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6" data-testid="aspek-master-card">
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Aspek Penilaian (hanya Kabid SDM)</p>
           {master.map((n, i) => (
@@ -448,15 +573,24 @@ export default function PenilaianPage() {
         </Card>
       )}
 
-      {(isKabidSDM || ratees.length > 0) && (
-        <Card id="penilaian-tier1-card" className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
-          <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">
-            Penilaian Reguler Baru {isKabidSDM ? "(Kabid SDM — Bawahan Langsung & Pegawai)" : "(sebagai Atasan Langsung)"}
-          </p>
+      {(isKabidSDM || ratees.length > 0 || editingTier1Id) && (
+        <Card id="penilaian-tier1-card" className={`rounded-sm border shadow-none bg-white p-6 mb-6 ${editingTier1Id ? "border-[#047857] bg-emerald-50/30" : "border-[#E4E4E7]"}`}>
+          <div className="flex items-center justify-between gap-2 flex-wrap mb-4">
+            <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">
+              {editingTier1Id
+                ? `Edit Nilai Tier 1 — ${form.periode}`
+                : `Penilaian Reguler Baru ${isKabidSDM ? "(Kabid SDM — Bawahan Langsung & Pegawai)" : "(sebagai Atasan Langsung)"}`}
+            </p>
+            {isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id && (
+              <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-red-300 bg-red-50 text-[#DC2626]">
+                <Lock size={11} weight="bold" className="mr-1" /> Periode Dikunci Kabid SDM
+              </Badge>
+            )}
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
             <div className="md:col-span-2">
               <Label className="text-xs mb-1.5 block">Pegawai</Label>
-              <Select value={form.pegawai_id} onValueChange={v => setForm({ ...form, pegawai_id: v })}>
+              <Select value={form.pegawai_id} disabled={Boolean(editingTier1Id)} onValueChange={v => setForm({ ...form, pegawai_id: v })}>
                 <SelectTrigger data-testid="p-pegawai" className="rounded-sm h-9">
                   <SelectValue placeholder="Pilih pegawai" />
                 </SelectTrigger>
@@ -576,9 +710,34 @@ export default function PenilaianPage() {
             <p className="text-sm">
               Rata-rata: <span className="font-mono font-bold text-lg text-[#047857]">{avgForm}</span>
             </p>
-            <Button data-testid="p-submit" onClick={submit} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
-              <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Penilaian
-            </Button>
+            <div className="flex items-center gap-2">
+              {editingTier1Id && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditingTier1Id(null);
+                    const resetTw = defaultTriwulan();
+                    const resetDates = getTriwulanDates(resetTw, curYear);
+                    setForm({
+                      pegawai_id: "",
+                      tahun: curYear,
+                      triwulan: resetTw,
+                      tanggal_mulai: resetDates.start,
+                      tanggal_selesai: resetDates.end,
+                      periode: resetDates.label,
+                      aspek: master.map(nama => ({ nama, nilai: 0 })),
+                      catatan: "",
+                    });
+                  }}
+                >
+                  Batal Edit
+                </Button>
+              )}
+              <Button data-testid="p-submit" onClick={submit} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
+                <FloppyDisk size={14} weight="bold" className="mr-2" /> {editingTier1Id ? "Simpan Perubahan Tier 1" : "Simpan Penilaian"}
+              </Button>
+            </div>
           </div>
         </Card>
       )}
@@ -840,18 +999,25 @@ export default function PenilaianPage() {
                   </TableCell>
                   <TableCell className="text-right font-mono font-bold text-[#047857]">{p.rata_akhir.toFixed(2)}</TableCell>
                   <TableCell>
-                    <Badge
-                      variant="outline"
-                      className={`rounded-sm text-[9px] font-mono uppercase tracking-wider ${
-                        p.status === "selesai"
-                          ? "border-[#16A34A] text-[#16A34A] bg-green-50"
-                          : p.status === "menunggu_tier_1"
-                          ? "border-[#0EA5E9] text-[#0284c7] bg-sky-50"
-                          : "border-[#D97706] text-[#D97706] bg-amber-50"
-                      }`}
-                    >
-                      {p.status === "selesai" ? "Selesai" : p.status === "menunggu_tier_1" ? "Menunggu Tier 1" : "Menunggu Tier 2"}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge
+                        variant="outline"
+                        className={`rounded-sm text-[9px] font-mono uppercase tracking-wider ${
+                          p.status === "selesai"
+                            ? "border-[#16A34A] text-[#16A34A] bg-green-50"
+                            : p.status === "menunggu_tier_1"
+                            ? "border-[#0EA5E9] text-[#0284c7] bg-sky-50"
+                            : "border-[#D97706] text-[#D97706] bg-amber-50"
+                        }`}
+                      >
+                        {p.status === "selesai" ? "Selesai" : p.status === "menunggu_tier_1" ? "Menunggu Tier 1" : "Menunggu Tier 2"}
+                      </Badge>
+                      {p.is_locked && (
+                        <Badge variant="outline" className="rounded-sm text-[9px] font-mono uppercase border-red-300 bg-red-50 text-[#DC2626]" title="Penilaian dikunci oleh Kabid SDM">
+                          <Lock size={10} weight="bold" className="mr-0.5" /> Terkunci
+                        </Badge>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
@@ -876,6 +1042,7 @@ export default function PenilaianPage() {
                         <Button
                           size="sm"
                           onClick={() => {
+                            setEditingTier1Id(null);
                             setForm(f => ({
                               ...f,
                               pegawai_id: p.pegawai_id,
@@ -890,6 +1057,35 @@ export default function PenilaianPage() {
                           className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-7 text-[10px]"
                         >
                           Nilai Tier 1
+                        </Button>
+                      )}
+                      {p.can_edit_tier1 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`edit-tier1-btn-${p.id}`}
+                          onClick={() => {
+                            const existingMap = Object.fromEntries((p.aspek_atasan || []).map(a => [a.nama, Number(a.nilai) || 0]));
+                            const mergedAspek = (master.length ? master : (p.aspek_atasan || []).map(a => a.nama)).map(nama => ({
+                              nama,
+                              nilai: existingMap[nama] || 0,
+                            }));
+                            setEditingTier1Id(p.id);
+                            setForm({
+                              pegawai_id: p.pegawai_id,
+                              tahun: p.tahun || curYear,
+                              triwulan: p.triwulan || initTw,
+                              tanggal_mulai: p.tanggal_mulai || initDates.start,
+                              tanggal_selesai: p.tanggal_selesai || initDates.end,
+                              periode: p.periode || initDates.label,
+                              aspek: mergedAspek,
+                              catatan: p.catatan_atasan || "",
+                            });
+                            document.getElementById("penilaian-tier1-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          }}
+                          className="rounded-sm border-emerald-300 text-[#047857] hover:bg-emerald-50 h-7 text-[10px]"
+                        >
+                          <PencilSimple size={12} weight="bold" className="mr-1" /> Edit Tier 1
                         </Button>
                       )}
                       {p.can_tier2 && (
@@ -914,6 +1110,51 @@ export default function PenilaianPage() {
                           className="rounded-sm bg-[#0EA5E9] hover:bg-[#0284c7] text-white h-7 text-[10px]"
                         >
                           Penilaian Tier 2
+                        </Button>
+                      )}
+                      {p.can_edit_tier2 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`edit-tier2-btn-${p.id}`}
+                          onClick={() => {
+                            const existingMap = Object.fromEntries((p.aspek_atasan_tidak_langsung || []).map(a => [a.nama, Number(a.nilai) || 0]));
+                            const mergedAspek = (master.length ? master : (p.aspek_atasan_tidak_langsung || []).map(a => a.nama)).map(nama => ({
+                              nama,
+                              nilai: existingMap[nama] || 0,
+                            }));
+                            setTier2Form({
+                              id: p.id,
+                              pegawai_id: p.pegawai_id,
+                              tahun: p.tahun || curYear,
+                              triwulan: p.triwulan || initTw,
+                              tanggal_mulai: p.tanggal_mulai || initDates.start,
+                              tanggal_selesai: p.tanggal_selesai || initDates.end,
+                              periode: p.periode || initDates.label,
+                              aspek: mergedAspek,
+                              catatan: p.catatan_atasan_tidak_langsung || "",
+                              presensi_ringkas: p.presensi_ringkas || null,
+                            });
+                            document.getElementById("penilaian-tier2-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          }}
+                          className="rounded-sm border-sky-300 text-[#0284c7] hover:bg-sky-50 h-7 text-[10px]"
+                        >
+                          <PencilSimple size={12} weight="bold" className="mr-1" /> Edit Tier 2
+                        </Button>
+                      )}
+                      {p.can_lock && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`lock-row-btn-${p.id}`}
+                          onClick={() => toggleRowLock(p)}
+                          className={`rounded-sm h-7 text-[10px] ${
+                            p.is_locked ? "border-emerald-300 text-[#047857] hover:bg-emerald-50" : "border-amber-300 text-amber-800 hover:bg-amber-50"
+                          }`}
+                          title={p.is_locked ? "Buka kunci penilaian ini" : "Kunci penilaian ini agar tidak dapat diubah"}
+                        >
+                          {p.is_locked ? <LockOpen size={12} weight="bold" className="mr-1" /> : <Lock size={12} weight="bold" className="mr-1" />}
+                          {p.is_locked ? "Buka Kunci" : "Kunci"}
                         </Button>
                       )}
                       {p.can_delete && (

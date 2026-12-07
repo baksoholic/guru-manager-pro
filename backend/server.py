@@ -4633,6 +4633,79 @@ async def list_penilaian_targets(user: UserOut = Depends(current_user)):
     return docs
 
 
+async def _locked_period_keys() -> set[tuple[int, str]]:
+    docs = await db.penilaian_locks.find({"locked": True}, {"_id": 0, "tahun": 1, "triwulan": 1}).to_list(1000)
+    return {(int(d.get("tahun") or 0), str(d.get("triwulan") or "CUSTOM").strip().upper()) for d in docs}
+
+
+def _is_penilaian_locked(doc: dict, locked_periods: set[tuple[int, str]]) -> bool:
+    if "locked" in doc and doc.get("locked") is not None:
+        return bool(doc.get("locked"))
+    yr = int(doc.get("tahun") or 0)
+    tw = str(doc.get("triwulan") or "CUSTOM").strip().upper()
+    return (yr, tw) in locked_periods
+
+
+@api_router.get("/penilaian/locks")
+async def list_penilaian_locks(user: UserOut = Depends(current_user)):
+    docs = await db.penilaian_locks.find({"locked": True}, {"_id": 0}).sort([("tahun", -1), ("triwulan", 1)]).to_list(500)
+    return docs
+
+
+@api_router.post("/penilaian/locks")
+async def set_penilaian_period_lock(body: dict, user: UserOut = Depends(require_superadmin)):
+    """Kabid SDM locks or unlocks an entire appraisal period (tahun + triwulan)."""
+    tahun = int(body.get("tahun") or 0)
+    triwulan = str(body.get("triwulan") or "").strip().upper()
+    if not tahun or triwulan not in ("TW1", "TW2", "TW3", "TW4", "CUSTOM"):
+        raise HTTPException(status_code=400, detail="Tahun dan triwulan wajib valid (TW1–TW4 atau CUSTOM)")
+    locked = bool(body.get("locked", True))
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if locked:
+        await db.penilaian_locks.update_one(
+            {"tahun": tahun, "triwulan": triwulan},
+            {"$set": {
+                "tahun": tahun,
+                "triwulan": triwulan,
+                "locked": True,
+                "locked_by": user.user_id,
+                "locked_by_name": user.name,
+                "locked_at": now_iso,
+            }},
+            upsert=True,
+        )
+    else:
+        await db.penilaian_locks.delete_one({"tahun": tahun, "triwulan": triwulan})
+    await db.penilaian.update_many(
+        {"tahun": tahun, "triwulan": triwulan},
+        {"$set": {
+            "locked": locked,
+            "locked_by_name": user.name if locked else "",
+            "locked_at": now_iso if locked else "",
+        }},
+    )
+    return {"ok": True, "tahun": tahun, "triwulan": triwulan, "locked": locked}
+
+
+@api_router.put("/penilaian/{pid}/lock")
+async def toggle_penilaian_row_lock(pid: str, body: dict, user: UserOut = Depends(require_superadmin)):
+    """Kabid SDM locks or unlocks an individual penilaian record."""
+    p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Penilaian tidak ditemukan")
+    locked = bool(body.get("locked", True))
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await db.penilaian.update_one(
+        {"id": pid},
+        {"$set": {
+            "locked": locked,
+            "locked_by_name": user.name if locked else "",
+            "locked_at": now_iso if locked else "",
+        }},
+    )
+    return {"ok": True, "id": pid, "locked": locked}
+
+
 @api_router.get("/penilaian")
 async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str] = None,
                          tahun: Optional[int] = None, triwulan: Optional[str] = None,
@@ -4666,6 +4739,7 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
             pres_by_emp.setdefault(pr["pegawai_id"], []).append(pr)
     keg_years = {_penilaian_year_of(d) for d in docs}
     keg_map = await _kegiatan_summary_by_year(keg_years)
+    locked_periods = await _locked_period_keys()
     for d in docs:
         emp_doc = emps.get(d["pegawai_id"]) or {}
         d["pegawai"] = emps.get(d["pegawai_id"])
@@ -4674,16 +4748,25 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
         tier2_target = assigned or indirect
         has_t1 = bool(d.get("aspek_atasan"))
         has_t2 = bool(d.get("aspek_atasan_tidak_langsung"))
-        d["can_tier1"] = not has_t1 and d.get("status") != "selesai" and (
-            user.role == "kabid_sdm" or (bool(user.employee_id) and emp_doc.get("atasan_langsung") == user.employee_id))
-        d["can_tier2"] = not has_t2 and d.get("status") != "selesai" and (
-            user.role == "kabid_sdm" or (bool(user.employee_id) and tier2_target == user.employee_id))
-        d["can_disiplin_kabid"] = user.role == "kabid_sdm"
-        d["can_delete"] = user.role == "kabid_sdm" or (
+        is_locked = _is_penilaian_locked(d, locked_periods)
+        d["is_locked"] = is_locked
+        d["can_lock"] = user.role == "kabid_sdm"
+        is_tier1_evaluator = user.role == "kabid_sdm" or d.get("atasan_by") == user.user_id or (
+            bool(user.employee_id) and emp_doc.get("atasan_langsung") == user.employee_id
+        )
+        is_tier2_evaluator = user.role == "kabid_sdm" or d.get("atasan_tidak_langsung_by") == user.user_id or (
+            bool(user.employee_id) and tier2_target == user.employee_id
+        )
+        d["can_tier1"] = (not is_locked) and (not has_t1) and d.get("status") != "selesai" and is_tier1_evaluator
+        d["can_edit_tier1"] = (not is_locked) and has_t1 and is_tier1_evaluator
+        d["can_tier2"] = (not is_locked) and (not has_t2) and d.get("status") != "selesai" and is_tier2_evaluator
+        d["can_edit_tier2"] = (not is_locked) and has_t2 and is_tier2_evaluator
+        d["can_disiplin_kabid"] = (not is_locked) and user.role == "kabid_sdm"
+        d["can_delete"] = (not is_locked) and (user.role == "kabid_sdm" or (
             d.get("status") != "selesai" and (
                 d.get("atasan_by") == user.user_id or (not has_t1 and d.get("atasan_tidak_langsung_by") == user.user_id)
             )
-        )
+        ))
         t_start = (d.get("tanggal_mulai") or "").strip()
         t_end = (d.get("tanggal_selesai") or "").strip()
         yr_num = _penilaian_year_of(d)
@@ -4708,6 +4791,8 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
 async def delete_penilaian(pid: str, user: UserOut = Depends(current_user)):
     p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
     if not p: raise HTTPException(status_code=404, detail="Tidak ditemukan")
+    if _is_penilaian_locked(p, await _locked_period_keys()):
+        raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM dan tidak dapat dihapus")
     can_creator_delete = p.get("status") != "selesai" and (
         p.get("atasan_by") == user.user_id
         or (not p.get("aspek_atasan") and p.get("atasan_tidak_langsung_by") == user.user_id)
@@ -4730,16 +4815,29 @@ async def delete_cuti(cuti_id: str, user: UserOut = Depends(current_user)):
 
 
 # ==================== PRESENSI (Fingerspot CSV) ====================
-_DT_FORMATS = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M",
-               "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M"]
+_DT_FORMATS = [
+    "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+    "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M",
+    "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M",
+    "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M",
+    "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M",
+]
 _D_FORMATS = ["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"]
 
 
 def _parse_dt(s: str, fmts: list):
     s = (s or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}:?\d{2}|Z)?$", s):
+        s_clean = re.sub(r"(\.\d+)?([+-]\d{2}:?\d{2}|Z)$", "", s).replace("T", " ")
+        try:
+            return datetime.strptime(s_clean, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            pass
     for f in fmts:
-        try: return datetime.strptime(s, f)
-        except ValueError: continue
+        try:
+            return datetime.strptime(s, f)
+        except ValueError:
+            continue
     return None
 
 
@@ -5243,7 +5341,7 @@ async def _fingerspot_check_apikey(apikey: str) -> dict:
 
 
 async def _fingerspot_ack(apikey: str, device_port: int, quee_id) -> bool:
-    if not quee_id:
+    if quee_id is None or str(quee_id).strip() == "":
         return False
     for port in dict.fromkeys([int(device_port or 8010), 8015]):
         url = f"http://fdevice.com:{port}/cronjob/fps_response?apikey={apikey}&quee_id={quee_id}"
@@ -5251,10 +5349,45 @@ async def _fingerspot_ack(apikey: str, device_port: int, quee_id) -> bool:
             async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as hc:
                 r = await hc.get(url, headers=_FPS_HEADERS)
             if r.status_code == 200:
+                try:
+                    j = r.json()
+                    if isinstance(j, dict) and j.get("success") is False:
+                        continue
+                except Exception:
+                    pass
                 return True
         except Exception:
             continue
     return False
+
+
+def _extract_fps_qids(raw_qids) -> list[str]:
+    if raw_qids is None:
+        return []
+    if isinstance(raw_qids, list):
+        return [str(x).strip() for x in raw_qids if x is not None and str(x).strip()]
+    s = str(raw_qids).strip()
+    if not s:
+        return []
+    if "," in s:
+        return [p.strip() for p in s.split(",") if p.strip()]
+    return [s]
+
+
+def _extract_fps_item(item: dict) -> tuple[str, str, Optional[datetime], str]:
+    pin = str(item.get("pin") or item.get("PIN") or item.get("user_id") or "").strip()
+    attlog_str = str(
+        item.get("attlog")
+        or item.get("scan")
+        or item.get("scan_date")
+        or item.get("scan_at")
+        or item.get("datetime")
+        or item.get("waktu")
+        or ""
+    ).strip()
+    cloud_id = str(item.get("cloud_id") or item.get("sn") or item.get("device_id") or "").strip()
+    dt = _parse_dt(attlog_str, _DT_FORMATS)
+    return pin, attlog_str, dt, cloud_id
 
 
 async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) -> dict:
@@ -5266,18 +5399,26 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
     ).to_list(5000)
     by_pin = {str(e["pin_presensi"]).strip(): e["id"] for e in emps if e.get("pin_presensi")}
     by_nip = {str(e["nip"]).strip(): e["id"] for e in emps if e.get("nip")}
+    # Unpadded fallback map when unique (e.g. PIN "0012" on machine vs "12" in HRMS)
+    by_pin_nozero_candidates: dict[str, list[str]] = {}
+    for pin_k, eid in by_pin.items():
+        stripped = pin_k.lstrip("0")
+        if stripped:
+            by_pin_nozero_candidates.setdefault(stripped, []).append(eid)
+    by_pin_nozero = {k: v[0] for k, v in by_pin_nozero_candidates.items() if len(set(v)) == 1}
     jabatan_of = {e["id"]: e.get("jabatan") for e in emps}
     aturan = await _aturan_fn(jam_default)
 
-    logs = await db.fingerspot_logs.find({}, {"_id": 0}).sort("attlog", 1).to_list(20000)
     groups: dict = {}
     extra_of: dict = {}
     unmatched_pins = set()
     matched_count = 0
+    total_logs = 0
 
-    for lg in logs:
+    async for lg in db.fingerspot_logs.find({}, {"_id": 0}).sort([("tanggal", 1), ("jam", 1), ("attlog", 1)]):
+        total_logs += 1
         pin = str(lg.get("pin") or "").strip()
-        emp_id = by_pin.get(pin) or by_nip.get(pin)
+        emp_id = by_pin.get(pin) or by_nip.get(pin) or (by_pin_nozero.get(pin.lstrip("0")) if pin.lstrip("0") else None)
         if not emp_id:
             if lg.get("matched") is not False:
                 await db.fingerspot_logs.update_one(
@@ -5319,13 +5460,28 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
         groups, aturan, jabatan_of, sumber="fingerspot_push", extra_of=extra_of, koreksi_pulang=True
     )
     return {
-        "total_logs": len(logs),
+        "total_logs": total_logs,
         "matched_logs": matched_count,
         "processed_days": processed_days,
         "corrected_out": corrected_out,
         "unmatched_pins": sorted(unmatched_pins)[:50],
         "unmatched_count": len(unmatched_pins),
     }
+
+
+async def _fetch_fps_cronjob(apikey: str, device_port: int) -> tuple[Optional[dict], int, Optional[str]]:
+    """Try pulling /cronjob/fps across configured port and fallback port 8015."""
+    last_err = None
+    for port in dict.fromkeys([int(device_port or 8010), 8015]):
+        url = f"http://fdevice.com:{port}/cronjob/fps?apikey={apikey}"
+        try:
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as hc:
+                r = await hc.get(url, headers=_FPS_HEADERS)
+            return r.json(), port, None
+        except Exception as ex:
+            last_err = f"port {port}: {ex}"
+            continue
+    return None, int(device_port or 8010), last_err
 
 
 async def _fingerspot_sync_once() -> dict:
@@ -5336,94 +5492,132 @@ async def _fingerspot_sync_once() -> dict:
         if not apikey:
             return {"ok": False, "message": "API Key Fingerspot.io belum dikonfigurasi"}
 
+        now_iso = datetime.now(timezone.utc).isoformat()
         device_port = int(st.get("fingerspot_device_port") or 0)
-        if not device_port:
+        try:
             info = await _fingerspot_check_apikey(apikey)
-            device_port = info["device_port"]
+            device_port = int(info.get("device_port") or device_port or 8010)
             await db.settings.update_one({"_id": "app"}, {"$set": {
                 "fingerspot_device_port": device_port,
-                "fingerspot_company_id": info["company_id"],
-                "fingerspot_company_name": info["company_name"],
+                "fingerspot_company_id": info.get("company_id") or "",
+                "fingerspot_company_name": info.get("company_name") or "",
+                "fingerspot_due_date": info.get("due_date") or "",
+                "fingerspot_limit_push_server": int(info.get("limit_push_server") or 0),
+                "fingerspot_limit_push_server_gps": int(info.get("limit_push_server_gps") or 0),
             }}, upsert=True)
-
-        url = f"http://fdevice.com:{device_port}/cronjob/fps?apikey={apikey}"
-        now_iso = datetime.now(timezone.utc).isoformat()
-        try:
-            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as hc:
-                r = await hc.get(url, headers=_FPS_HEADERS)
-            payload = r.json()
-        except Exception as ex:
-            msg = f"Gagal tarik data dari fdevice.com:{device_port} — {ex}"
-            await db.settings.update_one({"_id": "app"}, {"$set": {
-                "fingerspot_last_sync_at": now_iso,
-                "fingerspot_last_sync_status": "error",
-                "fingerspot_last_sync_message": msg,
-            }}, upsert=True)
-            return {"ok": False, "message": msg}
-
-        if not payload.get("success"):
-            msg = payload.get("message") or "Respon Fingerspot.io gagal"
-            await db.settings.update_one({"_id": "app"}, {"$set": {
-                "fingerspot_last_sync_at": now_iso,
-                "fingerspot_last_sync_status": "error",
-                "fingerspot_last_sync_message": msg,
-            }}, upsert=True)
-            return {"ok": False, "message": msg}
-
-        attlog = payload.get("attlog") or []
-        raw_qids = payload.get("quee_id")
-        if isinstance(raw_qids, list):
-            qids = raw_qids
-        elif raw_qids is not None:
-            qids = [raw_qids] * len(attlog)
-        else:
-            qids = [None] * len(attlog)
+        except Exception:
+            if not device_port:
+                device_port = 8010
 
         auto_ack = st.get("fingerspot_auto_ack", True)
-        fetched = 0
-        acked = 0
+        total_fetched = 0
+        total_acked = 0
+        total_skipped = 0
+        last_payload_msg = ""
 
-        for idx, item in enumerate(attlog):
-            pin = str(item.get("pin") or "").strip()
-            attlog_str = str(item.get("attlog") or "").strip()
-            cloud_id = str(item.get("cloud_id") or "").strip()
-            dt = _parse_dt(attlog_str, _DT_FORMATS)
-            if not pin or not dt:
-                continue
+        # Drain up to 10 batches per sync so queued multi-day logs catch up cleanly
+        for _batch in range(10):
+            payload, used_port, fetch_err = await _fetch_fps_cronjob(apikey, device_port)
+            if payload is None:
+                if total_fetched > 0:
+                    break
+                msg = f"Gagal tarik data dari fdevice.com — {fetch_err}"
+                await db.settings.update_one({"_id": "app"}, {"$set": {
+                    "fingerspot_last_sync_at": now_iso,
+                    "fingerspot_last_sync_status": "error",
+                    "fingerspot_last_sync_message": msg,
+                }}, upsert=True)
+                return {"ok": False, "message": msg}
 
-            doc_key = {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id}
-            qid = qids[idx] if idx < len(qids) else None
-            await db.fingerspot_logs.update_one(
-                doc_key,
-                {
-                    "$set": {
-                        "tanggal": dt.date().isoformat(),
-                        "jam": dt.strftime("%H:%M"),
-                        "verify": item.get("verify"),
-                        "status_scan": item.get("status_scan"),
-                        "latitude": str(item.get("latitude") or ""),
-                        "longitude": str(item.get("longitude") or ""),
-                        "address": str(item.get("address") or ""),
-                        "quee_id": qid,
-                        "synced_at": now_iso,
+            if not payload.get("success"):
+                last_payload_msg = str(payload.get("message") or "").strip()
+                if total_fetched > 0:
+                    break
+                # Empty queue often returns success=false or message like 'Data tidak ditemukan'
+                low_msg = last_payload_msg.lower()
+                is_empty_queue = any(k in low_msg for k in ("kosong", "empty", "tidak ada", "tidak ditemukan", "not found", "no data"))
+                if is_empty_queue:
+                    msg = f"Antrean Push Server kosong ({last_payload_msg or '0 log baru'}). Pastikan paket Push Server aktif / Webhook diarahkan ke HRMS."
+                    await db.settings.update_one({"_id": "app"}, {"$set": {
+                        "fingerspot_last_sync_at": now_iso,
+                        "fingerspot_last_sync_status": "ok",
+                        "fingerspot_last_sync_message": msg,
+                    }}, upsert=True)
+                    reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30")
+                    return {"ok": True, "fetched": 0, "acked": 0, "message": msg, **reproc}
+                msg = last_payload_msg or "Respon Fingerspot.io gagal"
+                await db.settings.update_one({"_id": "app"}, {"$set": {
+                    "fingerspot_last_sync_at": now_iso,
+                    "fingerspot_last_sync_status": "error",
+                    "fingerspot_last_sync_message": msg,
+                }}, upsert=True)
+                return {"ok": False, "message": msg}
+
+            attlog = payload.get("attlog") or payload.get("data") or []
+            if isinstance(attlog, dict):
+                attlog = [attlog]
+            if not attlog:
+                break
+
+            qids = _extract_fps_qids(payload.get("quee_id"))
+            batch_fetched = 0
+            for idx, item in enumerate(attlog):
+                if not isinstance(item, dict):
+                    total_skipped += 1
+                    continue
+                pin, attlog_str, dt, cloud_id = _extract_fps_item(item)
+                if not pin or not dt:
+                    total_skipped += 1
+                    continue
+
+                doc_key = {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id}
+                qid = qids[idx] if idx < len(qids) else (qids[0] if qids else None)
+                await db.fingerspot_logs.update_one(
+                    doc_key,
+                    {
+                        "$set": {
+                            "tanggal": dt.date().isoformat(),
+                            "jam": dt.strftime("%H:%M"),
+                            "verify": item.get("verify"),
+                            "status_scan": item.get("status_scan"),
+                            "latitude": str(item.get("latitude") or ""),
+                            "longitude": str(item.get("longitude") or ""),
+                            "address": str(item.get("address") or ""),
+                            "quee_id": qid,
+                            "synced_at": now_iso,
+                        },
+                        "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
                     },
-                    "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
-                },
-                upsert=True,
-            )
-            fetched += 1
-            if auto_ack and qid:
-                if await _fingerspot_ack(apikey, device_port, qid):
-                    acked += 1
+                    upsert=True,
+                )
+                batch_fetched += 1
+                total_fetched += 1
+
+            batch_acked = 0
+            if auto_ack and qids:
+                for qid in dict.fromkeys(qids):
+                    if await _fingerspot_ack(apikey, used_port, qid):
+                        batch_acked += 1
+                        total_acked += 1
+
+            # Stop looping if ACK wasn't sent/accepted so we don't re-pull the same batch 10x
+            if not auto_ack or not qids or batch_acked == 0 or batch_fetched == 0:
+                break
 
         reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30")
-        msg = f"Tarik {fetched} log baru (ack {acked}), {reproc['processed_days']} hari presensi diproses"
+        notes = []
+        if total_skipped:
+            notes.append(f"{total_skipped} dilewati (format tidak dikenali)")
+        if total_fetched > 0 and auto_ack and total_acked == 0:
+            notes.append("peringatan: ACK antrean gagal")
+        suffix = f" ({'; '.join(notes)})" if notes else ""
+        msg = f"Tarik {total_fetched} log (ack {total_acked}), {reproc['processed_days']} hari presensi diproses{suffix}"
         await db.settings.update_one({"_id": "app"}, {"$set": {
             "fingerspot_last_sync_at": now_iso,
             "fingerspot_last_sync_status": "ok",
             "fingerspot_last_sync_message": msg,
         }}, upsert=True)
-        return {"ok": True, "fetched": fetched, "acked": acked, "message": msg, **reproc}
+        return {"ok": True, "fetched": total_fetched, "acked": total_acked, "skipped": total_skipped, "message": msg, **reproc}
 
 
 async def _fingerspot_sync_loop():
@@ -5462,9 +5656,13 @@ async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
         "company_id": st.get("fingerspot_company_id") or "",
         "company_name": st.get("fingerspot_company_name") or "",
         "due_date": st.get("fingerspot_due_date") or "",
+        "limit_push_server": int(st.get("fingerspot_limit_push_server") or 0),
+        "limit_push_server_gps": int(st.get("fingerspot_limit_push_server_gps") or 0),
+        "webhook_path": "/api/presensi/fingerspot/webhook",
         "last_sync_at": st.get("fingerspot_last_sync_at") or "",
         "last_sync_status": st.get("fingerspot_last_sync_status") or "",
         "last_sync_message": st.get("fingerspot_last_sync_message") or "",
+        "last_webhook_at": st.get("fingerspot_last_webhook_at") or "",
         "total_logs": total_logs,
         "unmatched_logs": unmatched_logs,
         "unmatched_pins": sorted([p for p in unmatched_pins if p])[:50],
@@ -5493,12 +5691,110 @@ async def put_fingerspot_config(body: dict, user: UserOut = Depends(require_admi
             "fingerspot_company_name": info["company_name"],
             "fingerspot_device_port": info["device_port"],
             "fingerspot_due_date": info["due_date"],
+            "fingerspot_limit_push_server": info["limit_push_server"],
+            "fingerspot_limit_push_server_gps": info["limit_push_server_gps"],
         })
     else:
         update["fingerspot_enabled"] = False
 
     await db.settings.update_one({"_id": "app"}, {"$set": update}, upsert=True)
     return await get_fingerspot_config(user)
+
+
+@api_router.post("/presensi/fingerspot/test-pull")
+async def test_fingerspot_pull(user: UserOut = Depends(require_admin)):
+    """Diagnostic check against fingerspot.io check_apikey_fps and fdevice.com/cronjob/fps without altering queue."""
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
+    if not apikey:
+        raise HTTPException(status_code=400, detail="API Key Fingerspot.io belum diisi")
+    api_info = await _fingerspot_check_apikey(apikey)
+    port = int(api_info.get("device_port") or st.get("fingerspot_device_port") or 8010)
+    await db.settings.update_one({"_id": "app"}, {"$set": {
+        "fingerspot_company_id": api_info.get("company_id") or "",
+        "fingerspot_company_name": api_info.get("company_name") or "",
+        "fingerspot_device_port": port,
+        "fingerspot_due_date": api_info.get("due_date") or "",
+        "fingerspot_limit_push_server": int(api_info.get("limit_push_server") or 0),
+        "fingerspot_limit_push_server_gps": int(api_info.get("limit_push_server_gps") or 0),
+    }}, upsert=True)
+    payload, used_port, fetch_err = await _fetch_fps_cronjob(apikey, port)
+    attlog = (payload or {}).get("attlog") or (payload or {}).get("data") or []
+    return {
+        "api_info": api_info,
+        "used_port": used_port,
+        "fetch_error": fetch_err,
+        "fps_success": (payload or {}).get("success") if payload else False,
+        "fps_message": (payload or {}).get("message") if payload else (fetch_err or "Tidak ada respon"),
+        "attlog_count": len(attlog) if isinstance(attlog, list) else (1 if attlog else 0),
+        "quee_id": (payload or {}).get("quee_id") if payload else None,
+        "sample_item": attlog[0] if isinstance(attlog, list) and attlog else None,
+    }
+
+
+@api_router.post("/presensi/fingerspot/webhook")
+async def fingerspot_webhook_receiver(request: Request, token: Optional[str] = Query(None)):
+    """Receive real-time attlog webhooks from fingerspot.io / developer.fingerspot.io."""
+    if CRON_SECRET and token and not hmac.compare_digest(token, CRON_SECRET):
+        raise HTTPException(status_code=401, detail="Token webhook tidak valid")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Payload JSON webhook tidak valid")
+
+    raw_items: list[dict] = []
+    if isinstance(body, list):
+        raw_items = [x for x in body if isinstance(x, dict)]
+    elif isinstance(body, dict):
+        if body.get("type") and body.get("type") != "attlog" and isinstance(body.get("data"), dict):
+            return {"ok": True, "ignored_type": body.get("type"), "saved": 0}
+        cloud_parent = str(body.get("cloud_id") or body.get("sn") or "").strip()
+        if isinstance(body.get("data"), dict):
+            d_item = dict(body["data"])
+            if cloud_parent and not d_item.get("cloud_id"):
+                d_item["cloud_id"] = cloud_parent
+            raw_items = [d_item]
+        elif isinstance(body.get("data"), list):
+            for x in body["data"]:
+                if isinstance(x, dict):
+                    d_item = dict(x)
+                    if cloud_parent and not d_item.get("cloud_id"):
+                        d_item["cloud_id"] = cloud_parent
+                    raw_items.append(d_item)
+        elif isinstance(body.get("attlog"), list):
+            raw_items = [x for x in body["attlog"] if isinstance(x, dict)]
+        elif body.get("pin") or body.get("PIN"):
+            raw_items = [body]
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    saved = 0
+    for item in raw_items:
+        pin, attlog_str, dt, cloud_id = _extract_fps_item(item)
+        if not pin or not dt:
+            continue
+        await db.fingerspot_logs.update_one(
+            {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id},
+            {
+                "$set": {
+                    "tanggal": dt.date().isoformat(),
+                    "jam": dt.strftime("%H:%M"),
+                    "verify": item.get("verify"),
+                    "status_scan": item.get("status_scan"),
+                    "latitude": str(item.get("latitude") or ""),
+                    "longitude": str(item.get("longitude") or ""),
+                    "address": str(item.get("address") or ""),
+                    "synced_at": now_iso,
+                },
+                "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
+            },
+            upsert=True,
+        )
+        saved += 1
+
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    reproc = await _reprocess_fingerspot_logs(st.get("fingerspot_jam_masuk_default") or "07:30") if saved else {"processed_days": 0}
+    await db.settings.update_one({"_id": "app"}, {"$set": {"fingerspot_last_webhook_at": now_iso}}, upsert=True)
+    return {"ok": True, "saved": saved, **reproc}
 
 
 @api_router.post("/presensi/fingerspot/sync")
@@ -5810,11 +6106,18 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     default_periode = f"TA {tahun}/{tahun + 1} - {triwulan}" if triwulan in ("TW1", "TW2", "TW3", "TW4") else f"TA {tahun}/{tahun + 1}"
     periode = (str(body.get("periode") or "").strip()) or default_periode
 
+    locked_periods = await _locked_period_keys()
+    eff_tw = triwulan or "CUSTOM"
+    if (tahun, eff_tw) in locked_periods:
+        raise HTTPException(status_code=403, detail=f"Masa penilaian {periode} sudah dikunci oleh Kabid SDM")
+
     existing_t2 = await db.penilaian.find_one(
         {"pegawai_id": pegawai_id, "periode": periode, "status": "menunggu_tier_1"},
         {"_id": 0},
     )
     if existing_t2:
+        if _is_penilaian_locked(existing_t2, locked_periods):
+            raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM")
         merged_doc = {
             **existing_t2,
             "aspek_atasan": aspek,
@@ -5977,6 +6280,11 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
     default_periode = f"TA {tahun}/{tahun + 1} - {triwulan}" if triwulan in ("TW1", "TW2", "TW3", "TW4") else f"TA {tahun}/{tahun + 1}"
     periode = (str(body.get("periode") or "").strip()) or default_periode
 
+    locked_periods = await _locked_period_keys()
+    eff_tw = triwulan or "CUSTOM"
+    if (tahun, eff_tw) in locked_periods:
+        raise HTTPException(status_code=403, detail=f"Masa penilaian {periode} sudah dikunci oleh Kabid SDM")
+
     existing = None
     if body.get("penilaian_id"):
         existing = await db.penilaian.find_one({"id": body["penilaian_id"]}, {"_id": 0})
@@ -5986,6 +6294,8 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
             {"_id": 0},
         )
     if existing:
+        if _is_penilaian_locked(existing, locked_periods):
+            raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM")
         has_t1 = bool(existing.get("aspek_atasan"))
         merged_doc = {
             **existing,
@@ -6041,14 +6351,66 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
     return doc
 
 
+@api_router.put("/penilaian/{pid}/atasan")
+async def update_penilaian_1(pid: str, body: dict, user: UserOut = Depends(current_user)):
+    """Edit Tier 1 scores while the appraisal period is not locked by Kabid SDM."""
+    p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Tidak ditemukan")
+    if _is_penilaian_locked(p, await _locked_period_keys()):
+        raise HTTPException(status_code=403, detail="Masa penilaian sudah dikunci oleh Kabid SDM, nilai tidak dapat diubah")
+    emp = await db.employees.find_one({"id": p["pegawai_id"]}, {"_id": 0}) or {}
+    is_allowed = (
+        user.role == "kabid_sdm"
+        or p.get("atasan_by") == user.user_id
+        or (bool(user.employee_id) and emp.get("atasan_langsung") == user.employee_id)
+    )
+    if not is_allowed:
+        raise HTTPException(status_code=403, detail="Hanya atasan langsung penilai atau Kabid SDM yang dapat mengubah nilai Tier 1")
+    is_kabid = user.role == "kabid_sdm"
+    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
+    has_t2 = bool(p.get("aspek_atasan_tidak_langsung"))
+    merged_doc = {
+        **p,
+        "aspek_atasan": aspek,
+        "catatan_atasan": body.get("catatan", p.get("catatan_atasan", "")),
+        "atasan_by": p.get("atasan_by") or user.user_id,
+        "atasan_name": p.get("atasan_name") or user.name,
+        "atasan_at": datetime.now(timezone.utc).isoformat(),
+        "status": "selesai" if has_t2 else "penilaian_1_selesai",
+    }
+    if is_kabid:
+        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0)
+        if disiplin_val > 0 and not p.get("nilai_disiplin_kabid"):
+            merged_doc["nilai_disiplin_kabid"] = disiplin_val
+            merged_doc["disiplin_by"] = user.user_id
+            merged_doc["disiplin_name"] = user.name
+            merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
+    scores = _compute_penilaian_scores(merged_doc)
+    merged_doc.update(scores)
+    await db.penilaian.update_one({"id": pid}, {"$set": {
+        "aspek_atasan": merged_doc["aspek_atasan"],
+        "rata_atasan": merged_doc["rata_atasan"],
+        "catatan_atasan": merged_doc["catatan_atasan"],
+        "atasan_by": merged_doc["atasan_by"],
+        "atasan_name": merged_doc["atasan_name"],
+        "atasan_at": merged_doc["atasan_at"],
+        "rata_akhir": merged_doc["rata_akhir"],
+        "status": merged_doc["status"],
+    }})
+    return {"ok": True, "rata_atasan": merged_doc["rata_atasan"], "rata_akhir": merged_doc["rata_akhir"]}
+
+
 @api_router.put("/penilaian/{pid}/atasan-tidak-langsung")
 async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(current_user)):
     p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
     if not p: raise HTTPException(status_code=404, detail="Tidak ditemukan")
+    if _is_penilaian_locked(p, await _locked_period_keys()):
+        raise HTTPException(status_code=403, detail="Masa penilaian sudah dikunci oleh Kabid SDM, nilai tidak dapat diubah")
     emp = await db.employees.find_one({"id": p["pegawai_id"]}, {"_id": 0}) or {}
     indirect = await _indirect_boss_id(emp)
     tier2_target = (emp.get("penilai_tier2") or "") or indirect
-    if user.role != "kabid_sdm" and not (user.employee_id and tier2_target == user.employee_id):
+    if user.role != "kabid_sdm" and p.get("atasan_tidak_langsung_by") != user.user_id and not (user.employee_id and tier2_target == user.employee_id):
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
     is_kabid = user.role == "kabid_sdm"
     aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid)
@@ -6094,6 +6456,8 @@ async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = 
     p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Penilaian tidak ditemukan")
+    if _is_penilaian_locked(p, await _locked_period_keys()):
+        raise HTTPException(status_code=403, detail="Penilaian sedang dikunci. Buka kunci terlebih dahulu untuk mengubah nilai.")
     try:
         nilai = float(body.get("nilai_disiplin") or 0)
     except (TypeError, ValueError):

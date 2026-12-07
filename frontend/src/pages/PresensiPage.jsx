@@ -183,10 +183,24 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
   });
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [diag, setDiag] = useState(null);
   const [reprocessing, setReprocessing] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const testDiagnosa = async () => {
+    setTesting(true);
+    try {
+      const { data } = await api.post("/presensi/fingerspot/test-pull");
+      setDiag(data);
+      await loadConfig();
+      toast.info(data.fps_message || "Diagnosa selesai");
+    } catch (e) {
+      err(e, "Gagal menguji koneksi Push Server Fingerspot.io");
+    } finally { setTesting(false); }
+  };
 
   const loadConfig = async () => {
     try {
@@ -331,6 +345,9 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
             <ArrowsClockwise size={14} weight="bold" className={`mr-1.5 ${syncing ? "animate-spin" : ""}`} />
             {syncing ? "Menarik..." : "Sinkronkan Sekarang"}
           </Button>
+          <Button onClick={testDiagnosa} disabled={testing || !cfg.api_key} variant="outline" className="rounded-sm h-10 border-sky-300 text-sky-800 hover:bg-sky-50" data-testid="fps-diag-btn">
+            {testing ? "Menguji..." : "Diagnosa Koneksi"}
+          </Button>
         </div>
       </div>
 
@@ -359,6 +376,30 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
         <p className={`text-xs font-mono mb-2 ${cfg.last_sync_status === "error" ? "text-[#DC2626]" : "text-slate-600"}`}>
           Sinkron terakhir ({new Date(cfg.last_sync_at).toLocaleString("id-ID")}): <strong>{cfg.last_sync_message}</strong>
         </p>
+      )}
+
+      {connected && (
+        <div className="mb-3 flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-sm px-3 py-2">
+          <span>Masa Aktif API: <strong className="text-slate-900">{cfg.due_date || "—"}</strong></span>
+          <span>·</span>
+          <span>Limit Push Server: <strong className="text-slate-900">{cfg.limit_push_server ?? "—"}</strong></span>
+          <span>·</span>
+          <span>Webhook URL: <code className="text-[#047857] select-all">{window.location.origin}{cfg.webhook_path || "/api/presensi/fingerspot/webhook"}</code></span>
+        </div>
+      )}
+
+      {diag && (
+        <div className="mb-3 p-3 rounded-sm border border-sky-200 bg-sky-50/70 text-xs font-mono space-y-1">
+          <p className="font-semibold text-sky-900">
+            Hasil Diagnosa Server Fingerspot (Port {diag.used_port}):{" "}
+            <span className={diag.fps_success ? "text-emerald-700" : "text-amber-700"}>
+              {diag.fps_message || (diag.fps_success ? "OK" : "Gagal / Antrean Kosong")}
+            </span>
+          </p>
+          <p className="text-slate-700">
+            Jumlah di antrean Push Server: <strong>{diag.attlog_count}</strong> · Due Date: <strong>{diag.api_info?.due_date || "—"}</strong> · Limit Push: <strong>{diag.api_info?.limit_push_server ?? "—"}</strong>
+          </p>
+        </div>
       )}
 
       {cfg.unmatched_pins?.length > 0 && (
