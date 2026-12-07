@@ -91,6 +91,57 @@ function RekapTerlambatCard({ bulan }) {
   );
 }
 
+function Time24Input({ value, onChange, disabled, testid, placeholder = "07:30" }) {
+  const handleChange = (e) => {
+    let raw = e.target.value.replace(/[^\d:]/g, "");
+    if (/^\d{4}$/.test(raw)) {
+      raw = `${raw.slice(0, 2)}:${raw.slice(2, 4)}`;
+    }
+    onChange(raw.slice(0, 5));
+  };
+
+  const handleBlur = () => {
+    const s = String(value || "").trim();
+    if (!s) return;
+    let h = "";
+    let m = "";
+    const colon = /^(\d{1,2}):(\d{1,2})$/.exec(s);
+    const digits = s.replace(/\D/g, "");
+    if (colon) {
+      h = colon[1];
+      m = colon[2];
+    } else if (digits.length === 3) {
+      h = digits.slice(0, 1);
+      m = digits.slice(1, 3);
+    } else if (digits.length === 4) {
+      h = digits.slice(0, 2);
+      m = digits.slice(2, 4);
+    } else {
+      return;
+    }
+    const hn = parseInt(h, 10);
+    const mn = parseInt(m, 10);
+    if (hn >= 0 && hn <= 23 && mn >= 0 && mn <= 59) {
+      onChange(`${String(hn).padStart(2, "0")}:${String(mn).padStart(2, "0")}`);
+    }
+  };
+
+  return (
+    <Input
+      type="text"
+      inputMode="numeric"
+      maxLength={5}
+      data-testid={testid}
+      value={value || ""}
+      onChange={handleChange}
+      onBlur={handleBlur}
+      disabled={disabled}
+      placeholder={placeholder}
+      className="rounded-sm h-9 font-mono text-center"
+    />
+  );
+}
+
 function JamMasukCard() {
   const { refresh: refreshSettings } = useSettings();
   const [jabatans, setJabatans] = useState([]);
@@ -151,23 +202,53 @@ function JamMasukCard() {
     }));
   };
 
+  const normalizeTimeStr = (raw) => {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const colon = /^(\d{1,2}):(\d{1,2})/.exec(s);
+    const digits = s.replace(/\D/g, "");
+    let h = -1;
+    let m = -1;
+    if (colon) {
+      h = parseInt(colon[1], 10);
+      m = parseInt(colon[2], 10);
+    } else if (digits.length === 3) {
+      h = parseInt(digits.slice(0, 1), 10);
+      m = parseInt(digits.slice(1, 3), 10);
+    } else if (digits.length === 4) {
+      h = parseInt(digits.slice(0, 2), 10);
+      m = parseInt(digits.slice(2, 4), 10);
+    }
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    }
+    return null;
+  };
+
   const save = async () => {
+    const jamMasukMap = {};
+    const cleanedAturan = {};
+    for (const [k, v] of Object.entries(aturan)) {
+      const nk = normalizeKey(k);
+      if (!nk || !v || typeof v !== "object") continue;
+      const row = {};
+      for (const [fld, lbl] of [["jam_masuk", "Jam Masuk"], ["batas_cutoff", "Batas Cutoff"], ["jam_pulang", "Jam Pulang"]]) {
+        if (v[fld]) {
+          const norm = normalizeTimeStr(v[fld]);
+          if (norm === null) {
+            toast.error(`Format ${lbl} pada "${nk === "__default__" ? "Default Umum" : nk}" harus HH:MM 24 jam (mis. 07:30)`);
+            return;
+          }
+          if (norm) row[fld] = norm;
+        }
+      }
+      if (Object.keys(row).length > 0) {
+        cleanedAturan[nk] = row;
+        if (nk !== "__default__" && row.jam_masuk) jamMasukMap[nk] = row.jam_masuk;
+      }
+    }
     setSaving(true);
     try {
-      const jamMasukMap = {};
-      const cleanedAturan = {};
-      Object.entries(aturan).forEach(([k, v]) => {
-        const nk = normalizeKey(k);
-        if (!nk || !v || typeof v !== "object") return;
-        const row = {};
-        if (v.jam_masuk) row.jam_masuk = String(v.jam_masuk).slice(0, 5);
-        if (v.batas_cutoff) row.batas_cutoff = String(v.batas_cutoff).slice(0, 5);
-        if (v.jam_pulang) row.jam_pulang = String(v.jam_pulang).slice(0, 5);
-        if (Object.keys(row).length > 0) {
-          cleanedAturan[nk] = row;
-          if (nk !== "__default__" && row.jam_masuk) jamMasukMap[nk] = row.jam_masuk;
-        }
-      });
       const { data } = await api.put("/presensi-aturan", {
         jam_masuk_jabatan: jamMasukMap,
         aturan_presensi_jabatan: cleanedAturan,
@@ -184,35 +265,35 @@ function JamMasukCard() {
 
   return (
     <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6" data-testid="jam-masuk-card">
-      <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Aturan Jam Masuk, Batas Cutoff & Jam Pulang per Jabatan</p>
+      <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Aturan Jam Masuk, Batas Cutoff & Jam Pulang per Jabatan (Format 24 Jam HH:MM)</p>
       <p className="text-xs text-slate-500 mb-4">
-        Scan presensi yang melewati <strong>Batas Cutoff</strong> (mis. 12:00) otomatis dikenali sebagai <strong>Presensi Pulang</strong> sehingga tidak tertukar sebagai terlambat masuk.
+        Ketik dalam format 24 jam (contoh: <span className="font-mono">07:30</span>, <span className="font-mono">12:00</span>, <span className="font-mono">15:30</span>). Scan presensi yang melewati <strong>Batas Cutoff</strong> otomatis dikenali sebagai <strong>Presensi Pulang</strong>.
       </p>
       <div className="overflow-x-auto border border-slate-100 rounded-sm">
         <Table>
           <TableHeader>
             <TableRow className="bg-slate-50/70">
               <TableHead className="text-xs">Jabatan / Aturan</TableHead>
-              <TableHead className="text-xs w-36">Jam Masuk</TableHead>
-              <TableHead className="text-xs w-40">Batas Cutoff (→ Pulang)</TableHead>
-              <TableHead className="text-xs w-36">Jam Pulang</TableHead>
+              <TableHead className="text-xs w-36 text-center">Jam Masuk</TableHead>
+              <TableHead className="text-xs w-40 text-center">Batas Cutoff (→ Pulang)</TableHead>
+              <TableHead className="text-xs w-36 text-center">Jam Pulang</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             <TableRow>
               <TableCell className="font-medium text-xs text-[#047857]">Default Umum (Fallback)</TableCell>
-              <TableCell><Input type="time" value={getRule("__default__").jam_masuk || ""} onChange={e => setField("__default__", "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
-              <TableCell><Input type="time" value={getRule("__default__").batas_cutoff || ""} onChange={e => setField("__default__", "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
-              <TableCell><Input type="time" value={getRule("__default__").jam_pulang || ""} onChange={e => setField("__default__", "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
+              <TableCell><Time24Input value={getRule("__default__").jam_masuk || ""} onChange={val => setField("__default__", "jam_masuk", val)} disabled={loading} placeholder="07:30" /></TableCell>
+              <TableCell><Time24Input value={getRule("__default__").batas_cutoff || ""} onChange={val => setField("__default__", "batas_cutoff", val)} disabled={loading} placeholder="12:00" /></TableCell>
+              <TableCell><Time24Input value={getRule("__default__").jam_pulang || ""} onChange={val => setField("__default__", "jam_pulang", val)} disabled={loading} placeholder="15:30" /></TableCell>
             </TableRow>
             {jabatans.map(j => {
               const rule = getRule(j.nama);
               return (
                 <TableRow key={j.id}>
                   <TableCell className="font-medium text-xs">{j.nama}</TableCell>
-                  <TableCell><Input data-testid={`jam-masuk-${j.nama}`} type="time" value={rule.jam_masuk || ""} onChange={e => setField(j.nama, "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
-                  <TableCell><Input data-testid={`cutoff-${j.nama}`} type="time" value={rule.batas_cutoff || ""} onChange={e => setField(j.nama, "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
-                  <TableCell><Input data-testid={`jam-pulang-${j.nama}`} type="time" value={rule.jam_pulang || ""} onChange={e => setField(j.nama, "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
+                  <TableCell><Time24Input testid={`jam-masuk-${j.nama}`} value={rule.jam_masuk || ""} onChange={val => setField(j.nama, "jam_masuk", val)} disabled={loading} placeholder="07:30" /></TableCell>
+                  <TableCell><Time24Input testid={`cutoff-${j.nama}`} value={rule.batas_cutoff || ""} onChange={val => setField(j.nama, "batas_cutoff", val)} disabled={loading} placeholder="12:00" /></TableCell>
+                  <TableCell><Time24Input testid={`jam-pulang-${j.nama}`} value={rule.jam_pulang || ""} onChange={val => setField(j.nama, "jam_pulang", val)} disabled={loading} placeholder="15:30" /></TableCell>
                 </TableRow>
               );
             })}

@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useSettings, logoUrl } from "@/context/SettingsContext";
 import { api } from "@/lib/api";
 import AnnouncementBanner from "@/components/AnnouncementBanner";
-import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck } from "@phosphor-icons/react";
+import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +23,7 @@ const navItems = [
   { to: "/rekap", label: "Rekap Gaji", icon: Files, testid: "nav-rekap", roles: ["keuangan", "kabid_sdm", "kabid_keuangan"] },
   { to: "/analytics", label: "Analytics SDM", icon: ChartLine, testid: "nav-analytics", roles: ["kabid_sdm", "kabid_keuangan"], allowAnalytics: true },
   { to: "/pengguna", label: "Pengguna", icon: UserGear, testid: "nav-pengguna", roles: ["kabid_sdm"] },
+  { to: "/aktivitas", label: "Log Aktivitas", icon: ClockCounterClockwise, testid: "nav-aktivitas", roles: ["kabid_sdm"] },
   { to: "/master", label: "Data Master", icon: Gear, testid: "nav-master", roles: ["kabid_sdm"] },
   { to: "/keamanan", label: "Keamanan Akun", icon: ShieldCheck, testid: "nav-keamanan", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
 ];

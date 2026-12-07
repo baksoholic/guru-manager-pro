@@ -22,6 +22,7 @@ import PenilaianPage from "@/pages/PenilaianPage";
 import PresensiPage from "@/pages/PresensiPage";
 import SecurityPage from "@/pages/SecurityPage";
 import CalendarPage from "@/pages/CalendarPage";
+import ActivityLogsPage from "@/pages/ActivityLogsPage";
 import Layout from "@/components/Layout";
 
 function ProtectedRoute({ children, roles, allowAnalytics, allowEmployeeView, allowEmployeeEdit }) {
@@ -60,6 +61,7 @@ function AppRouter() {
         <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm", "kabid_keuangan"]} allowAnalytics><AnalyticsPage /></ProtectedRoute>} />
         <Route path="/master" element={<ProtectedRoute roles={["kabid_sdm"]}><MasterPage /></ProtectedRoute>} />
         <Route path="/pengguna" element={<ProtectedRoute roles={["kabid_sdm"]}><UsersPage /></ProtectedRoute>} />
+        <Route path="/aktivitas" element={<ProtectedRoute roles={["kabid_sdm"]}><ActivityLogsPage /></ProtectedRoute>} />
         <Route path="/keamanan" element={<SecurityPage />} />
         <Route path="/kalender" element={<CalendarPage />} />
       </Route>

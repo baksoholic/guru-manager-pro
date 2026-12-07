@@ -153,8 +153,10 @@ export default function PenilaianPage() {
   const [empPresensi, setEmpPresensi] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [locks, setLocks] = useState([]);
+  const [allItems, setAllItems] = useState([]);
   const [lockControl, setLockControl] = useState({ tahun: curYear, triwulan: initTw });
   const [editingTier1Id, setEditingTier1Id] = useState(null);
+  const [tier1LockedDoc, setTier1LockedDoc] = useState(null);
 
   const isKabidSDM = user?.role === "kabid_sdm";
   const isAdminSDM = ["admin", "kabid_sdm"].includes(user?.role);
@@ -164,48 +166,136 @@ export default function PenilaianPage() {
     return locks.some(l => Number(l.tahun) === Number(yr) && String(l.triwulan).trim().toUpperCase() === tStr);
   };
 
+  const findMatchingAppraisal = (list, pegawaiId, tahunVal, twVal, periodeLabel) => {
+    if (!pegawaiId) return null;
+    const twUpper = String(twVal || "CUSTOM").trim().toUpperCase();
+    return (
+      list.find(x => x.pegawai_id === pegawaiId && x.periode === periodeLabel) ||
+      (twUpper !== "CUSTOM"
+        ? list.find(x => x.pegawai_id === pegawaiId && Number(x.tahun) === Number(tahunVal) && String(x.triwulan || "").toUpperCase() === twUpper)
+        : null) ||
+      null
+    );
+  };
+
+  const applyTier1Match = (pegawaiId, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai, sourceList = allItems, aspekMaster = master) => {
+    const d = getTriwulanDates(nextTw, nextTahun);
+    const m = findMatchingAppraisal(sourceList, pegawaiId, nextTahun, nextTw, nextPeriode);
+    const hasT1 = Boolean(m?.aspek_atasan?.length);
+    if (m && hasT1) {
+      const existingMap = Object.fromEntries((m.aspek_atasan || []).map(a => [a.nama, Number(a.nilai) || 0]));
+      const names = aspekMaster.length ? aspekMaster : (m.aspek_atasan || []).map(a => a.nama);
+      setEditingTier1Id(m.is_locked ? null : m.id);
+      setTier1LockedDoc(m.is_locked ? m : null);
+      setForm({
+        pegawai_id: pegawaiId,
+        tahun: nextTahun,
+        triwulan: nextTw,
+        tanggal_mulai: m.tanggal_mulai || nextMulai || d.start,
+        tanggal_selesai: m.tanggal_selesai || nextSelesai || d.end,
+        periode: m.periode || nextPeriode,
+        aspek: names.map(nama => ({ nama, nilai: existingMap[nama] || 0 })),
+        catatan: m.catatan_atasan || "",
+      });
+    } else {
+      setEditingTier1Id(null);
+      setTier1LockedDoc(m?.is_locked ? m : null);
+      setForm({
+        pegawai_id: pegawaiId,
+        tahun: nextTahun,
+        triwulan: nextTw,
+        tanggal_mulai: nextMulai ?? d.start,
+        tanggal_selesai: nextSelesai ?? d.end,
+        periode: nextPeriode,
+        aspek: aspekMaster.map(nama => ({ nama, nilai: 0 })),
+        catatan: "",
+      });
+    }
+  };
+
+  const applyTier2Match = (pegawaiId, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai, sourceList = allItems, aspekMaster = master) => {
+    const d = getTriwulanDates(nextTw, nextTahun);
+    const m = findMatchingAppraisal(sourceList, pegawaiId, nextTahun, nextTw, nextPeriode);
+    const hasT2 = Boolean(m?.aspek_atasan_tidak_langsung?.length);
+    if (m && hasT2) {
+      const existingMap = Object.fromEntries((m.aspek_atasan_tidak_langsung || []).map(a => [a.nama, Number(a.nilai) || 0]));
+      const names = aspekMaster.length ? aspekMaster : (m.aspek_atasan_tidak_langsung || []).map(a => a.nama);
+      setTier2Form({
+        id: m.id,
+        pegawai_id: pegawaiId,
+        tahun: nextTahun,
+        triwulan: nextTw,
+        tanggal_mulai: m.tanggal_mulai || nextMulai || d.start,
+        tanggal_selesai: m.tanggal_selesai || nextSelesai || d.end,
+        periode: m.periode || nextPeriode,
+        aspek: names.map(nama => ({ nama, nilai: existingMap[nama] || 0 })),
+        catatan: m.catatan_atasan_tidak_langsung || "",
+        presensi_ringkas: m.presensi_ringkas || null,
+        isEditingExisting: true,
+        isLocked: Boolean(m.is_locked),
+      });
+    } else {
+      setTier2Form({
+        id: m?.id || null,
+        pegawai_id: pegawaiId,
+        tahun: nextTahun,
+        triwulan: nextTw,
+        tanggal_mulai: m?.tanggal_mulai || nextMulai || d.start,
+        tanggal_selesai: m?.tanggal_selesai || nextSelesai || d.end,
+        periode: m?.periode || nextPeriode,
+        aspek: aspekMaster.map(nama => ({ nama, nilai: 0 })),
+        catatan: "",
+        presensi_ringkas: m?.presensi_ringkas || null,
+        isEditingExisting: false,
+        isLocked: Boolean(m?.is_locked),
+      });
+    }
+  };
+
   const updatePeriodSelection = (nextTahun, nextTw) => {
     const d = getTriwulanDates(nextTw, nextTahun);
-    setForm((f) => ({
-      ...f,
-      tahun: nextTahun,
-      triwulan: nextTw,
-      tanggal_mulai: nextTw === "CUSTOM" ? f.tanggal_mulai : d.start,
-      tanggal_selesai: nextTw === "CUSTOM" ? f.tanggal_selesai : d.end,
-      periode: nextTw === "CUSTOM" ? `${nextTahun} (Kustom)` : d.label,
-    }));
+    const nextPeriode = nextTw === "CUSTOM" ? `${nextTahun} (Kustom)` : d.label;
+    const nextMulai = nextTw === "CUSTOM" ? form.tanggal_mulai : d.start;
+    const nextSelesai = nextTw === "CUSTOM" ? form.tanggal_selesai : d.end;
+    applyTier1Match(form.pegawai_id, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai);
   };
 
   const updateTier2PeriodSelection = (nextTahun, nextTw) => {
     const d = getTriwulanDates(nextTw, nextTahun);
-    setTier2Form((f) => ({
-      ...f,
-      id: null,
-      tahun: nextTahun,
-      triwulan: nextTw,
-      tanggal_mulai: nextTw === "CUSTOM" ? f.tanggal_mulai : d.start,
-      tanggal_selesai: nextTw === "CUSTOM" ? f.tanggal_selesai : d.end,
-      periode: nextTw === "CUSTOM" ? `${nextTahun} (Kustom)` : d.label,
-    }));
+    const nextPeriode = nextTw === "CUSTOM" ? `${nextTahun} (Kustom)` : d.label;
+    const nextMulai = nextTw === "CUSTOM" ? tier2Form.tanggal_mulai : d.start;
+    const nextSelesai = nextTw === "CUSTOM" ? tier2Form.tanggal_selesai : d.end;
+    applyTier2Match(tier2Form.pegawai_id, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai);
   };
 
   const load = async () => {
     const params = {};
     if (filterTw !== "ALL") params.triwulan = filterTw;
     if (filterTahun !== "ALL") params.tahun = Number(filterTahun);
-    const [p, e, lk] = await Promise.all([
+    const [p, pAll, e, lk] = await Promise.all([
       api.get("/penilaian", { params }),
+      (filterTw !== "ALL" || filterTahun !== "ALL") ? api.get("/penilaian") : Promise.resolve(null),
       api.get("/penilaian/targets").catch(() => ({ data: [] })),
       api.get("/penilaian/locks").catch(() => ({ data: [] })),
     ]);
-    setItems(p.data);
+    const allList = pAll ? (pAll.data || []) : (p.data || []);
+    setItems(p.data || []);
+    setAllItems(allList);
     setEmployees(e.data || []);
     setLocks(lk.data || []);
     const { data: st } = await api.get("/settings");
     const aspekNames = st.aspek_penilaian || [];
     setMaster(aspekNames);
-    setForm(f => ({ ...f, aspek: editingTier1Id ? f.aspek : aspekNames.map(nama => ({ nama, nilai: 0 })) }));
-    setTier2Form(f => ({ ...f, aspek: f.id ? f.aspek : aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+    if (form.pegawai_id) {
+      applyTier1Match(form.pegawai_id, form.tahun, form.triwulan, form.periode, form.tanggal_mulai, form.tanggal_selesai, allList, aspekNames);
+    } else {
+      setForm(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+    }
+    if (tier2Form.pegawai_id) {
+      applyTier2Match(tier2Form.pegawai_id, tier2Form.tahun, tier2Form.triwulan, tier2Form.periode, tier2Form.tanggal_mulai, tier2Form.tanggal_selesai, allList, aspekNames);
+    } else {
+      setTier2Form(f => ({ ...f, aspek: aspekNames.map(nama => ({ nama, nilai: 0 })) }));
+    }
     setReloadKey(k => k + 1);
   };
 
@@ -574,23 +664,31 @@ export default function PenilaianPage() {
       )}
 
       {(isKabidSDM || ratees.length > 0 || editingTier1Id) && (
-        <Card id="penilaian-tier1-card" className={`rounded-sm border shadow-none bg-white p-6 mb-6 ${editingTier1Id ? "border-[#047857] bg-emerald-50/30" : "border-[#E4E4E7]"}`}>
+        <Card id="penilaian-tier1-card" className={`rounded-sm border shadow-none bg-white p-6 mb-6 ${editingTier1Id ? "border-[#047857] bg-emerald-50/30" : tier1LockedDoc ? "border-red-300 bg-red-50/20" : "border-[#E4E4E7]"}`}>
           <div className="flex items-center justify-between gap-2 flex-wrap mb-4">
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">
               {editingTier1Id
                 ? `Edit Nilai Tier 1 — ${form.periode}`
                 : `Penilaian Reguler Baru ${isKabidSDM ? "(Kabid SDM — Bawahan Langsung & Pegawai)" : "(sebagai Atasan Langsung)"}`}
             </p>
-            {isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id && (
+            {(tier1LockedDoc || isPeriodLocked(form.tahun, form.triwulan)) && (
               <Badge variant="outline" className="rounded-sm text-[10px] font-mono border-red-300 bg-red-50 text-[#DC2626]">
-                <Lock size={11} weight="bold" className="mr-1" /> Periode Dikunci Kabid SDM
+                <Lock size={11} weight="bold" className="mr-1" /> Penilaian Dikunci Kabid SDM
               </Badge>
             )}
           </div>
+          {editingTier1Id && !tier1LockedDoc && (
+            <div className="mb-4 p-2.5 rounded-sm border border-emerald-300 bg-emerald-50/80 text-xs text-emerald-900 font-mono">
+              Menampilkan penilaian Tier 1 terdahulu untuk periode <strong>{form.periode}</strong>. Anda dapat langsung mengubah nilai lalu klik <strong>Simpan Perubahan Tier 1</strong>.
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
             <div className="md:col-span-2">
               <Label className="text-xs mb-1.5 block">Pegawai</Label>
-              <Select value={form.pegawai_id} disabled={Boolean(editingTier1Id)} onValueChange={v => setForm({ ...form, pegawai_id: v })}>
+              <Select
+                value={form.pegawai_id}
+                onValueChange={v => applyTier1Match(v, form.tahun, form.triwulan, form.periode, form.tanggal_mulai, form.tanggal_selesai)}
+              >
                 <SelectTrigger data-testid="p-pegawai" className="rounded-sm h-9">
                   <SelectValue placeholder="Pilih pegawai" />
                 </SelectTrigger>
@@ -692,6 +790,7 @@ export default function PenilaianPage() {
                     min={1}
                     max={10}
                     step="0.5"
+                    disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)}
                     value={a.nilai || ""}
                     onChange={e => setAspek(i, "nilai", e.target.value)}
                     className="rounded-sm h-9 font-mono text-center"
@@ -704,7 +803,7 @@ export default function PenilaianPage() {
           })}
           <div className="mb-3">
             <Label className="text-xs mb-1.5 block">Catatan</Label>
-            <Textarea rows={2} value={form.catatan} onChange={e => setForm({ ...form, catatan: e.target.value })} className="rounded-sm" />
+            <Textarea rows={2} disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)} value={form.catatan} onChange={e => setForm({ ...form, catatan: e.target.value })} className="rounded-sm" />
           </div>
           <div className="flex items-center justify-between pt-3 border-t border-slate-100">
             <p className="text-sm">
@@ -717,6 +816,7 @@ export default function PenilaianPage() {
                   variant="ghost"
                   onClick={() => {
                     setEditingTier1Id(null);
+                    setTier1LockedDoc(null);
                     const resetTw = defaultTriwulan();
                     const resetDates = getTriwulanDates(resetTw, curYear);
                     setForm({
@@ -734,7 +834,7 @@ export default function PenilaianPage() {
                   Batal Edit
                 </Button>
               )}
-              <Button data-testid="p-submit" onClick={submit} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
+              <Button data-testid="p-submit" onClick={submit} disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
                 <FloppyDisk size={14} weight="bold" className="mr-2" /> {editingTier1Id ? "Simpan Perubahan Tier 1" : "Simpan Penilaian"}
               </Button>
             </div>
@@ -757,25 +857,22 @@ export default function PenilaianPage() {
               <Label className="text-xs mb-1.5 block">Pegawai (Target Penilai Tier 2)</Label>
               <Select
                 value={tier2Form.pegawai_id}
-                onValueChange={v => {
-                  const matched = items.find(x => x.pegawai_id === v && x.periode === tier2Form.periode && x.can_tier2);
-                  setTier2Form(f => ({
-                    ...f,
-                    id: matched?.id || null,
-                    pegawai_id: v,
-                    presensi_ringkas: matched?.presensi_ringkas || null,
-                  }));
-                }}
+                onValueChange={v => applyTier2Match(v, tier2Form.tahun, tier2Form.triwulan, tier2Form.periode, tier2Form.tanggal_mulai, tier2Form.tanggal_selesai)}
               >
                 <SelectTrigger data-testid="tier2-pegawai" className="rounded-sm h-9 bg-white">
                   <SelectValue placeholder="Pilih pegawai untuk dinilai Tier 2" />
                 </SelectTrigger>
                 <SelectContent>
                   {tier2Targets.map(e => {
-                    const pendingRow = items.find(x => x.pegawai_id === e.id && x.periode === tier2Form.periode && x.can_tier2);
+                    const existingRow = findMatchingAppraisal(allItems, e.id, tier2Form.tahun, tier2Form.triwulan, tier2Form.periode);
+                    const tag = existingRow?.aspek_atasan_tidak_langsung?.length
+                      ? " • Sudah Dinilai Tier 2"
+                      : existingRow?.can_tier2
+                      ? " • Tier 1 Selesai"
+                      : "";
                     return (
                       <SelectItem key={e.id} value={e.id}>
-                        {e.nama} — {e.jabatan} ({e.unit}){pendingRow ? " • Tier 1 Selesai" : ""}
+                        {e.nama} — {e.jabatan} ({e.unit}){tag}
                       </SelectItem>
                     );
                   })}
@@ -832,6 +929,16 @@ export default function PenilaianPage() {
             </div>
           </div>
 
+          {tier2Form.isLocked && (
+            <div className="mb-4 p-2.5 rounded-sm border border-red-300 bg-red-50 text-xs text-[#DC2626] font-mono flex items-center gap-2">
+              <Lock size={14} weight="bold" /> Penilaian Tier 2 periode ini sudah dikunci oleh Kabid SDM dan tidak dapat diubah.
+            </div>
+          )}
+          {tier2Form.isEditingExisting && !tier2Form.isLocked && (
+            <div className="mb-4 p-2.5 rounded-sm border border-sky-300 bg-white text-xs text-sky-900 font-mono">
+              Menampilkan nilai Tier 2 terdahulu (<strong>{tier2Form.periode}</strong>) — Anda dapat mengedit dan menyimpan perubahan.
+            </div>
+          )}
           {selectedTier2Row && (
             <div className="mb-4 p-2.5 rounded-sm border border-sky-200 bg-white/90 flex flex-wrap items-center gap-4 text-xs text-slate-700">
               <span className="font-semibold text-sky-900">
@@ -892,8 +999,8 @@ export default function PenilaianPage() {
                   Reset
                 </Button>
               )}
-              <Button data-testid="tier2-submit" onClick={submitTier2} className="rounded-sm bg-[#0EA5E9] hover:bg-[#0284c7] text-white">
-                <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Penilaian Tier 2
+              <Button data-testid="tier2-submit" onClick={submitTier2} disabled={Boolean(tier2Form.isLocked)} className="rounded-sm bg-[#0EA5E9] hover:bg-[#0284c7] text-white">
+                <FloppyDisk size={14} weight="bold" className="mr-2" /> {tier2Form.isEditingExisting ? "Simpan Perubahan Tier 2" : "Simpan Penilaian Tier 2"}
               </Button>
             </div>
           </div>

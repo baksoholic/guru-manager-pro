@@ -777,6 +777,16 @@ async def create_session(request: Request, response: Response):
         max_age=7 * 24 * 3600, httponly=True, secure=is_request_secure(request), samesite="lax", path="/"
     )
     user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if user_doc:
+        await _record_activity_log(
+            user_doc=user_doc,
+            category="auth",
+            method="POST",
+            path="/api/auth/session",
+            summary="Login via Google OAuth",
+            status_code=200,
+            ip=_client_ip(request),
+        )
     return await _enrich_user_dict(_sanitize_user(user_doc))
 
 
@@ -814,6 +824,15 @@ async def _issue_login_session(u: dict, request: Request, response: Response) ->
     })
     response.set_cookie(key="session_token", value=token, max_age=7 * 24 * 3600,
                         httponly=True, secure=is_request_secure(request), samesite="lax", path="/")
+    await _record_activity_log(
+        user_doc=u,
+        category="auth",
+        method="POST",
+        path="/api/auth/login",
+        summary=f"Login ke aplikasi ({u.get('email', '')})",
+        status_code=200,
+        ip=_client_ip(request),
+    )
     return await _enrich_user_dict(_sanitize_user(u))
 
 
@@ -3923,6 +3942,8 @@ async def startup():
     except Exception as e:
         logger.warning(f"Storage init failed: {e}")
     await db.login_attempts.create_index("identifier")
+    await db.activity_logs.create_index([("timestamp", -1)])
+    await db.activity_logs.create_index([("user_id", 1), ("timestamp", -1)])
     await seed_initial_admin()
     await seed_demo_accounts()
     if not await db.jabatans.find_one({"nama": "Staff TU Unit"}):
@@ -6252,21 +6273,25 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     if (tahun, eff_tw) in locked_periods:
         raise HTTPException(status_code=403, detail=f"Masa penilaian {periode} sudah dikunci oleh Kabid SDM")
 
-    existing_t2 = await db.penilaian.find_one(
-        {"pegawai_id": pegawai_id, "periode": periode, "status": "menunggu_tier_1"},
+    existing_any = await db.penilaian.find_one(
+        {"pegawai_id": pegawai_id, "periode": periode},
         {"_id": 0},
     )
-    if existing_t2:
-        if _is_penilaian_locked(existing_t2, locked_periods):
+    if existing_any:
+        if _is_penilaian_locked(existing_any, locked_periods):
             raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM")
         merged_doc = {
-            **existing_t2,
+            **existing_any,
+            "tahun": tahun,
+            "triwulan": triwulan or existing_any.get("triwulan") or "CUSTOM",
+            "tanggal_mulai": t_mulai or existing_any.get("tanggal_mulai", ""),
+            "tanggal_selesai": t_selesai or existing_any.get("tanggal_selesai", ""),
             "aspek_atasan": aspek,
             "catatan_atasan": body.get("catatan", ""),
-            "atasan_by": user.user_id,
-            "atasan_name": user.name,
+            "atasan_by": existing_any.get("atasan_by") or user.user_id,
+            "atasan_name": existing_any.get("atasan_name") or user.name,
             "atasan_at": datetime.now(timezone.utc).isoformat(),
-            "status": "selesai" if existing_t2.get("aspek_atasan_tidak_langsung") else "penilaian_1_selesai",
+            "status": "selesai" if existing_any.get("aspek_atasan_tidak_langsung") else "penilaian_1_selesai",
         }
         if is_kabid and disiplin_val > 0:
             merged_doc["nilai_disiplin_kabid"] = disiplin_val
@@ -6275,7 +6300,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
             merged_doc["disiplin_name"] = user.name
             merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
         merged_doc.update(_compute_penilaian_scores(merged_doc))
-        await db.penilaian.update_one({"id": existing_t2["id"]}, {"$set": merged_doc})
+        await db.penilaian.update_one({"id": existing_any["id"]}, {"$set": merged_doc})
         return merged_doc
 
     doc = {
@@ -7218,4 +7243,257 @@ async def run_backup_now(background: BackgroundTasks, user: UserOut = Depends(re
 
 
 
+# ==================== USER ACTIVITY LOGS (KABID SDM) ====================
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
+def _describe_activity(method: str, path: str) -> tuple[str, str]:
+    p = path.lower()
+    verb = {"POST": "Menambah/memproses", "PUT": "Memperbarui", "PATCH": "Mengubah", "DELETE": "Menghapus"}.get(method, method)
+    if "/auth/logout" in p:
+        return "auth", "Logout dari aplikasi"
+    if "/auth/login" in p or "/auth/google" in p or "/auth/session" in p:
+        return "auth", "Login ke aplikasi"
+    if "/auth/" in p or "/2fa" in p:
+        return "auth", f"{verb} keamanan akun / autentikasi"
+    if "/employees" in p:
+        if "/resign" in p:
+            return "pegawai", "Memproses resign pegawai"
+        if "/activate" in p:
+            return "pegawai", "Mengaktifkan kembali pegawai"
+        if "/bulk-status" in p:
+            return "pegawai", "Mengubah status kepegawaian massal"
+        if "/import" in p:
+            return "pegawai", "Mengimport data pegawai"
+        if "/photo" in p:
+            return "pegawai", "Mengunggah foto pegawai"
+        return "pegawai", f"{verb} data pegawai"
+    if "/gaji" in p:
+        if "/approve" in p or "/bulk-approve" in p:
+            return "gaji", "Menyetujui slip gaji"
+        if "/unapprove" in p:
+            return "gaji", "Membatalkan persetujuan slip gaji"
+        if "/bulk" in p:
+            return "gaji", "Generate gaji/bonus massal"
+        if "/email" in p:
+            return "gaji", "Mengirim email slip gaji"
+        if "/periode" in p:
+            return "gaji", "Mengatur periode penggajian"
+        return "gaji", f"{verb} data slip gaji / komponen"
+    if "/presensi" in p:
+        if "/fingerspot/sync" in p:
+            return "presensi", "Sinkronisasi Push Server Fingerspot"
+        if "/fingerspot/ack-stuck" in p:
+            return "presensi", "Melewati & ACK antrean macet Fingerspot"
+        if "/fingerspot/reprocess" in p:
+            return "presensi", "Memproses ulang log Fingerspot"
+        if "/fingerspot/config" in p:
+            return "presensi", "Mengubah konfigurasi Push Server Fingerspot"
+        if "/aturan" in p or "/jam-masuk" in p:
+            return "presensi", "Menyimpan aturan jam masuk / pulang jabatan"
+        if "/import" in p:
+            return "presensi", "Mengimport file presensi"
+        if "/pins" in p:
+            return "presensi", "Mengubah pemetaan PIN presensi"
+        return "presensi", f"{verb} data presensi"
+    if "/penilaian" in p or "/kegiatan-yayasan" in p:
+        if "/kegiatan-yayasan" in p and "/kehadiran" in p:
+            return "penilaian", "Menyimpan checklist kehadiran kegiatan Yayasan"
+        if "/kegiatan-yayasan" in p:
+            return "penilaian", f"{verb} kegiatan Yayasan"
+        if "/locks" in p or "/lock" in p:
+            return "penilaian", "Mengubah status kunci masa penilaian"
+        if "/atasan-tidak-langsung" in p or "/tier2" in p:
+            return "penilaian", "Menyimpan/mengedit penilaian Tier 2"
+        if "/disiplin-kabid" in p:
+            return "penilaian", "Menyimpan nilai kedisiplinan Kabid SDM"
+        if "/atasan" in p:
+            return "penilaian", "Mengedit nilai penilaian Tier 1"
+        return "penilaian", f"{verb} penilaian kinerja pegawai"
+    if "/cuti" in p:
+        return "cuti", f"{verb} pengajuan/aturan cuti"
+    if "/users" in p:
+        return "pengguna", f"{verb} akun pengguna / role"
+    if "/master" in p or "/settings" in p or "/penilaian-aspek" in p or "/gaji-presets" in p:
+        return "master", f"{verb} data master / pengaturan sistem"
+    if "/announcements" in p:
+        return "pengumuman", f"{verb} pengumuman"
+    if "/calendar" in p:
+        return "kalender", f"{verb} agenda kalender"
+    if "/backups" in p:
+        return "backup", "Menjalankan/mengelola backup data"
+    return "lainnya", f"{verb} ({path})"
+
+
+async def _record_activity_log(
+    user_doc: dict,
+    category: str,
+    method: str,
+    path: str,
+    summary: str,
+    status_code: int = 200,
+    ip: str = "",
+) -> None:
+    try:
+        doc = {
+            "id": str(uuid.uuid4()),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "user_id": user_doc.get("user_id") or "",
+            "user_name": user_doc.get("name") or "-",
+            "user_email": user_doc.get("email") or "-",
+            "user_role": user_doc.get("role") or "-",
+            "category": category,
+            "method": method,
+            "path": path,
+            "summary": summary,
+            "status_code": int(status_code or 200),
+            "ip": ip or "",
+        }
+        await db.activity_logs.insert_one(doc)
+    except Exception as ex:
+        logger.warning(f"Failed recording activity log: {ex}")
+
+
+async def _resolve_user_doc_for_audit(request: Request) -> Optional[dict]:
+    token = request.cookies.get("session_token")
+    auth_hdr = request.headers.get("authorization") or ""
+    if not token and auth_hdr.startswith("Bearer "):
+        token = auth_hdr.split(" ", 1)[1]
+    if not token:
+        return None
+    sess = await db.user_sessions.find_one({"session_token": token}, {"_id": 0, "user_id": 1})
+    if not sess:
+        return None
+    return await db.users.find_one({"user_id": sess["user_id"]}, {"_id": 0, "user_id": 1, "name": 1, "email": 1, "role": 1})
+
+
+@api_router.get("/activity-logs")
+async def list_activity_logs(
+    user_id: Optional[str] = None,
+    role: Optional[str] = None,
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    limit: int = Query(150, ge=1, le=500),
+    user: UserOut = Depends(require_superadmin),
+):
+    flt: dict = {}
+    if user_id and user_id != "all":
+        flt["user_id"] = user_id
+    if role and role != "all":
+        flt["user_role"] = role
+    if category and category != "all":
+        flt["category"] = category
+    if date_from:
+        flt.setdefault("timestamp", {})["$gte"] = f"{date_from.strip()}T00:00:00"
+    if date_to:
+        flt.setdefault("timestamp", {})["$lte"] = f"{date_to.strip()}T23:59:59.999999+99:99"
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        flt["$or"] = [
+            {"user_name": rx},
+            {"user_email": rx},
+            {"summary": rx},
+            {"path": rx},
+            {"category": rx},
+        ]
+    total = await db.activity_logs.count_documents(flt)
+    items = await db.activity_logs.find(flt, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
+    today_wib = datetime.now(timezone(timedelta(hours=7))).date().isoformat()
+    today_count = await db.activity_logs.count_documents({"timestamp": {"$gte": f"{today_wib}T00:00:00"}})
+    users_list = await db.users.find({}, {"_id": 0, "user_id": 1, "name": 1, "email": 1, "role": 1}).sort("name", 1).to_list(1000)
+    return {"total": total, "today_count": today_count, "items": items, "users": users_list}
+
+
+@api_router.get("/activity-logs/export")
+async def export_activity_logs(
+    user_id: Optional[str] = None,
+    role: Optional[str] = None,
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user: UserOut = Depends(require_superadmin),
+):
+    flt: dict = {}
+    if user_id and user_id != "all":
+        flt["user_id"] = user_id
+    if role and role != "all":
+        flt["user_role"] = role
+    if category and category != "all":
+        flt["category"] = category
+    if date_from:
+        flt.setdefault("timestamp", {})["$gte"] = f"{date_from.strip()}T00:00:00"
+    if date_to:
+        flt.setdefault("timestamp", {})["$lte"] = f"{date_to.strip()}T23:59:59.999999+99:99"
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        flt["$or"] = [{"user_name": rx}, {"user_email": rx}, {"summary": rx}, {"path": rx}]
+    items = await db.activity_logs.find(flt, {"_id": 0}).sort("timestamp", -1).limit(2000).to_list(2000)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Log Aktivitas User"
+    headers = ["Waktu (UTC)", "Nama User", "Email", "Role", "Kategori", "Ringkasan Aktivitas", "Method", "Endpoint", "Status", "IP"]
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="047857")
+    for it in items:
+        ws.append([
+            it.get("timestamp", ""),
+            it.get("user_name", ""),
+            it.get("user_email", ""),
+            it.get("user_role", ""),
+            it.get("category", ""),
+            it.get("summary", ""),
+            it.get("method", ""),
+            it.get("path", ""),
+            it.get("status_code", 200),
+            it.get("ip", ""),
+        ])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=log_aktivitas_user.xlsx"},
+    )
+
+
 app.include_router(api_router)
+
+
+@app.middleware("http")
+async def activity_audit_middleware(request: Request, call_next):
+    method = request.method.upper()
+    path = request.url.path or ""
+    track = (
+        method in ("POST", "PUT", "PATCH", "DELETE")
+        and path.startswith("/api/")
+        and not path.endswith("/webhook")
+        and "/auth/login" not in path
+        and "/auth/google" not in path
+        and "/auth/session" not in path
+    )
+    pre_user = await _resolve_user_doc_for_audit(request) if track else None
+    response = await call_next(request)
+    if track and response.status_code < 500:
+        audit_user = pre_user or (await _resolve_user_doc_for_audit(request) if "/auth/logout" not in path else None)
+        if audit_user:
+            cat, summary = _describe_activity(method, path)
+            await _record_activity_log(
+                user_doc=audit_user,
+                category=cat,
+                method=method,
+                path=path,
+                summary=summary,
+                status_code=response.status_code,
+                ip=_client_ip(request),
+            )
+    return response
