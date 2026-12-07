@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, BACKEND_URL } from "@/lib/api";
+import { useSettings } from "@/context/SettingsContext";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,40 +92,96 @@ function RekapTerlambatCard({ bulan }) {
 }
 
 function JamMasukCard() {
+  const { refresh: refreshSettings } = useSettings();
   const [jabatans, setJabatans] = useState([]);
   const [aturan, setAturan] = useState({});
-  useEffect(() => {
-    Promise.all([api.get("/master/jabatans"), api.get("/settings")]).then(([j, s]) => {
-      setJabatans(j.data || []);
-      const jm = s.data?.jam_masuk_jabatan || {};
-      const atr = s.data?.aturan_presensi_jabatan || {};
-      const merged = { ...atr };
-      Object.entries(jm).forEach(([k, v]) => {
-        if (!merged[k]) merged[k] = { jam_masuk: v };
-        else if (!merged[k].jam_masuk) merged[k] = { ...merged[k], jam_masuk: v };
-      });
-      setAturan(merged);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const normalizeKey = (k) => String(k || "").trim();
+
+  const mergeAturanData = (jm = {}, atr = {}) => {
+    const merged = {};
+    Object.entries(atr || {}).forEach(([k, v]) => {
+      const nk = normalizeKey(k);
+      if (nk && v && typeof v === "object") merged[nk] = { ...v };
     });
+    Object.entries(jm || {}).forEach(([k, v]) => {
+      const nk = normalizeKey(k);
+      if (!nk || !v) return;
+      if (!merged[nk]) merged[nk] = { jam_masuk: v };
+      else if (!merged[nk].jam_masuk) merged[nk] = { ...merged[nk], jam_masuk: v };
+    });
+    return merged;
+  };
+
+  const loadAturan = async () => {
+    setLoading(true);
+    try {
+      const [j, a] = await Promise.all([
+        api.get("/master/jabatans", { params: { _t: Date.now() } }),
+        api.get("/presensi-aturan", { params: { _t: Date.now() } }),
+      ]);
+      setJabatans(j.data || []);
+      setAturan(mergeAturanData(a.data?.jam_masuk_jabatan, a.data?.aturan_presensi_jabatan));
+    } catch (e) {
+      err(e, "Gagal memuat aturan jam masuk");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAturan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const getRule = (jab) => {
+    const nk = normalizeKey(jab);
+    if (aturan[nk]) return aturan[nk];
+    const found = Object.entries(aturan).find(([k]) => normalizeKey(k).toLowerCase() === nk.toLowerCase());
+    return found ? found[1] : {};
+  };
+
   const setField = (jab, field, val) => {
+    const nk = normalizeKey(jab);
     setAturan((prev) => ({
       ...prev,
-      [jab]: { ...(prev[jab] || {}), [field]: val },
+      [nk]: { ...(prev[nk] || {}), [field]: val },
     }));
   };
+
   const save = async () => {
+    setSaving(true);
     try {
       const jamMasukMap = {};
+      const cleanedAturan = {};
       Object.entries(aturan).forEach(([k, v]) => {
-        if (k !== "__default__" && v?.jam_masuk) jamMasukMap[k] = v.jam_masuk;
+        const nk = normalizeKey(k);
+        if (!nk || !v || typeof v !== "object") return;
+        const row = {};
+        if (v.jam_masuk) row.jam_masuk = String(v.jam_masuk).slice(0, 5);
+        if (v.batas_cutoff) row.batas_cutoff = String(v.batas_cutoff).slice(0, 5);
+        if (v.jam_pulang) row.jam_pulang = String(v.jam_pulang).slice(0, 5);
+        if (Object.keys(row).length > 0) {
+          cleanedAturan[nk] = row;
+          if (nk !== "__default__" && row.jam_masuk) jamMasukMap[nk] = row.jam_masuk;
+        }
       });
-      await api.put("/presensi-aturan", {
+      const { data } = await api.put("/presensi-aturan", {
         jam_masuk_jabatan: jamMasukMap,
-        aturan_presensi_jabatan: aturan,
+        aturan_presensi_jabatan: cleanedAturan,
       });
+      setAturan(mergeAturanData(data?.jam_masuk_jabatan, data?.aturan_presensi_jabatan));
+      refreshSettings?.();
       toast.success("Aturan jam masuk, batas tengah hari & jam pulang per jabatan tersimpan");
-    } catch (e) { err(e, "Gagal menyimpan"); }
+    } catch (e) {
+      err(e, "Gagal menyimpan");
+    } finally {
+      setSaving(false);
+    }
   };
+
   return (
     <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6" data-testid="jam-masuk-card">
       <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Aturan Jam Masuk, Batas Cutoff & Jam Pulang per Jabatan</p>
@@ -144,22 +201,28 @@ function JamMasukCard() {
           <TableBody>
             <TableRow>
               <TableCell className="font-medium text-xs text-[#047857]">Default Umum (Fallback)</TableCell>
-              <TableCell><Input type="time" value={aturan.__default__?.jam_masuk || ""} onChange={e => setField("__default__", "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
-              <TableCell><Input type="time" value={aturan.__default__?.batas_cutoff || ""} onChange={e => setField("__default__", "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
-              <TableCell><Input type="time" value={aturan.__default__?.jam_pulang || ""} onChange={e => setField("__default__", "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
+              <TableCell><Input type="time" value={getRule("__default__").jam_masuk || ""} onChange={e => setField("__default__", "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
+              <TableCell><Input type="time" value={getRule("__default__").batas_cutoff || ""} onChange={e => setField("__default__", "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
+              <TableCell><Input type="time" value={getRule("__default__").jam_pulang || ""} onChange={e => setField("__default__", "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
             </TableRow>
-            {jabatans.map(j => (
-              <TableRow key={j.id}>
-                <TableCell className="font-medium text-xs">{j.nama}</TableCell>
-                <TableCell><Input data-testid={`jam-masuk-${j.nama}`} type="time" value={aturan[j.nama]?.jam_masuk || ""} onChange={e => setField(j.nama, "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
-                <TableCell><Input data-testid={`cutoff-${j.nama}`} type="time" value={aturan[j.nama]?.batas_cutoff || ""} onChange={e => setField(j.nama, "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
-                <TableCell><Input data-testid={`jam-pulang-${j.nama}`} type="time" value={aturan[j.nama]?.jam_pulang || ""} onChange={e => setField(j.nama, "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" /></TableCell>
-              </TableRow>
-            ))}
+            {jabatans.map(j => {
+              const rule = getRule(j.nama);
+              return (
+                <TableRow key={j.id}>
+                  <TableCell className="font-medium text-xs">{j.nama}</TableCell>
+                  <TableCell><Input data-testid={`jam-masuk-${j.nama}`} type="time" value={rule.jam_masuk || ""} onChange={e => setField(j.nama, "jam_masuk", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
+                  <TableCell><Input data-testid={`cutoff-${j.nama}`} type="time" value={rule.batas_cutoff || ""} onChange={e => setField(j.nama, "batas_cutoff", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
+                  <TableCell><Input data-testid={`jam-pulang-${j.nama}`} type="time" value={rule.jam_pulang || ""} onChange={e => setField(j.nama, "jam_pulang", e.target.value)} className="rounded-sm h-9 font-mono" disabled={loading} /></TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </div>
-      <Button data-testid="jam-masuk-save" onClick={save} variant="outline" className="rounded-sm h-10 mt-4"><FloppyDisk size={14} weight="bold" className="mr-2" />Simpan Aturan Jam</Button>
+      <Button data-testid="jam-masuk-save" onClick={save} disabled={saving || loading} variant="outline" className="rounded-sm h-10 mt-4">
+        <FloppyDisk size={14} weight="bold" className="mr-2" />
+        {saving ? "Menyimpan..." : "Simpan Aturan Jam"}
+      </Button>
     </Card>
   );
 }

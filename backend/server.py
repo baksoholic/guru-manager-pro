@@ -2051,7 +2051,8 @@ DEFAULT_LOGIN_HEADLINE = "Kelola data pegawai institusi Anda dengan presisi."
 DEFAULT_LOGIN_DESCRIPTION = "Sistem informasi manajemen kepegawaian terintegrasi: data pribadi, presensi biometric, penilaian kinerja, dan penggajian."
 
 @api_router.get("/settings")
-async def get_settings(user: UserOut = Depends(current_user)):
+async def get_settings(response: Response, user: UserOut = Depends(current_user)):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     s = await db.settings.find_one({"_id": "app"}) or {}
     s.pop("_id", None)
     smtp_pass = s.get("smtp_pass") or ""
@@ -2206,14 +2207,48 @@ async def put_aspek(body: dict, user: UserOut = Depends(require_superadmin)):
     return {"aspek_penilaian": names}
 
 
+def _normalize_hhmm_or_raise(val: str, label: str) -> str:
+    clean = str(val or "").strip()
+    if not clean:
+        return ""
+    parsed = _jam(clean)
+    if not parsed:
+        raise HTTPException(status_code=400, detail=f"Format {label} harus HH:MM (contoh: 07:30)")
+    return parsed
+
+
+@api_router.get("/presensi-aturan")
+async def get_aturan_presensi(response: Response, user: UserOut = Depends(current_user)):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    s = await db.settings.find_one({"_id": "app"}) or {}
+    jm = s.get("jam_masuk_jabatan") or {}
+    atr = s.get("aturan_presensi_jabatan") or {}
+    merged = {}
+    for k, v in atr.items():
+        if isinstance(v, dict):
+            key = str(k).strip()
+            if key:
+                merged[key] = {
+                    fld: _jam(str(v.get(fld) or ""))
+                    for fld in ("jam_masuk", "batas_cutoff", "jam_pulang")
+                    if _jam(str(v.get(fld) or ""))
+                }
+    for k, v in jm.items():
+        key = str(k).strip()
+        val = _jam(str(v or ""))
+        if key and val:
+            merged.setdefault(key, {})
+            if not merged[key].get("jam_masuk"):
+                merged[key]["jam_masuk"] = val
+    return {"jam_masuk_jabatan": jm, "aturan_presensi_jabatan": merged}
+
+
 @api_router.put("/presensi-jam-masuk")
 async def put_jam_masuk(body: dict, user: UserOut = Depends(require_approver)):
     out = {}
     for jab, raw in (body.get("jam_masuk_jabatan") or {}).items():
-        v = str(raw or "").strip()
+        v = _normalize_hhmm_or_raise(raw, "jam")
         if v:
-            if not re.match(r"^\d{2}:\d{2}$", v):
-                raise HTTPException(status_code=400, detail="Format jam harus HH:MM")
             out[str(jab).strip()] = v
     await db.settings.update_one({"_id": "app"}, {"$set": {"jam_masuk_jabatan": out}}, upsert=True)
     return {"jam_masuk_jabatan": out}
@@ -2224,10 +2259,8 @@ async def put_aturan_presensi(body: dict, user: UserOut = Depends(require_approv
     jm_out = {}
     aturan_out = {}
     for jab, raw in (body.get("jam_masuk_jabatan") or {}).items():
-        v = str(raw or "").strip()
+        v = _normalize_hhmm_or_raise(raw, "jam masuk")
         if v:
-            if not re.match(r"^\d{2}:\d{2}$", v):
-                raise HTTPException(status_code=400, detail="Format jam masuk harus HH:MM")
             jm_out[str(jab).strip()] = v
     for jab, cfg in (body.get("aturan_presensi_jabatan") or {}).items():
         if not isinstance(cfg, dict):
@@ -2237,10 +2270,8 @@ async def put_aturan_presensi(body: dict, user: UserOut = Depends(require_approv
             continue
         cleaned = {}
         for fld in ("jam_masuk", "batas_cutoff", "jam_pulang"):
-            val = str(cfg.get(fld) or "").strip()
+            val = _normalize_hhmm_or_raise(cfg.get(fld) or "", fld)
             if val:
-                if not re.match(r"^\d{2}:\d{2}$", val):
-                    raise HTTPException(status_code=400, detail=f"Format {fld} harus HH:MM")
                 cleaned[fld] = val
         if cleaned:
             aturan_out[k] = cleaned
@@ -2251,7 +2282,11 @@ async def put_aturan_presensi(body: dict, user: UserOut = Depends(require_approv
         {"$set": {"jam_masuk_jabatan": jm_out, "aturan_presensi_jabatan": aturan_out}},
         upsert=True,
     )
-    return {"jam_masuk_jabatan": jm_out, "aturan_presensi_jabatan": aturan_out}
+    saved = await db.settings.find_one({"_id": "app"}, {"_id": 0, "jam_masuk_jabatan": 1, "aturan_presensi_jabatan": 1}) or {}
+    return {
+        "jam_masuk_jabatan": saved.get("jam_masuk_jabatan") or jm_out,
+        "aturan_presensi_jabatan": saved.get("aturan_presensi_jabatan") or aturan_out,
+    }
 
 
 @api_router.put("/settings")
