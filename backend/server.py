@@ -4817,9 +4817,19 @@ async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: User
         merged[a["nama"]]["atasan_tidak_langsung"] = float(a.get("nilai", 0) or 0)
     dk = float(pen.get("nilai_disiplin_kabid") or 0)
     if dk > 0:
+        matched_disc = False
         for nama, row in merged.items():
             if _is_disiplin(nama):
                 row["kabid_disiplin"] = dk
+                matched_disc = True
+        if not matched_disc:
+            merged["Kedisiplinan & Kehadiran"] = {
+                "nama": "Kedisiplinan & Kehadiran",
+                "kategori": "umum",
+                "atasan": 0,
+                "atasan_tidak_langsung": 0,
+                "kabid_disiplin": dk,
+            }
     target = 7
     rows = list(merged.values())
     for r in rows:
@@ -6727,6 +6737,7 @@ def _compute_penilaian_scores(
     umum_scores: list[float] = []
     khusus_scores: list[float] = []
     has_kegiatan_aspect = False
+    has_disiplin_aspect = False
     for n in all_names:
         v1 = v1_map.get(n, 0)
         v2 = v2_map.get(n, 0)
@@ -6743,6 +6754,7 @@ def _compute_penilaian_scores(
             parts.append(eval_val)
         if _is_disiplin(n) and dk > 0:
             parts.append(dk)
+            has_disiplin_aspect = True
         if "kegiatan yayasan" in n.lower() and nilai_kegiatan is not None:
             parts.append(float(nilai_kegiatan))
             has_kegiatan_aspect = True
@@ -6752,6 +6764,8 @@ def _compute_penilaian_scores(
                 khusus_scores.append(avg_item)
             else:
                 umum_scores.append(avg_item)
+    if dk > 0 and not has_disiplin_aspect:
+        umum_scores.append(float(dk))
     if nilai_kegiatan is not None and not has_kegiatan_aspect:
         umum_scores.append(float(nilai_kegiatan))
 
@@ -6920,8 +6934,35 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     if user.role != "kabid_sdm" and (not user.employee_id or emp.get("atasan_langsung") != user.employee_id):
         raise HTTPException(status_code=403, detail="Bukan atasan langsung pegawai ini")
     is_kabid = user.role == "kabid_sdm"
-    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
-    disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
+    raw_aspek = body.get("aspek") or []
+    has_non_disc_input = any(
+        isinstance(a, dict) and not _is_disiplin(a.get("nama", "")) and float(a.get("nilai") or 0) > 0
+        for a in raw_aspek
+        if str(a.get("nilai") or "").strip() not in ("", "0", "0.0")
+    )
+    disiplin_only_mode = is_kabid and (body.get("mode") == "disiplin_only" or not has_non_disc_input)
+    if disiplin_only_mode:
+        try:
+            explicit_disc = float(body.get("nilai_disiplin") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Nilai kedisiplinan harus angka")
+        aspek_disc = 0.0
+        for a in raw_aspek:
+            if isinstance(a, dict) and _is_disiplin(a.get("nama", "")):
+                try:
+                    val = float(a.get("nilai") or 0)
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=400, detail="Nilai kedisiplinan harus angka")
+                if val > 0:
+                    aspek_disc = val
+                    break
+        disiplin_val = explicit_disc if explicit_disc > 0 else aspek_disc
+        if not 1 <= disiplin_val <= 10:
+            raise HTTPException(status_code=400, detail="Nilai Kedisiplinan & Kehadiran wajib diisi dengan skala 1-10")
+        aspek = []
+    else:
+        aspek = await _aspek_nilai(raw_aspek, allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
+        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
 
     now_utc = datetime.now(timezone.utc)
     default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
@@ -6958,6 +6999,24 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
             raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM")
         if _is_penilaian_approved(existing_any):
             raise HTTPException(status_code=403, detail="Penilaian sudah berstatus Approved/Disetujui. Batalkan persetujuan terlebih dahulu jika ingin mengubah nilai.")
+        if disiplin_only_mode:
+            catatan_disc = str(body.get("catatan_disiplin") or body.get("catatan") or "").strip()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            merged_doc = {
+                **existing_any,
+                "tahun": tahun,
+                "triwulan": triwulan or existing_any.get("triwulan") or "CUSTOM",
+                "tanggal_mulai": t_mulai or existing_any.get("tanggal_mulai", ""),
+                "tanggal_selesai": t_selesai or existing_any.get("tanggal_selesai", ""),
+                "nilai_disiplin_kabid": disiplin_val,
+                "catatan_disiplin_kabid": catatan_disc,
+                "disiplin_by": user.user_id,
+                "disiplin_name": user.name,
+                "disiplin_at": now_iso,
+            }
+            merged_doc.update(await _score_penilaian_doc(merged_doc))
+            await db.penilaian.update_one({"id": existing_any["id"]}, {"$set": merged_doc})
+            return merged_doc
         merged_doc = {
             **existing_any,
             "tahun": tahun,
@@ -6980,6 +7039,38 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
         merged_doc.update(await _score_penilaian_doc(merged_doc))
         await db.penilaian.update_one({"id": existing_any["id"]}, {"$set": merged_doc})
         return merged_doc
+
+    if disiplin_only_mode:
+        catatan_disc = str(body.get("catatan_disiplin") or body.get("catatan") or "").strip()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        doc = {
+            "id": str(uuid.uuid4()),
+            "pegawai_id": pegawai_id,
+            "periode": periode,
+            "tahun": tahun,
+            "triwulan": triwulan or "CUSTOM",
+            "tanggal_mulai": t_mulai,
+            "tanggal_selesai": t_selesai,
+            "aspek_atasan": [],
+            "rata_atasan": 0,
+            "catatan_atasan": "",
+            "atasan_by": "", "atasan_name": "", "atasan_at": "",
+            "aspek_atasan_tidak_langsung": [],
+            "rata_atasan_tidak_langsung": 0,
+            "catatan_atasan_tidak_langsung": "",
+            "nilai_disiplin_kabid": disiplin_val,
+            "catatan_disiplin_kabid": catatan_disc,
+            "disiplin_by": user.user_id,
+            "disiplin_name": user.name,
+            "disiplin_at": now_iso,
+            "rata_akhir": 0,
+            "status": "menunggu_tier_1",
+            "created_at": now_iso,
+        }
+        doc.update(await _score_penilaian_doc(doc))
+        await db.penilaian.insert_one(doc)
+        doc.pop("_id", None)
+        return doc
 
     doc = {
         "id": str(uuid.uuid4()),

@@ -173,6 +173,7 @@ export default function PenilaianPage() {
   const [lockControl, setLockControl] = useState({ tahun: curYear, triwulan: initTw });
   const [editingTier1Id, setEditingTier1Id] = useState(null);
   const [tier1LockedDoc, setTier1LockedDoc] = useState(null);
+  const [kabidFullTier1, setKabidFullTier1] = useState(false);
 
   const isKabidSDM = user?.role === "kabid_sdm";
   const isAdminSDM = ["admin", "kabid_sdm"].includes(user?.role);
@@ -245,10 +246,13 @@ export default function PenilaianPage() {
   ) => {
     const d = getTriwulanDates(nextTw, nextTahun);
     const m = findMatchingAppraisal(sourceList, pegawaiId, nextTahun, nextTw, nextPeriode);
+    const empObj = (empList || []).find(e => e.id === pegawaiId);
+    const isDirectTarget = Boolean(empObj && (empObj.is_direct || (user?.employee_id && empObj.atasan_langsung === user.employee_id)));
     const hasT1 = Boolean(m?.aspek_atasan?.length);
-    if (m && hasT1) {
-      setEditingTier1Id(m.is_locked ? null : m.id);
-      setTier1LockedDoc(m.is_locked ? m : null);
+    const isFrozen = Boolean(m?.is_locked || m?.is_approved);
+    if (m && hasT1 && (isDirectTarget || !isKabidSDM || m.atasan_by === user?.user_id)) {
+      setEditingTier1Id(isFrozen ? null : m.id);
+      setTier1LockedDoc(isFrozen ? m : null);
       setForm({
         pegawai_id: pegawaiId,
         tahun: nextTahun,
@@ -261,16 +265,21 @@ export default function PenilaianPage() {
       });
     } else {
       setEditingTier1Id(null);
-      setTier1LockedDoc(m?.is_locked ? m : null);
+      setTier1LockedDoc(isFrozen ? m : null);
+      const baseAspek = buildFormAspects(pegawaiId, [], m?.pegawai?.jabatan, aspekMaster, kMap, empList);
+      const existingDisc = Number(m?.nilai_disiplin_kabid || 0);
+      const nextAspek = (isKabidSDM && existingDisc > 0)
+        ? baseAspek.map(a => (isDisiplinAspek(a.nama) ? { ...a, nilai: existingDisc } : a))
+        : baseAspek;
       setForm({
         pegawai_id: pegawaiId,
         tahun: nextTahun,
         triwulan: nextTw,
-        tanggal_mulai: nextMulai ?? d.start,
-        tanggal_selesai: nextSelesai ?? d.end,
-        periode: nextPeriode,
-        aspek: buildFormAspects(pegawaiId, [], m?.pegawai?.jabatan, aspekMaster, kMap, empList),
-        catatan: "",
+        tanggal_mulai: m?.tanggal_mulai || nextMulai || d.start,
+        tanggal_selesai: m?.tanggal_selesai || nextSelesai || d.end,
+        periode: m?.periode || nextPeriode,
+        aspek: nextAspek,
+        catatan: isKabidSDM ? (m?.catatan_disiplin_kabid || "") : "",
       });
     }
   };
@@ -441,20 +450,42 @@ export default function PenilaianPage() {
     if (form.tanggal_mulai && form.tanggal_selesai && form.tanggal_mulai > form.tanggal_selesai) {
       return toast.error("Tanggal awal masa penilaian tidak boleh melebihi tanggal akhir");
     }
-    const missingRequired = form.aspek.some(a => {
-      if (!isKabidSDM && isDisiplinAspek(a.nama)) return false;
-      return !a.nilai;
-    });
-    if (missingRequired) return toast.error("Semua aspek wajib dinilai (skala 1-10)");
+    const discAspek = form.aspek.filter(a => isDisiplinAspek(a.nama));
+    const nonDiscAspek = form.aspek.filter(a => !isDisiplinAspek(a.nama));
+    const hasDiscFilled = discAspek.some(a => Number(a.nilai) > 0);
+    const hasNonDiscFilled = nonDiscAspek.some(a => Number(a.nilai) > 0);
+    const saveAsDisiplinOnly = Boolean(
+      isKabidSDM && !editingTier1Id && (isKabidDisiplinOnly || (hasDiscFilled && !hasNonDiscFilled))
+    );
+
+    if (saveAsDisiplinOnly) {
+      if (!hasDiscFilled) return toast.error("Nilai Kedisiplinan & Kehadiran wajib diisi (skala 1-10)");
+    } else {
+      const missingRequired = form.aspek.some(a => {
+        if (!isKabidSDM && isDisiplinAspek(a.nama)) return false;
+        return !a.nilai;
+      });
+      if (missingRequired) return toast.error("Semua aspek wajib dinilai (skala 1-10)");
+    }
     try {
       if (editingTier1Id) {
         await api.put(`/penilaian/${editingTier1Id}/atasan`, { aspek: form.aspek, catatan: form.catatan });
         toast.success("Nilai Tier 1 berhasil diperbarui");
+      } else if (saveAsDisiplinOnly) {
+        const firstDisc = discAspek.find(a => Number(a.nilai) > 0);
+        await api.post("/penilaian", {
+          ...form,
+          mode: "disiplin_only",
+          nilai_disiplin: Number(firstDisc?.nilai || 0),
+          catatan_disiplin: form.catatan || "",
+        });
+        toast.success("Nilai Kedisiplinan & Kehadiran (Kabid SDM) tersimpan");
       } else {
         await api.post("/penilaian", form);
         toast.success("Penilaian tersimpan");
       }
       setEditingTier1Id(null);
+      setKabidFullTier1(false);
       const resetTw = defaultTriwulan();
       const resetDates = getTriwulanDates(resetTw, curYear);
       setForm({
@@ -611,6 +642,11 @@ export default function PenilaianPage() {
   const directSubs = employees.filter(e => e.is_direct || (user?.employee_id && e.atasan_langsung === user.employee_id));
   const otherEmps = isKabidSDM ? employees.filter(e => !user?.employee_id || e.atasan_langsung !== user.employee_id) : [];
   const ratees = [...directSubs, ...otherEmps];
+  const selectedRatee = employees.find(e => e.id === form.pegawai_id) || null;
+  const isDirectRatee = Boolean(selectedRatee && (selectedRatee.is_direct || (user?.employee_id && selectedRatee.atasan_langsung === user.employee_id)));
+  const isKabidDisiplinOnly = Boolean(
+    isKabidSDM && form.pegawai_id && !isDirectRatee && !editingTier1Id && !kabidFullTier1 && form.aspek.some(a => isDisiplinAspek(a.nama))
+  );
   const tier2Targets = isKabidSDM ? employees : employees.filter(e => e.is_tier2);
   const selectedTier2Row =
     (tier2Form.id && items.find(x => x.id === tier2Form.id)) ||
@@ -648,7 +684,9 @@ export default function PenilaianPage() {
   };
 
   const tier2Stats = computeWeightedFormStats(tier2Form.aspek);
-  const tier1Stats = computeWeightedFormStats(form.aspek);
+  const tier1Stats = computeWeightedFormStats(
+    isKabidDisiplinOnly ? form.aspek.filter(a => isDisiplinAspek(a.nama)) : form.aspek
+  );
 
   return (
     <div className="p-4 sm:p-8 lg:p-12 max-w-[1400px]">
@@ -1036,7 +1074,10 @@ export default function PenilaianPage() {
               <Label className="text-xs mb-1.5 block">Pegawai</Label>
               <Select
                 value={form.pegawai_id}
-                onValueChange={v => applyTier1Match(v, form.tahun, form.triwulan, form.periode, form.tanggal_mulai, form.tanggal_selesai)}
+                onValueChange={v => {
+                  setKabidFullTier1(false);
+                  applyTier1Match(v, form.tahun, form.triwulan, form.periode, form.tanggal_mulai, form.tanggal_selesai);
+                }}
               >
                 <SelectTrigger data-testid="p-pegawai" className="rounded-sm h-9">
                   <SelectValue placeholder="Pilih pegawai" />
@@ -1049,7 +1090,7 @@ export default function PenilaianPage() {
                   ))}
                   {otherEmps.map(e => (
                     <SelectItem key={e.id} value={e.id}>
-                      {e.nama} — {e.jabatan}
+                      {e.nama} — {e.jabatan} (Kedisiplinan &amp; Kehadiran)
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1120,8 +1161,26 @@ export default function PenilaianPage() {
             </div>
           )}
 
+          {isKabidSDM && form.pegawai_id && !isDirectRatee && !editingTier1Id && (
+            <div className="mb-4 p-3 rounded-sm border border-purple-200 bg-purple-50/70 flex flex-wrap items-center justify-between gap-2 text-xs text-purple-950" data-testid="kabid-disiplin-only-banner">
+              <span>
+                <strong>Mode Penilaian Kedisiplinan &amp; Kehadiran (Kabid SDM):</strong> Pegawai ini bukan bawahan langsung Anda, sehingga Anda cukup menilai aspek <strong>Kedisiplinan &amp; Kehadiran</strong> saja.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setKabidFullTier1(v => !v)}
+                className="rounded-sm h-7 text-[11px] border-purple-300 bg-white text-purple-800 hover:bg-purple-100"
+              >
+                {kabidFullTier1 ? "Kembali ke Kedisiplinan Saja" : "Isi Semua Aspek (Wakil Tier 1)"}
+              </Button>
+            </div>
+          )}
+
           {(() => {
             const tier1Jab = getEmployeeJabatan(form.pegawai_id);
+            const discIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => isDisiplinAspek(a.nama));
             const umumIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => (a.kategori || "umum") !== "khusus");
             const khususIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => a.kategori === "khusus");
             const renderRow = ({ a, idx }) => {
@@ -1158,6 +1217,16 @@ export default function PenilaianPage() {
                 </div>
               );
             };
+            if (isKabidDisiplinOnly) {
+              return (
+                <>
+                  <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-purple-800 mb-2">
+                    Penilaian Kedisiplinan &amp; Kehadiran — Kabid SDM (Skala 1-10)
+                  </p>
+                  {discIndices.map(renderRow)}
+                </>
+              );
+            }
             return (
               <>
                 <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-2">
@@ -1218,7 +1287,8 @@ export default function PenilaianPage() {
                 </Button>
               )}
               <Button data-testid="p-submit" onClick={submit} disabled={Boolean(tier1LockedDoc) || (isPeriodLocked(form.tahun, form.triwulan) && !editingTier1Id)} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
-                <FloppyDisk size={14} weight="bold" className="mr-2" /> {editingTier1Id ? "Simpan Perubahan Tier 1" : "Simpan Penilaian"}
+                <FloppyDisk size={14} weight="bold" className="mr-2" />
+                {editingTier1Id ? "Simpan Perubahan Tier 1" : isKabidDisiplinOnly ? "Simpan Nilai Kedisiplinan" : "Simpan Penilaian"}
               </Button>
             </div>
           </div>
