@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, CalendarCheck, Lock, LockOpen, PencilSimple } from "@phosphor-icons/react";
+import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, CalendarCheck, Lock, LockOpen, PencilSimple, CheckCircle, XCircle } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import KegiatanYayasanTab from "@/components/KegiatanYayasanTab";
 
@@ -73,7 +73,9 @@ function RekapPenilaianCard({ reloadKey }) {
                 <Badge
                   variant="outline"
                   className={`rounded-sm text-[9px] font-mono uppercase ${
-                    e.status === "selesai"
+                    e.is_approved || e.status === "approved" || e.status === "disetujui"
+                      ? "border-[#047857] text-[#047857] bg-emerald-50"
+                      : e.status === "selesai"
                       ? "border-[#16A34A] text-[#16A34A] bg-green-50"
                       : e.status === "menunggu_tier_1"
                       ? "border-[#0EA5E9] text-[#0284c7] bg-sky-50"
@@ -82,7 +84,9 @@ function RekapPenilaianCard({ reloadKey }) {
                       : "border-slate-300 text-slate-400"
                   }`}
                 >
-                  {e.status === "selesai"
+                  {e.is_approved || e.status === "approved" || e.status === "disetujui"
+                    ? "Approved"
+                    : e.status === "selesai"
                     ? "Selesai"
                     : e.status === "menunggu_tier_1"
                     ? "Menunggu Tier 1"
@@ -487,6 +491,36 @@ export default function PenilaianPage() {
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal mengubah kunci penilaian");
+    }
+  };
+
+  const toggleApprove = async (p) => {
+    const next = !p.is_approved;
+    if (!next && !window.confirm(`Batalkan status Approved untuk penilaian ${p.pegawai?.nama || ""} (${p.periode})? Pegawai ybs tidak akan dapat melihat penilaiannya lagi sampai disetujui kembali.`)) {
+      return;
+    }
+    try {
+      await api.put(`/penilaian/${p.id}/approve`, { approved: next });
+      toast.success(next ? "Penilaian disetujui (Approved) dan kini dapat dilihat oleh pegawai ybs" : "Persetujuan penilaian dibatalkan");
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal mengubah status persetujuan penilaian");
+    }
+  };
+
+  const bulkApproveSelesai = async () => {
+    const readyCount = items.filter(x => !x.is_approved && x.status === "selesai").length;
+    if (!readyCount) return toast.info("Tidak ada penilaian berstatus Selesai yang menunggu persetujuan");
+    if (!window.confirm(`Setujui (Approve) ${readyCount} penilaian berstatus Selesai agar dapat dilihat oleh masing-masing pegawai?`)) return;
+    try {
+      const payload = { approved: true, only_selesai: true };
+      if (filterTahun !== "ALL") payload.tahun = Number(filterTahun);
+      if (filterTw !== "ALL") payload.triwulan = filterTw;
+      const res = await api.post("/penilaian/bulk-approve", payload);
+      toast.success(`${res.data?.updated ?? readyCount} penilaian disetujui (Approved)`);
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Gagal menyetujui massal");
     }
   };
 
@@ -1390,12 +1424,29 @@ export default function PenilaianPage() {
       )}
 
       <RekapPenilaianCard reloadKey={reloadKey} />
+      {!isKabidSDM && (
+        <div className="mb-4 p-3 rounded-sm border border-emerald-200 bg-emerald-50/60 text-xs text-emerald-900 flex items-center gap-2">
+          <CheckCircle size={15} weight="bold" className="text-[#047857] shrink-0" />
+          <span>Hasil penilaian kinerja pribadi baru dapat dilihat oleh pegawai bersangkutan setelah berstatus <strong>Approved / Disetujui</strong> oleh Kabid SDM.</span>
+        </div>
+      )}
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-x-auto">
         <div className="p-4 border-b border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-display text-lg font-bold flex items-center gap-2">
             <Star size={18} weight="bold" /> Rekap Penilaian
           </h3>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isKabidSDM && items.some(x => !x.is_approved && x.status === "selesai") && (
+              <Button
+                size="sm"
+                onClick={bulkApproveSelesai}
+                data-testid="bulk-approve-penilaian-btn"
+                className="rounded-sm h-8 text-xs bg-[#047857] hover:bg-[#065F46] text-white"
+              >
+                <CheckCircle size={13} weight="bold" className="mr-1.5" />
+                Setujui Semua ({items.filter(x => !x.is_approved && x.status === "selesai").length})
+              </Button>
+            )}
             <Select value={filterTw} onValueChange={setFilterTw}>
               <SelectTrigger className="w-40 rounded-sm h-8 text-xs">
                 <SelectValue placeholder="Semua Triwulan" />
@@ -1498,15 +1549,26 @@ export default function PenilaianPage() {
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge
                         variant="outline"
-                        className={`rounded-sm text-[9px] font-mono uppercase tracking-wider ${
-                          p.status === "selesai"
+                        className={`rounded-sm text-[9px] font-mono uppercase tracking-wider inline-flex items-center gap-1 ${
+                          p.is_approved || p.status === "approved" || p.status === "disetujui"
+                            ? "border-[#047857] text-[#047857] bg-emerald-50"
+                            : p.status === "selesai"
                             ? "border-[#16A34A] text-[#16A34A] bg-green-50"
                             : p.status === "menunggu_tier_1"
                             ? "border-[#0EA5E9] text-[#0284c7] bg-sky-50"
                             : "border-[#D97706] text-[#D97706] bg-amber-50"
                         }`}
                       >
-                        {p.status === "selesai" ? "Selesai" : p.status === "menunggu_tier_1" ? "Menunggu Tier 1" : "Menunggu Tier 2"}
+                        {(p.is_approved || p.status === "approved" || p.status === "disetujui") && (
+                          <CheckCircle size={10} weight="bold" />
+                        )}
+                        {p.is_approved || p.status === "approved" || p.status === "disetujui"
+                          ? "Approved"
+                          : p.status === "selesai"
+                          ? "Selesai"
+                          : p.status === "menunggu_tier_1"
+                          ? "Menunggu Tier 1"
+                          : "Menunggu Tier 2"}
                       </Badge>
                       {p.is_locked && (
                         <Badge variant="outline" className="rounded-sm text-[9px] font-mono uppercase border-red-300 bg-red-50 text-[#DC2626]" title="Penilaian dikunci oleh Kabid SDM">
@@ -1635,6 +1697,30 @@ export default function PenilaianPage() {
                           className="rounded-sm border-sky-300 text-[#0284c7] hover:bg-sky-50 h-7 text-[10px]"
                         >
                           <PencilSimple size={12} weight="bold" className="mr-1" /> Edit Tier 2
+                        </Button>
+                      )}
+                      {p.can_approve && (
+                        <Button
+                          size="sm"
+                          variant={p.is_approved ? "outline" : "default"}
+                          data-testid={`approve-row-btn-${p.id}`}
+                          onClick={() => toggleApprove(p)}
+                          className={`rounded-sm h-7 text-[10px] ${
+                            p.is_approved
+                              ? "border-slate-300 text-slate-600 hover:bg-slate-50"
+                              : "bg-[#047857] hover:bg-[#065F46] text-white"
+                          }`}
+                          title={p.is_approved ? "Batalkan status Approved agar pegawai tidak dapat melihatnya lagi" : "Setujui (Approve) agar pegawai bersangkutan dapat melihat penilaiannya"}
+                        >
+                          {p.is_approved ? (
+                            <>
+                              <XCircle size={12} weight="bold" className="mr-1" /> Batal Approve
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle size={12} weight="bold" className="mr-1" /> Approve
+                            </>
+                          )}
                         </Button>
                       )}
                       {p.can_lock && (

@@ -1654,27 +1654,40 @@ def _penilaian_year_of(doc: dict) -> int:
     return now_wib.year
 
 
-async def _attach_latest_nilai_kinerja(docs: list[dict]) -> None:
+def _is_penilaian_approved(doc: Optional[dict]) -> bool:
+    if not doc:
+        return False
+    if doc.get("approved") is True:
+        return True
+    return str(doc.get("status") or "").strip().lower() in ("approved", "disetujui")
+
+
+async def _attach_latest_nilai_kinerja(docs: list[dict], viewer: Optional[UserOut] = None) -> None:
     emp_ids = [d.get("id") for d in docs if d.get("id")]
     if not emp_ids:
         return
     pens = await db.penilaian.find(
         {"pegawai_id": {"$in": emp_ids}},
-        {"_id": 0, "pegawai_id": 1, "tahun": 1, "periode": 1, "aspek_atasan": 1, "aspek_atasan_tidak_langsung": 1, "nilai_disiplin_kabid": 1, "rata_akhir": 1, "status": 1, "created_at": 1},
+        {"_id": 0, "pegawai_id": 1, "tahun": 1, "periode": 1, "aspek_atasan": 1, "aspek_atasan_tidak_langsung": 1, "nilai_disiplin_kabid": 1, "rata_akhir": 1, "status": 1, "approved": 1, "created_at": 1},
     ).sort("created_at", -1).to_list(20000)
     latest: dict = {}
+    latest_approved: dict = {}
     for p in pens:
         latest.setdefault(p["pegawai_id"], p)
+        if _is_penilaian_approved(p):
+            latest_approved.setdefault(p["pegawai_id"], p)
     years = {_penilaian_year_of(p) for p in latest.values()}
     keg_map = await _kegiatan_summary_by_year(years)
     st_app = await db.settings.find_one({"_id": "app"}) or {}
     b_u, b_k = _penilaian_weights(st_app)
     b_t1, b_t2 = _penilaian_tier_weights(st_app)
     for d in docs:
-        lp = latest.get(d.get("id"))
+        eid = d.get("id")
+        is_self_restricted = bool(viewer and viewer.role != "kabid_sdm" and eid == viewer.employee_id)
+        lp = latest_approved.get(eid) if is_self_restricted else latest.get(eid)
         if lp:
             yr = _penilaian_year_of(lp)
-            kinfo = _kegiatan_emp_info(d.get("id") or "", yr, keg_map)
+            kinfo = _kegiatan_emp_info(eid or "", yr, keg_map)
             scores = _compute_penilaian_scores(lp, kinfo["nilai"], b_u, b_k, b_t1, b_t2)
             d["nilai_kinerja"] = float(scores["rata_akhir"])
             d["nilai_kinerja_periode"] = lp.get("periode") or ""
@@ -1709,7 +1722,7 @@ async def list_employees(
         return own + subs
 
     docs = await db.employees.find(q, {"_id": 0}).sort("nama", 1).to_list(2000)
-    await _attach_latest_nilai_kinerja(docs)
+    await _attach_latest_nilai_kinerja(docs, viewer=user)
     for d in docs:
         if not d.get("status_aktif"):
             d["status_aktif"] = "aktif"
@@ -4780,11 +4793,20 @@ async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: User
         direct, indirect, assigned = await _penilaian_visible_emp_ids(user.employee_id)
         if emp_id not in (set(direct) | set(indirect) | set(assigned)):
             raise HTTPException(status_code=403, detail="Tidak berhak")
-    q = {"pegawai_id": emp_id}
+    q: dict = {"pegawai_id": emp_id}
     if periode: q["periode"] = periode
+    is_self_view = user.role != "kabid_sdm" and user.employee_id == emp_id
+    if is_self_view:
+        q["$or"] = [{"approved": True}, {"status": {"$in": ["approved", "disetujui"]}}]
     p = await db.penilaian.find(q, {"_id": 0}).sort("created_at", -1).limit(1).to_list(1)
     if not p:
-        return {"available": False, "aspek": []}
+        if is_self_view:
+            uq: dict = {"pegawai_id": emp_id}
+            if periode: uq["periode"] = periode
+            has_unapproved = await db.penilaian.find_one(uq, {"_id": 1})
+            if has_unapproved:
+                return {"available": False, "aspek": [], "awaiting_approval": True}
+        return {"available": False, "aspek": [], "awaiting_approval": False}
     pen = p[0]
     merged: dict = {}
     for a in pen.get("aspek_atasan", []):
@@ -4947,6 +4969,104 @@ async def toggle_penilaian_row_lock(pid: str, body: dict, user: UserOut = Depend
     return {"ok": True, "id": pid, "locked": locked}
 
 
+def _restore_pre_approve_status(p: dict) -> str:
+    prev = str(p.get("pre_approve_status") or "").strip().lower()
+    if prev and prev not in ("approved", "disetujui"):
+        return prev
+    has_t1 = bool(p.get("aspek_atasan"))
+    has_t2 = bool(p.get("aspek_atasan_tidak_langsung"))
+    if has_t1 and has_t2:
+        return "selesai"
+    if has_t1:
+        return "penilaian_1_selesai"
+    return "menunggu_tier_1"
+
+
+@api_router.put("/penilaian/{pid}/approve")
+async def approve_penilaian(pid: str, body: dict, user: UserOut = Depends(require_superadmin)):
+    """Kabid SDM menyetujui (approve) atau membatalkan persetujuan penilaian agar dapat dilihat oleh pegawai ybs."""
+    p = await db.penilaian.find_one({"id": pid}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Penilaian tidak ditemukan")
+    approved = bool(body.get("approved", True))
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if approved:
+        cur_status = str(p.get("status") or "").strip().lower()
+        pre_status = p.get("pre_approve_status") if cur_status in ("approved", "disetujui") else (p.get("status") or _restore_pre_approve_status(p))
+        updates = {
+            "approved": True,
+            "pre_approve_status": pre_status,
+            "status": "approved",
+            "approved_by": user.user_id,
+            "approved_by_name": user.name,
+            "approved_at": now_iso,
+        }
+    else:
+        updates = {
+            "approved": False,
+            "status": _restore_pre_approve_status(p),
+            "approved_by": "",
+            "approved_by_name": "",
+            "approved_at": "",
+        }
+    await db.penilaian.update_one({"id": pid}, {"$set": updates})
+    return {"ok": True, "id": pid, "approved": approved, "status": updates["status"]}
+
+
+@api_router.post("/penilaian/bulk-approve")
+async def bulk_approve_penilaian(body: dict, user: UserOut = Depends(require_superadmin)):
+    """Kabid SDM menyetujui banyak penilaian sekaligus (berdasarkan filter periode/tahun/triwulan atau daftar ID)."""
+    approved = bool(body.get("approved", True))
+    ids = [str(x).strip() for x in (body.get("ids") or []) if str(x).strip()]
+    q: dict = {}
+    if ids:
+        q["id"] = {"$in": ids}
+    else:
+        if body.get("tahun"):
+            q["tahun"] = int(body["tahun"])
+        if body.get("triwulan") and str(body["triwulan"]).upper() != "ALL":
+            q["triwulan"] = str(body["triwulan"]).strip().upper()
+        if body.get("periode"):
+            q["periode"] = str(body["periode"]).strip()
+    docs = await db.penilaian.find(q, {"_id": 0}).to_list(2000)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated = 0
+    for p in docs:
+        if approved:
+            if _is_penilaian_approved(p):
+                continue
+            cur_status = str(p.get("status") or "").strip().lower()
+            if body.get("only_selesai", True) and cur_status != "selesai":
+                continue
+            await db.penilaian.update_one(
+                {"id": p["id"]},
+                {"$set": {
+                    "approved": True,
+                    "pre_approve_status": p.get("status") or _restore_pre_approve_status(p),
+                    "status": "approved",
+                    "approved_by": user.user_id,
+                    "approved_by_name": user.name,
+                    "approved_at": now_iso,
+                }},
+            )
+            updated += 1
+        else:
+            if not _is_penilaian_approved(p):
+                continue
+            await db.penilaian.update_one(
+                {"id": p["id"]},
+                {"$set": {
+                    "approved": False,
+                    "status": _restore_pre_approve_status(p),
+                    "approved_by": "",
+                    "approved_by_name": "",
+                    "approved_at": "",
+                }},
+            )
+            updated += 1
+    return {"ok": True, "updated": updated, "approved": approved}
+
+
 @api_router.get("/penilaian")
 async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str] = None,
                          tahun: Optional[int] = None, triwulan: Optional[str] = None,
@@ -4970,6 +5090,8 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
     if triwulan:
         q["triwulan"] = triwulan.strip().upper()
     docs = await db.penilaian.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+    if user.role != "kabid_sdm" and user.employee_id:
+        docs = [d for d in docs if not (d.get("pegawai_id") == user.employee_id and not _is_penilaian_approved(d))]
     emp_ids = list({d["pegawai_id"] for d in docs})
     emps = {e["id"]: e for e in await db.employees.find({"id": {"$in": emp_ids}}, {"_id": 0}).to_list(2000)}
     boss_of = {e["id"]: e.get("atasan_langsung") for e in await db.employees.find({}, {"_id": 0, "id": 1, "atasan_langsung": 1}).to_list(5000)}
@@ -4993,21 +5115,27 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
         has_t1 = bool(d.get("aspek_atasan"))
         has_t2 = bool(d.get("aspek_atasan_tidak_langsung"))
         is_locked = _is_penilaian_locked(d, locked_periods)
+        is_approved = _is_penilaian_approved(d)
         d["is_locked"] = is_locked
+        d["is_approved"] = is_approved
+        d["approved_by_name"] = d.get("approved_by_name") or ""
+        d["approved_at"] = d.get("approved_at") or ""
         d["can_lock"] = user.role == "kabid_sdm"
+        d["can_approve"] = user.role == "kabid_sdm"
         is_tier1_evaluator = user.role == "kabid_sdm" or d.get("atasan_by") == user.user_id or (
             bool(user.employee_id) and emp_doc.get("atasan_langsung") == user.employee_id
         )
         is_tier2_evaluator = user.role == "kabid_sdm" or d.get("atasan_tidak_langsung_by") == user.user_id or (
             bool(user.employee_id) and tier2_target == user.employee_id
         )
-        d["can_tier1"] = (not is_locked) and (not has_t1) and d.get("status") != "selesai" and is_tier1_evaluator
-        d["can_edit_tier1"] = (not is_locked) and has_t1 and is_tier1_evaluator
-        d["can_tier2"] = (not is_locked) and (not has_t2) and d.get("status") != "selesai" and is_tier2_evaluator
-        d["can_edit_tier2"] = (not is_locked) and has_t2 and is_tier2_evaluator
-        d["can_disiplin_kabid"] = (not is_locked) and user.role == "kabid_sdm"
-        d["can_delete"] = (not is_locked) and (user.role == "kabid_sdm" or (
-            d.get("status") != "selesai" and (
+        eff_status = str(d.get("pre_approve_status") if is_approved else (d.get("status") or "")).strip().lower()
+        d["can_tier1"] = (not is_locked) and (not is_approved) and (not has_t1) and eff_status != "selesai" and is_tier1_evaluator
+        d["can_edit_tier1"] = (not is_locked) and (not is_approved) and has_t1 and is_tier1_evaluator
+        d["can_tier2"] = (not is_locked) and (not is_approved) and (not has_t2) and eff_status != "selesai" and is_tier2_evaluator
+        d["can_edit_tier2"] = (not is_locked) and (not is_approved) and has_t2 and is_tier2_evaluator
+        d["can_disiplin_kabid"] = (not is_locked) and (not is_approved) and user.role == "kabid_sdm"
+        d["can_delete"] = (not is_locked) and (not is_approved) and (user.role == "kabid_sdm" or (
+            eff_status != "selesai" and (
                 d.get("atasan_by") == user.user_id or (not has_t1 and d.get("atasan_tidak_langsung_by") == user.user_id)
             )
         ))
@@ -5037,6 +5165,8 @@ async def delete_penilaian(pid: str, user: UserOut = Depends(current_user)):
     if not p: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     if _is_penilaian_locked(p, await _locked_period_keys()):
         raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM dan tidak dapat dihapus")
+    if _is_penilaian_approved(p):
+        raise HTTPException(status_code=403, detail="Penilaian yang sudah disetujui (Approved) tidak dapat dihapus")
     can_creator_delete = p.get("status") != "selesai" and (
         p.get("atasan_by") == user.user_id
         or (not p.get("aspek_atasan") and p.get("atasan_tidak_langsung_by") == user.user_id)
@@ -6826,6 +6956,8 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     if existing_any:
         if _is_penilaian_locked(existing_any, locked_periods):
             raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM")
+        if _is_penilaian_approved(existing_any):
+            raise HTTPException(status_code=403, detail="Penilaian sudah berstatus Approved/Disetujui. Batalkan persetujuan terlebih dahulu jika ingin mengubah nilai.")
         merged_doc = {
             **existing_any,
             "tahun": tahun,
@@ -6930,6 +7062,8 @@ async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = 
     if triwulan:
         q["triwulan"] = triwulan.strip().upper()
     pens = await db.penilaian.find(q, {"_id": 0}).sort("created_at", -1).to_list(20000)
+    if user.role != "kabid_sdm" and user.employee_id:
+        pens = [p for p in pens if not (p.get("pegawai_id") == user.employee_id and not _is_penilaian_approved(p))]
     latest: dict = {}
     for p in pens:
         latest.setdefault(p["pegawai_id"], p)
@@ -6958,6 +7092,7 @@ async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = 
                      "bobot_tier1": b_t1,
                      "bobot_tier2": b_t2,
                      "rata_akhir": sc["rata_akhir"] if sc else None,
+                     "is_approved": _is_penilaian_approved(p) if p else False,
                      "status": p.get("status") if p else None})
     data.sort(key=lambda x: (x["rata_akhir"] is None, -(x["rata_akhir"] or 0)))
     return {"scope": scope, "data": data}
@@ -7017,6 +7152,8 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
     if existing:
         if _is_penilaian_locked(existing, locked_periods):
             raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM")
+        if _is_penilaian_approved(existing):
+            raise HTTPException(status_code=403, detail="Penilaian sudah berstatus Approved/Disetujui. Batalkan persetujuan terlebih dahulu jika ingin mengubah nilai.")
         has_t1 = bool(existing.get("aspek_atasan"))
         merged_doc = {
             **existing,
@@ -7080,6 +7217,8 @@ async def update_penilaian_1(pid: str, body: dict, user: UserOut = Depends(curre
         raise HTTPException(status_code=404, detail="Tidak ditemukan")
     if _is_penilaian_locked(p, await _locked_period_keys()):
         raise HTTPException(status_code=403, detail="Masa penilaian sudah dikunci oleh Kabid SDM, nilai tidak dapat diubah")
+    if _is_penilaian_approved(p):
+        raise HTTPException(status_code=403, detail="Penilaian sudah berstatus Approved/Disetujui. Batalkan persetujuan terlebih dahulu jika ingin mengubah nilai.")
     emp = await db.employees.find_one({"id": p["pegawai_id"]}, {"_id": 0}) or {}
     is_allowed = (
         user.role == "kabid_sdm"
@@ -7130,6 +7269,8 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
     if not p: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     if _is_penilaian_locked(p, await _locked_period_keys()):
         raise HTTPException(status_code=403, detail="Masa penilaian sudah dikunci oleh Kabid SDM, nilai tidak dapat diubah")
+    if _is_penilaian_approved(p):
+        raise HTTPException(status_code=403, detail="Penilaian sudah berstatus Approved/Disetujui. Batalkan persetujuan terlebih dahulu jika ingin mengubah nilai.")
     emp = await db.employees.find_one({"id": p["pegawai_id"]}, {"_id": 0}) or {}
     indirect = await _indirect_boss_id(emp)
     tier2_target = (emp.get("penilai_tier2") or "") or indirect
@@ -7183,6 +7324,8 @@ async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = 
         raise HTTPException(status_code=404, detail="Penilaian tidak ditemukan")
     if _is_penilaian_locked(p, await _locked_period_keys()):
         raise HTTPException(status_code=403, detail="Penilaian sedang dikunci. Buka kunci terlebih dahulu untuk mengubah nilai.")
+    if _is_penilaian_approved(p):
+        raise HTTPException(status_code=403, detail="Penilaian sudah berstatus Approved/Disetujui. Batalkan persetujuan terlebih dahulu jika ingin mengubah nilai.")
     try:
         nilai = float(body.get("nilai_disiplin") or 0)
     except (TypeError, ValueError):
@@ -7878,6 +8021,8 @@ def _describe_activity(method: str, path: str) -> tuple[str, str]:
             return "penilaian", f"{verb} kegiatan Yayasan"
         if "/locks" in p or "/lock" in p:
             return "penilaian", "Mengubah status kunci masa penilaian"
+        if "/approve" in p or "/bulk-approve" in p:
+            return "penilaian", "Menyetujui/mengubah status persetujuan penilaian"
         if "/atasan-tidak-langsung" in p or "/tier2" in p:
             return "penilaian", "Menyimpan/mengedit penilaian Tier 2"
         if "/disiplin-kabid" in p:
@@ -8038,13 +8183,48 @@ async def export_activity_logs(
 
 
 # ==================== HALAQOH / PEMBINAAN UPA ====================
-DEFAULT_UPA_INDIKATOR = [
-    "Tilawah Al-Qur'an",
-    "Shalat Berjamaah / Dhuha",
-    "Al-Ma'tsurat / Dzikir",
-    "Puasa Sunnah",
-    "Hafalan / Tsaqofah",
-]
+UPA_JENJANG = ["Muda", "Pratama", "Madya", "Dewasa"]
+
+DEFAULT_UPA_INDIKATOR_JENJANG: dict[str, list[str]] = {
+    "Muda": [
+        "Tilawah Al-Qur'an (Min. 30 Ayat/Hari)",
+        "Shalat Berjamaah & Dhuha",
+        "Al-Ma'tsurat / Dzikir Harian",
+        "Puasa Sunnah",
+        "Hafalan / Tsaqofah Dasar",
+    ],
+    "Pratama": [
+        "Tilawah Al-Qur'an (Min. 1/2 Juz/Hari)",
+        "Shalat Berjamaah, Dhuha & Rawatib",
+        "Qiyamullail / Tahajjud",
+        "Al-Ma'tsurat Pagi & Petang",
+        "Infaq & Kajian Pekanan",
+    ],
+    "Madya": [
+        "Tilawah Al-Qur'an (Min. 1 Juz/Hari)",
+        "Shalat Berjamaah & Qiyamullail Rutin",
+        "Al-Ma'tsurat Pagi & Petang",
+        "Puasa Sunnah Senin-Kamis & Infaq",
+        "Hafalan, Tadabbur & Pelayanan Dakwah",
+    ],
+    "Dewasa": [
+        "Tilawah & Tadabbur Al-Qur'an Harian",
+        "Qiyamullail, Dhuha & Sunnah Rawatib",
+        "Al-Ma'tsurat & Istighfar Harian",
+        "Puasa Sunnah, Ziswaf & Keteladanan",
+        "Pembinaan, Dakwah & Penguasaan Tsaqofah",
+    ],
+}
+
+DEFAULT_UPA_INDIKATOR = list(DEFAULT_UPA_INDIKATOR_JENJANG["Muda"])
+
+
+def _normalize_upa_jenjang(val: Optional[str], default: str = "Muda") -> str:
+    s = str(val or "").strip().lower()
+    for j in UPA_JENJANG:
+        if s == j.lower():
+            return j
+    return default
 
 
 def _clean_upa_indikator(raw) -> list[str]:
@@ -8062,12 +8242,40 @@ def _clean_upa_indikator(raw) -> list[str]:
     return out
 
 
+async def _get_upa_indikator_by_jenjang() -> dict[str, list[str]]:
+    st = await db.settings.find_one({"_id": "app"}, {"_id": 0, "upa_indikator": 1, "upa_indikator_jenjang": 1}) or {}
+    raw_map = st.get("upa_indikator_jenjang") if isinstance(st.get("upa_indikator_jenjang"), dict) else {}
+    raw_ci = {str(k or "").strip().lower(): v for k, v in raw_map.items()}
+    legacy = _clean_upa_indikator(st.get("upa_indikator") or [])
+    result: dict[str, list[str]] = {}
+    for j in UPA_JENJANG:
+        cleaned = _clean_upa_indikator(raw_ci.get(j.lower()) or [])
+        if cleaned:
+            result[j] = cleaned
+        elif j == "Muda" and legacy:
+            result[j] = legacy
+        else:
+            result[j] = list(DEFAULT_UPA_INDIKATOR_JENJANG[j])
+    return result
+
+
 async def _get_upa_indikator_list() -> list[str]:
-    st = await db.settings.find_one({"_id": "app"}, {"_id": 0, "upa_indikator": 1}) or {}
-    items = st.get("upa_indikator")
-    if items is None:
-        return list(DEFAULT_UPA_INDIKATOR)
-    return _clean_upa_indikator(items) or list(DEFAULT_UPA_INDIKATOR)
+    by_j = await _get_upa_indikator_by_jenjang()
+    return by_j.get("Muda", list(DEFAULT_UPA_INDIKATOR))
+
+
+def _clean_anggota_jenjang(raw, allowed_ids: set[str], group_jenjang: str) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for eid, val in raw.items():
+        clean_eid = str(eid or "").strip()
+        if not clean_eid or clean_eid not in allowed_ids:
+            continue
+        norm = _normalize_upa_jenjang(val, default="")
+        if norm and norm != group_jenjang:
+            out[clean_eid] = norm
+    return out
 
 
 def _sanitize_capaian_anggota(raw, allowed_emp_ids: set[str]) -> dict:
@@ -8103,32 +8311,44 @@ def _enrich_upa_group_for_user(g: dict, emp_map: dict, user: UserOut) -> dict:
     emp_id = user.employee_id or ""
     p_ids = list(dict.fromkeys(g.get("pembina_ids") or []))
     a_ids = list(dict.fromkeys(g.get("anggota_ids") or []))
+    group_jenjang = _normalize_upa_jenjang(g.get("jenjang"), "Muda")
+    raw_aj = g.get("anggota_jenjang") if isinstance(g.get("anggota_jenjang"), dict) else {}
     is_pembina = bool(emp_id and emp_id in p_ids)
     is_anggota = bool(emp_id and emp_id in a_ids)
     can_manage_group = is_mgr
     can_input_presensi = is_mgr or is_pembina
     can_view_muasyirot = is_mgr or is_pembina
 
-    def _brief(eid: str) -> dict:
+    def _brief(eid: str, include_jenjang: bool = False) -> dict:
         e = emp_map.get(eid) or {}
-        return {
+        d = {
             "id": eid,
             "nama": e.get("nama") or "(Pegawai)",
             "nip": e.get("nip") or "",
             "jabatan": e.get("jabatan") or "",
             "unit": e.get("unit") or "",
         }
+        if include_jenjang:
+            d["jenjang"] = _normalize_upa_jenjang(raw_aj.get(eid), group_jenjang)
+        return d
 
-    anggota_out = [_brief(x) for x in a_ids] if can_input_presensi else ([_brief(emp_id)] if is_anggota else [])
+    anggota_out = [_brief(x, True) for x in a_ids] if can_input_presensi else ([_brief(emp_id, True)] if is_anggota else [])
+    anggota_jenjang_out = (
+        {eid: _normalize_upa_jenjang(val, group_jenjang) for eid, val in raw_aj.items() if eid in a_ids}
+        if can_input_presensi
+        else {}
+    )
     return {
         "id": g["id"],
         "kode_upa": g.get("kode_upa") or "",
         "nama_upa": g.get("nama_upa") or "",
+        "jenjang": group_jenjang,
         "aktif": bool(g.get("aktif", True)),
         "pembina_ids": p_ids,
         "pembina": [_brief(x) for x in p_ids],
         "anggota_ids": a_ids if can_input_presensi else ([emp_id] if is_anggota else []),
         "anggota": anggota_out,
+        "anggota_jenjang": anggota_jenjang_out,
         "jumlah_anggota": len(a_ids),
         "can_manage_group": can_manage_group,
         "can_input_presensi": can_input_presensi,
@@ -8169,7 +8389,9 @@ async def get_upa_context(user: UserOut = Depends(current_user)):
     groups, _ = await _load_visible_upa_groups(user)
     is_pembina = any(g.get("can_input_presensi") and not is_mgr for g in groups) or bool(user.is_upa_pembina)
     is_anggota = any(g.get("my_role") == "anggota" for g in groups) or bool(user.is_upa_anggota)
-    indikator = await _get_upa_indikator_list() if (is_mgr or is_pembina) else []
+    can_see_indikator = is_mgr or is_pembina
+    indikator_by_jenjang = await _get_upa_indikator_by_jenjang() if can_see_indikator else {}
+    indikator = indikator_by_jenjang.get("Muda", []) if can_see_indikator else []
     employees_list = []
     if is_mgr:
         employees_list = await db.employees.find(
@@ -8181,7 +8403,9 @@ async def get_upa_context(user: UserOut = Depends(current_user)):
         "is_kabid_sdm": user.role == "kabid_sdm",
         "is_pembina": is_pembina,
         "is_anggota": is_anggota,
+        "jenjang_options": list(UPA_JENJANG),
         "indikator": indikator,
+        "indikator_by_jenjang": indikator_by_jenjang,
         "employees": employees_list,
         "groups": groups,
     }
@@ -8214,16 +8438,48 @@ async def set_upa_manager(user_id: str, body: dict, user: UserOut = Depends(requ
 async def get_upa_indikator(user: UserOut = Depends(current_user)):
     if not (_is_upa_manager(user) or user.is_upa_pembina):
         raise HTTPException(status_code=403, detail="Indikator Mu'asyirot hanya dapat diakses oleh Kabid SDM, Pengelola UPA, atau Pembina UPA")
-    return {"indikator": await _get_upa_indikator_list()}
+    by_j = await _get_upa_indikator_by_jenjang()
+    return {
+        "jenjang_options": list(UPA_JENJANG),
+        "indikator_by_jenjang": by_j,
+        "indikator": by_j.get("Muda", []),
+    }
 
 
 @api_router.put("/upa/indikator")
 async def put_upa_indikator(body: dict, user: UserOut = Depends(require_upa_manager)):
-    items = _clean_upa_indikator(body.get("indikator") or [])
-    if not items:
-        raise HTTPException(status_code=400, detail="Minimal 1 indikator capaian / Mu'asyirot wajib diisi")
-    await db.settings.update_one({"_id": "app"}, {"$set": {"upa_indikator": items}}, upsert=True)
-    return {"indikator": items}
+    current_by_j = await _get_upa_indikator_by_jenjang()
+    if isinstance(body.get("indikator_by_jenjang"), dict):
+        raw_map = {str(k or "").strip().lower(): v for k, v in body["indikator_by_jenjang"].items()}
+        next_map: dict[str, list[str]] = {}
+        for j in UPA_JENJANG:
+            cleaned = _clean_upa_indikator(raw_map.get(j.lower()) if j.lower() in raw_map else current_by_j[j])
+            if not cleaned:
+                raise HTTPException(status_code=400, detail=f"Minimal 1 indikator Mu'asyirot wajib diisi untuk jenjang {j}")
+            next_map[j] = cleaned
+    elif body.get("jenjang"):
+        target_j = _normalize_upa_jenjang(body.get("jenjang"), default="")
+        if not target_j:
+            raise HTTPException(status_code=400, detail="Jenjang UPA tidak valid (pilih Muda, Pratama, Madya, atau Dewasa)")
+        items = _clean_upa_indikator(body.get("indikator") or [])
+        if not items:
+            raise HTTPException(status_code=400, detail=f"Minimal 1 indikator capaian / Mu'asyirot wajib diisi untuk jenjang {target_j}")
+        next_map = {**current_by_j, target_j: items}
+    else:
+        items = _clean_upa_indikator(body.get("indikator") or [])
+        if not items:
+            raise HTTPException(status_code=400, detail="Minimal 1 indikator capaian / Mu'asyirot wajib diisi")
+        next_map = {**current_by_j, "Muda": items}
+    await db.settings.update_one(
+        {"_id": "app"},
+        {"$set": {"upa_indikator_jenjang": next_map, "upa_indikator": next_map["Muda"]}},
+        upsert=True,
+    )
+    return {
+        "jenjang_options": list(UPA_JENJANG),
+        "indikator_by_jenjang": next_map,
+        "indikator": next_map["Muda"],
+    }
 
 
 @api_router.get("/upa/groups")
@@ -8251,13 +8507,17 @@ async def create_upa_group(body: dict, user: UserOut = Depends(require_upa_manag
     anggota_ids = [x for x in anggota_ids if x in valid_eids]
     if not pembina_ids:
         raise HTTPException(status_code=400, detail="Data pegawai pembina tidak ditemukan")
+    group_jenjang = _normalize_upa_jenjang(body.get("jenjang"), "Muda")
+    anggota_jenjang = _clean_anggota_jenjang(body.get("anggota_jenjang"), set(anggota_ids), group_jenjang)
     now_iso = datetime.now(timezone.utc).isoformat()
     doc = {
         "id": str(uuid.uuid4()),
         "kode_upa": kode,
         "nama_upa": str(body.get("nama_upa") or "").strip(),
+        "jenjang": group_jenjang,
         "pembina_ids": pembina_ids,
         "anggota_ids": anggota_ids,
+        "anggota_jenjang": anggota_jenjang,
         "aktif": bool(body.get("aktif", True)),
         "created_by": user.user_id,
         "created_by_name": user.name,
@@ -8304,11 +8564,19 @@ async def update_upa_group(upa_id: str, body: dict, user: UserOut = Depends(requ
     anggota_ids = [x for x in anggota_ids if x in valid_eids]
     if not pembina_ids:
         raise HTTPException(status_code=400, detail="Data pegawai pembina tidak ditemukan")
+    group_jenjang = _normalize_upa_jenjang(
+        body.get("jenjang") if "jenjang" in body else existing.get("jenjang"),
+        "Muda",
+    )
+    raw_aj = body.get("anggota_jenjang") if "anggota_jenjang" in body else existing.get("anggota_jenjang")
+    anggota_jenjang = _clean_anggota_jenjang(raw_aj, set(anggota_ids), group_jenjang)
     updates = {
         "kode_upa": kode,
         "nama_upa": str(body.get("nama_upa") if "nama_upa" in body else existing.get("nama_upa") or "").strip(),
+        "jenjang": group_jenjang,
         "pembina_ids": pembina_ids,
         "anggota_ids": anggota_ids,
+        "anggota_jenjang": anggota_jenjang,
         "aktif": bool(body.get("aktif", existing.get("aktif", True))),
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "updated_by": user.name,
@@ -8340,6 +8608,7 @@ def _session_view_for_user(s: dict, group: dict, user: UserOut) -> dict:
         "upa_id": s["upa_id"],
         "kode_upa": group.get("kode_upa") or "",
         "nama_upa": group.get("nama_upa") or "",
+        "jenjang": _normalize_upa_jenjang(group.get("jenjang"), "Muda"),
         "tanggal": s.get("tanggal") or "",
         "materi": s.get("materi") or "",
         "catatan": s.get("catatan") or "",
@@ -8568,6 +8837,7 @@ async def get_upa_rekap(
             "id": g["id"],
             "kode_upa": g["kode_upa"],
             "nama_upa": g["nama_upa"],
+            "jenjang": g["jenjang"],
             "pembina": g["pembina"],
             "total_pertemuan": total_pertemuan,
             "jumlah_anggota": g["jumlah_anggota"],

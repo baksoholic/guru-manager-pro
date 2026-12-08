@@ -36,7 +36,11 @@ export default function PenilaianRadar({ empId }) {
         )}
       </div>
       {!data.available || data.aspek.length === 0 ? (
-        <p className="text-center text-slate-400 font-mono text-xs py-12">Belum ada penilaian untuk pegawai ini.</p>
+        <p className="text-center text-slate-400 font-mono text-xs py-12">
+          {data.awaiting_approval
+            ? "Penilaian belum dapat dilihat karena menunggu persetujuan (Approved) dari Kabid SDM."
+            : "Belum ada penilaian untuk pegawai ini."}
+        </p>
       ) : (
         <>
         {data.di_bawah_target?.length > 0 && (

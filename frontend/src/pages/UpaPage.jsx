@@ -27,6 +27,14 @@ import { toast } from "sonner";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
+const UPA_JENJANG = ["Muda", "Pratama", "Madya", "Dewasa"];
+const JENJANG_BADGE_CLASS = {
+  Muda: "border-emerald-300 bg-emerald-50 text-[#047857]",
+  Pratama: "border-sky-300 bg-sky-50 text-[#0284c7]",
+  Madya: "border-amber-300 bg-amber-50 text-amber-800",
+  Dewasa: "border-purple-300 bg-purple-50 text-purple-800",
+};
+
 export default function UpaPage() {
   const { user, refresh: refreshAuth } = useAuth();
   const [loading, setLoading] = useState(true);
@@ -35,7 +43,9 @@ export default function UpaPage() {
     is_kabid_sdm: false,
     is_pembina: false,
     is_anggota: false,
+    jenjang_options: UPA_JENJANG,
     indikator: [],
+    indikator_by_jenjang: {},
     employees: [],
     groups: [],
   });
@@ -54,16 +64,24 @@ export default function UpaPage() {
   const [groupForm, setGroupForm] = useState({
     kode_upa: "",
     nama_upa: "",
+    jenjang: "Muda",
     pembina_ids: [],
     anggota_ids: [],
+    anggota_jenjang: {},
     aktif: true,
   });
   const [empSearchPembina, setEmpSearchPembina] = useState("");
   const [empSearchAnggota, setEmpSearchAnggota] = useState("");
   const [savingGroup, setSavingGroup] = useState(false);
 
-  // Indikator master state (Kabid SDM / Pengelola UPA)
-  const [indikatorList, setIndikatorList] = useState([]);
+  // Indikator master state per Jenjang (Kabid SDM / Pengelola UPA)
+  const [activeIndikatorJenjang, setActiveIndikatorJenjang] = useState("Muda");
+  const [indikatorByJenjang, setIndikatorByJenjang] = useState({
+    Muda: [],
+    Pratama: [],
+    Madya: [],
+    Dewasa: [],
+  });
   const [savingIndikator, setSavingIndikator] = useState(false);
 
   // Pengelola UPA designation search (Kabid SDM only)
@@ -98,7 +116,12 @@ export default function UpaPage() {
       ]);
       const cData = cRes.data || {};
       setCtx(cData);
-      setIndikatorList(cData.indikator || []);
+      const jenjangOpts = cData.jenjang_options?.length ? cData.jenjang_options : UPA_JENJANG;
+      const nextByJ = {};
+      for (const j of jenjangOpts) {
+        nextByJ[j] = [...(cData.indikator_by_jenjang?.[j] || (j === "Muda" ? cData.indikator || [] : []))];
+      }
+      setIndikatorByJenjang(nextByJ);
       setRekap(rRes.data || { groups: [] });
       setSessions(sRes.data || []);
 
@@ -127,7 +150,15 @@ export default function UpaPage() {
   // --- Group CRUD handlers ---
   const openCreateGroup = () => {
     setEditingGroup(null);
-    setGroupForm({ kode_upa: "", nama_upa: "", pembina_ids: [], anggota_ids: [], aktif: true });
+    setGroupForm({
+      kode_upa: "",
+      nama_upa: "",
+      jenjang: "Muda",
+      pembina_ids: [],
+      anggota_ids: [],
+      anggota_jenjang: {},
+      aktif: true,
+    });
     setEmpSearchPembina("");
     setEmpSearchAnggota("");
     setGroupOpen(true);
@@ -138,8 +169,10 @@ export default function UpaPage() {
     setGroupForm({
       kode_upa: g.kode_upa || "",
       nama_upa: g.nama_upa || "",
+      jenjang: g.jenjang || "Muda",
       pembina_ids: g.pembina_ids || [],
       anggota_ids: g.anggota_ids || [],
+      anggota_jenjang: { ...(g.anggota_jenjang || {}) },
       aktif: g.aktif !== false,
     });
     setEmpSearchPembina("");
@@ -152,13 +185,33 @@ export default function UpaPage() {
       const exists = prev[field].includes(eid);
       const nextField = exists ? prev[field].filter(x => x !== eid) : [...prev[field], eid];
       if (field === "pembina_ids" && !exists) {
+        const nextAj = { ...(prev.anggota_jenjang || {}) };
+        delete nextAj[eid];
         return {
           ...prev,
           pembina_ids: nextField,
           anggota_ids: prev.anggota_ids.filter(x => x !== eid),
+          anggota_jenjang: nextAj,
         };
       }
+      if (field === "anggota_ids" && exists) {
+        const nextAj = { ...(prev.anggota_jenjang || {}) };
+        delete nextAj[eid];
+        return { ...prev, [field]: nextField, anggota_jenjang: nextAj };
+      }
       return { ...prev, [field]: nextField };
+    });
+  };
+
+  const setAnggotaJenjang = (eid, val) => {
+    setGroupForm(prev => {
+      const nextAj = { ...(prev.anggota_jenjang || {}) };
+      if (!val || val === prev.jenjang) {
+        delete nextAj[eid];
+      } else {
+        nextAj[eid] = val;
+      }
+      return { ...prev, anggota_jenjang: nextAj };
     });
   };
 
@@ -198,12 +251,20 @@ export default function UpaPage() {
   };
 
   const saveIndikator = async () => {
-    const clean = indikatorList.map(x => String(x || "").trim()).filter(Boolean);
-    if (!clean.length) return toast.error("Minimal 1 indikator Mu'asyirot wajib diisi");
+    const jenjangOpts = ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG;
+    const cleanedMap = {};
+    for (const j of jenjangOpts) {
+      const clean = (indikatorByJenjang[j] || []).map(x => String(x || "").trim()).filter(Boolean);
+      if (!clean.length) {
+        setActiveIndikatorJenjang(j);
+        return toast.error(`Minimal 1 indikator Mu'asyirot wajib diisi untuk jenjang ${j}`);
+      }
+      cleanedMap[j] = clean;
+    }
     setSavingIndikator(true);
     try {
-      await api.put("/upa/indikator", { indikator: clean });
-      toast.success("Indikator capaian / Mu'asyirot tersimpan");
+      await api.put("/upa/indikator", { indikator_by_jenjang: cleanedMap });
+      toast.success("Indikator capaian / Mu'asyirot untuk semua jenjang tersimpan");
       await loadAll();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal menyimpan indikator");
@@ -488,6 +549,9 @@ export default function UpaPage() {
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <Badge className="rounded-sm font-mono bg-[#047857] text-white hover:bg-[#047857]">{g.kode_upa}</Badge>
+                      <Badge variant="outline" className={`rounded-sm font-mono text-[10px] ${JENJANG_BADGE_CLASS[g.jenjang] || JENJANG_BADGE_CLASS.Muda}`}>
+                        Jenjang {g.jenjang || "Muda"}
+                      </Badge>
                       {g.nama_upa && <h3 className="font-display text-base font-bold text-slate-900">{g.nama_upa}</h3>}
                     </div>
                     <p className="text-xs text-slate-600 mt-1">
@@ -575,7 +639,12 @@ export default function UpaPage() {
                             <TableRow key={m.id}>
                               <TableCell className="font-mono text-xs text-slate-400">{idx + 1}</TableCell>
                               <TableCell className="font-medium text-sm">
-                                {m.nama}
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>{m.nama}</span>
+                                  <Badge variant="outline" className={`rounded-sm text-[9px] font-mono ${JENJANG_BADGE_CLASS[m.jenjang || g.jenjang] || JENJANG_BADGE_CLASS.Muda}`}>
+                                    {m.jenjang || g.jenjang || "Muda"}
+                                  </Badge>
+                                </div>
                                 <span className="block text-[11px] font-mono text-slate-400">{m.nip}</span>
                               </TableCell>
                               <TableCell className="text-xs text-slate-600">{m.unit} · {m.jabatan}</TableCell>
@@ -657,9 +726,16 @@ export default function UpaPage() {
                           <TableRow key={s.id}>
                             <TableCell className="font-mono text-xs whitespace-nowrap font-semibold">{s.tanggal}</TableCell>
                             <TableCell>
-                              <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-emerald-300 bg-emerald-50 text-[#047857]">
-                                {s.kode_upa}
-                              </Badge>
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <Badge variant="outline" className="rounded-sm font-mono text-[10px] border-emerald-300 bg-emerald-50 text-[#047857]">
+                                  {s.kode_upa}
+                                </Badge>
+                                {s.jenjang && (
+                                  <Badge variant="outline" className={`rounded-sm font-mono text-[9px] ${JENJANG_BADGE_CLASS[s.jenjang] || JENJANG_BADGE_CLASS.Muda}`}>
+                                    {s.jenjang}
+                                  </Badge>
+                                )}
+                              </div>
                             </TableCell>
                             <TableCell className="text-xs text-slate-700">{s.materi || "—"}</TableCell>
                             <TableCell className="text-right font-mono text-xs">
@@ -733,6 +809,7 @@ export default function UpaPage() {
                   <TableHeader>
                     <TableRow className="bg-slate-50/80">
                       <TableHead>Kode UPA</TableHead>
+                      <TableHead>Jenjang</TableHead>
                       <TableHead>Keterangan / Nama</TableHead>
                       <TableHead>Pembina UPA</TableHead>
                       <TableHead>Anggota</TableHead>
@@ -742,7 +819,7 @@ export default function UpaPage() {
                   <TableBody>
                     {(ctx.groups || []).length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={5} className="text-center py-8 text-xs font-mono text-slate-400">
+                        <TableCell colSpan={6} className="text-center py-8 text-xs font-mono text-slate-400">
                           Belum ada kelompok UPA. Klik "Tambah Kelompok UPA" untuk membuat kode pembinaan pertama.
                         </TableCell>
                       </TableRow>
@@ -751,6 +828,11 @@ export default function UpaPage() {
                         <TableRow key={g.id}>
                           <TableCell>
                             <Badge className="rounded-sm font-mono bg-[#047857] text-white hover:bg-[#047857]">{g.kode_upa}</Badge>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className={`rounded-sm font-mono text-[10px] ${JENJANG_BADGE_CLASS[g.jenjang] || JENJANG_BADGE_CLASS.Muda}`}>
+                              {g.jenjang || "Muda"}
+                            </Badge>
                           </TableCell>
                           <TableCell className="text-sm font-medium">{g.nama_upa || "—"}</TableCell>
                           <TableCell className="text-xs">
@@ -786,30 +868,66 @@ export default function UpaPage() {
               </div>
             </Card>
 
-            {/* Master Indikator Mu'asyirot */}
-            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+            {/* Master Indikator Mu'asyirot per Jenjang */}
+            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6" data-testid="upa-indikator-card">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
-                  <h3 className="font-display text-lg font-bold">Indikator Capaian / Mu'asyirot</h3>
-                  <p className="text-xs text-slate-500">Daftar indikator Mu'asyirot yang dapat diisi oleh Pembina UPA (tidak wajib diisi tiap pekan).</p>
+                  <h3 className="font-display text-lg font-bold">Indikator Capaian / Mu'asyirot per Jenjang</h3>
+                  <p className="text-xs text-slate-500">
+                    Atur daftar indikator Mu'asyirot untuk tiap jenjang pembinaan (<strong>Muda, Pratama, Madya, Dewasa</strong>). Tidak wajib diisi tiap pekan.
+                  </p>
                 </div>
-                <Button size="sm" onClick={saveIndikator} disabled={savingIndikator} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-9">
-                  <FloppyDisk size={13} weight="bold" className="mr-1.5" /> {savingIndikator ? "Menyimpan..." : "Simpan Indikator"}
+                <Button size="sm" onClick={saveIndikator} disabled={savingIndikator} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-9" data-testid="upa-save-indikator-btn">
+                  <FloppyDisk size={13} weight="bold" className="mr-1.5" /> {savingIndikator ? "Menyimpan..." : "Simpan Indikator Semua Jenjang"}
                 </Button>
               </div>
+              <div className="flex flex-wrap gap-2 mb-4 pb-3 border-b border-slate-100">
+                {(ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG).map(j => {
+                  const active = activeIndikatorJenjang === j;
+                  const count = (indikatorByJenjang[j] || []).filter(x => String(x || "").trim()).length;
+                  return (
+                    <button
+                      key={j}
+                      type="button"
+                      onClick={() => setActiveIndikatorJenjang(j)}
+                      data-testid={`upa-indikator-tab-${j}`}
+                      className={`px-3 py-1.5 rounded-sm text-xs font-medium border transition-colors flex items-center gap-1.5 ${
+                        active
+                          ? "border-[#047857] bg-[#047857] text-white"
+                          : "border-[#E4E4E7] bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span>{j}</span>
+                      <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded-sm ${active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
               <div className="space-y-2 max-w-xl">
-                {indikatorList.map((ind, idx) => (
+                {(indikatorByJenjang[activeIndikatorJenjang] || []).map((ind, idx) => (
                   <div key={idx} className="flex gap-2">
                     <Input
                       value={ind}
-                      onChange={e => setIndikatorList(indikatorList.map((x, i) => (i === idx ? e.target.value : x)))}
+                      onChange={e =>
+                        setIndikatorByJenjang(prev => ({
+                          ...prev,
+                          [activeIndikatorJenjang]: (prev[activeIndikatorJenjang] || []).map((x, i) => (i === idx ? e.target.value : x)),
+                        }))
+                      }
                       className="rounded-sm h-9"
-                      placeholder="Nama indikator Mu'asyirot"
+                      placeholder={`Nama indikator ${activeIndikatorJenjang}...`}
                     />
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => setIndikatorList(indikatorList.filter((_, i) => i !== idx))}
+                      onClick={() =>
+                        setIndikatorByJenjang(prev => ({
+                          ...prev,
+                          [activeIndikatorJenjang]: (prev[activeIndikatorJenjang] || []).filter((_, i) => i !== idx),
+                        }))
+                      }
                       className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"
                     >
                       <Trash size={14} weight="bold" />
@@ -820,10 +938,15 @@ export default function UpaPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => setIndikatorList([...indikatorList, ""])}
+                  onClick={() =>
+                    setIndikatorByJenjang(prev => ({
+                      ...prev,
+                      [activeIndikatorJenjang]: [...(prev[activeIndikatorJenjang] || []), ""],
+                    }))
+                  }
                   className="rounded-sm border-dashed h-9"
                 >
-                  <Plus size={12} weight="bold" className="mr-1.5" /> Tambah Indikator Mu'asyirot
+                  <Plus size={12} weight="bold" className="mr-1.5" /> Tambah Indikator ({activeIndikatorJenjang})
                 </Button>
               </div>
             </Card>
@@ -879,7 +1002,7 @@ export default function UpaPage() {
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <Label className="text-xs mb-1.5 block">Kode UPA *</Label>
                 <Input
@@ -889,6 +1012,19 @@ export default function UpaPage() {
                   className="rounded-sm h-9 font-mono uppercase"
                   data-testid="upa-kode-input"
                 />
+              </div>
+              <div>
+                <Label className="text-xs mb-1.5 block">Jenjang UPA *</Label>
+                <Select value={groupForm.jenjang || "Muda"} onValueChange={v => setGroupForm({ ...groupForm, jenjang: v })}>
+                  <SelectTrigger className="rounded-sm h-9 text-xs" data-testid="upa-jenjang-select">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG).map(j => (
+                      <SelectItem key={j} value={j}>{j}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div>
                 <Label className="text-xs mb-1.5 block">Nama / Keterangan Kelompok</Label>
@@ -938,12 +1074,27 @@ export default function UpaPage() {
               <div className="max-h-48 overflow-y-auto border border-emerald-200 rounded-sm divide-y divide-slate-100 bg-emerald-50/10">
                 {filteredAnggotaPool.map(e => {
                   const checked = groupForm.anggota_ids.includes(e.id);
+                  const customJ = groupForm.anggota_jenjang?.[e.id] || "";
                   return (
-                    <label key={e.id} className="flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-emerald-50">
-                      <input type="checkbox" checked={checked} onChange={() => toggleGroupId("anggota_ids", e.id)} className="rounded border-slate-300 text-[#047857]" />
-                      <span className="font-medium text-slate-900">{e.nama}</span>
-                      <span className="text-slate-400 font-mono text-[11px]">({e.unit} · {e.jabatan})</span>
-                    </label>
+                    <div key={e.id} className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-emerald-50">
+                      <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                        <input type="checkbox" checked={checked} onChange={() => toggleGroupId("anggota_ids", e.id)} className="rounded border-slate-300 text-[#047857]" />
+                        <span className="font-medium text-slate-900 truncate">{e.nama}</span>
+                        <span className="text-slate-400 font-mono text-[11px] truncate">({e.unit} · {e.jabatan})</span>
+                      </label>
+                      {checked && (
+                        <select
+                          value={customJ || groupForm.jenjang || "Muda"}
+                          onChange={ev => setAnggotaJenjang(e.id, ev.target.value)}
+                          title="Jenjang pegawai pada kelompok ini"
+                          className="h-7 px-2 rounded-sm border border-emerald-300 bg-white text-[11px] font-mono text-slate-700 shrink-0"
+                        >
+                          {(ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG).map(j => (
+                            <option key={j} value={j}>{j === groupForm.jenjang ? `${j} (Default)` : j}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1081,11 +1232,20 @@ export default function UpaPage() {
                 <div className="p-3 pt-2 border-t border-sky-200 space-y-3 bg-white max-h-80 overflow-y-auto">
                   {(selectedSessionGroup?.anggota || []).map(a => {
                     const empCap = sessForm.capaian_anggota[a.id] || { indikator: {}, catatan: "" };
+                    const empJenjang = a.jenjang || selectedSessionGroup?.jenjang || "Muda";
+                    const baseInds = ctx.indikator_by_jenjang?.[empJenjang] || ctx.indikator || [];
+                    const existingKeys = Object.keys(empCap.indikator || {});
+                    const memberInds = [...baseInds, ...existingKeys.filter(k => !baseInds.includes(k))];
                     return (
                       <div key={a.id} className="p-3 rounded-sm border border-slate-200 bg-slate-50/40 space-y-2">
-                        <p className="text-xs font-bold text-slate-800">{a.nama} <span className="font-normal text-slate-400 font-mono">({a.unit})</span></p>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <p className="text-xs font-bold text-slate-800">{a.nama} <span className="font-normal text-slate-400 font-mono">({a.unit})</span></p>
+                          <Badge variant="outline" className={`rounded-sm text-[10px] font-mono ${JENJANG_BADGE_CLASS[empJenjang] || JENJANG_BADGE_CLASS.Muda}`}>
+                            Jenjang {empJenjang}
+                          </Badge>
+                        </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {(ctx.indikator || []).map(ind => (
+                          {memberInds.map(ind => (
                             <div key={ind}>
                               <Label className="text-[11px] text-slate-600 mb-0.5 block">{ind}</Label>
                               <Input
