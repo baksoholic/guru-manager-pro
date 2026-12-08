@@ -284,6 +284,12 @@ export default function PenilaianPage() {
     }
   };
 
+  const applyKabidDisiplinToAspek = (aspekList, kabidNilai) => {
+    const dk = Number(kabidNilai || 0);
+    if (!dk || dk <= 0) return aspekList;
+    return (aspekList || []).map(a => (isDisiplinAspek(a.nama) ? { ...a, nilai: dk } : a));
+  };
+
   const applyTier2Match = (
     pegawaiId, nextTahun, nextTw, nextPeriode, nextMulai, nextSelesai,
     sourceList = allItems, aspekMaster = master, kMap = khususMap, empList = employees
@@ -291,7 +297,10 @@ export default function PenilaianPage() {
     const d = getTriwulanDates(nextTw, nextTahun);
     const m = findMatchingAppraisal(sourceList, pegawaiId, nextTahun, nextTw, nextPeriode);
     const hasT2 = Boolean(m?.aspek_atasan_tidak_langsung?.length);
+    const kabidDisc = Number(m?.nilai_disiplin_kabid || 0);
+    const isFrozen = Boolean(m?.is_locked || m?.is_approved);
     if (m && hasT2) {
+      const merged = buildFormAspects(pegawaiId, m.aspek_atasan_tidak_langsung || [], m.pegawai?.jabatan, aspekMaster, kMap, empList);
       setTier2Form({
         id: m.id,
         pegawai_id: pegawaiId,
@@ -300,13 +309,15 @@ export default function PenilaianPage() {
         tanggal_mulai: m.tanggal_mulai || nextMulai || d.start,
         tanggal_selesai: m.tanggal_selesai || nextSelesai || d.end,
         periode: m.periode || nextPeriode,
-        aspek: buildFormAspects(pegawaiId, m.aspek_atasan_tidak_langsung || [], m.pegawai?.jabatan, aspekMaster, kMap, empList),
+        aspek: applyKabidDisiplinToAspek(merged, kabidDisc),
         catatan: m.catatan_atasan_tidak_langsung || "",
         presensi_ringkas: m.presensi_ringkas || null,
+        kabidDisiplin: kabidDisc,
         isEditingExisting: true,
-        isLocked: Boolean(m.is_locked),
+        isLocked: isFrozen,
       });
     } else {
+      const fresh = buildFormAspects(pegawaiId, [], m?.pegawai?.jabatan, aspekMaster, kMap, empList);
       setTier2Form({
         id: m?.id || null,
         pegawai_id: pegawaiId,
@@ -315,11 +326,12 @@ export default function PenilaianPage() {
         tanggal_mulai: m?.tanggal_mulai || nextMulai || d.start,
         tanggal_selesai: m?.tanggal_selesai || nextSelesai || d.end,
         periode: m?.periode || nextPeriode,
-        aspek: buildFormAspects(pegawaiId, [], m?.pegawai?.jabatan, aspekMaster, kMap, empList),
+        aspek: applyKabidDisiplinToAspek(fresh, kabidDisc),
         catatan: "",
         presensi_ringkas: m?.presensi_ringkas || null,
+        kabidDisiplin: kabidDisc,
         isEditingExisting: false,
-        isLocked: Boolean(m?.is_locked),
+        isLocked: isFrozen,
       });
     }
   };
@@ -577,6 +589,7 @@ export default function PenilaianPage() {
         });
       } else {
         await api.post("/penilaian/tier2", {
+          penilaian_id: tier2Form.id || undefined,
           pegawai_id: tier2Form.pegawai_id,
           tahun: tier2Form.tahun,
           triwulan: tier2Form.triwulan,
@@ -601,6 +614,7 @@ export default function PenilaianPage() {
         aspek: master.map(nama => ({ nama, kategori: "umum", nilai: 0 })),
         catatan: "",
         presensi_ringkas: null,
+        kabidDisiplin: 0,
         isEditingExisting: false,
         isLocked: false,
       });
@@ -1395,8 +1409,15 @@ export default function PenilaianPage() {
           {selectedTier2Row && (
             <div className="mb-4 p-2.5 rounded-sm border border-sky-200 bg-white/90 flex flex-wrap items-center gap-4 text-xs text-slate-700">
               <span className="font-semibold text-sky-900">
-                Melanjutkan Penilaian Tier 1 ({selectedTier2Row.periode}) · Nilai Atasan: <strong>{Number(selectedTier2Row.rata_atasan || 0).toFixed(2)}</strong>
+                {selectedTier2Row.aspek_atasan?.length
+                  ? <>Melanjutkan Penilaian Tier 1 ({selectedTier2Row.periode}) · Nilai Atasan: <strong>{Number(selectedTier2Row.rata_atasan || 0).toFixed(2)}</strong></>
+                  : <>Data Penilaian ({selectedTier2Row.periode})</>}
               </span>
+              {Number(selectedTier2Row.nilai_disiplin_kabid || 0) > 0 && (
+                <span className="font-mono text-purple-800 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded-sm">
+                  Disiplin Kabid SDM: <strong>{Number(selectedTier2Row.nilai_disiplin_kabid).toFixed(1)}</strong> (otomatis disalin)
+                </span>
+              )}
               {selectedTier2Row.presensi_ringkas && (
                 <>
                   <span className="font-mono">Hadir: <strong>{selectedTier2Row.presensi_ringkas.hadir} hari</strong></span>
@@ -1410,8 +1431,10 @@ export default function PenilaianPage() {
             const tier2Jab = getEmployeeJabatan(tier2Form.pegawai_id, selectedTier2Row?.pegawai?.jabatan);
             const umumIndices = tier2Form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => (a.kategori || "umum") !== "khusus");
             const khususIndices = tier2Form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => a.kategori === "khusus");
+            const kabidDiscVal = Number(tier2Form.kabidDisiplin || selectedTier2Row?.nilai_disiplin_kabid || 0);
             const renderTier2Row = ({ a, idx }) => {
               const isDisc = isDisiplinAspek(a.nama);
+              const autoFromKabid = isDisc && kabidDiscVal > 0;
               return (
                 <div key={idx} className="grid grid-cols-12 gap-2 mb-2 items-center">
                   <div className="col-span-8 flex items-center gap-2">
@@ -1421,11 +1444,15 @@ export default function PenilaianPage() {
                         Khusus Jabatan
                       </Badge>
                     )}
-                    {isDisc && !isKabidSDM && (
-                      <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-white text-purple-700">
-                        Opsional
+                    {autoFromKabid ? (
+                      <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-purple-50 text-purple-800">
+                        Otomatis Kabid SDM: {kabidDiscVal.toFixed(1)}
                       </Badge>
-                    )}
+                    ) : isDisc && !isKabidSDM ? (
+                      <Badge variant="outline" className="hidden sm:inline-flex shrink-0 rounded-sm text-[9px] font-mono border-purple-300 bg-white text-purple-700">
+                        Otomatis jika Kabid sudah menilai
+                      </Badge>
+                    ) : null}
                   </div>
                   <div className="col-span-4">
                     <Input
@@ -1433,11 +1460,12 @@ export default function PenilaianPage() {
                       min={1}
                       max={10}
                       step="0.5"
-                      disabled={Boolean(tier2Form.isLocked)}
-                      value={a.nilai || ""}
+                      disabled={Boolean(tier2Form.isLocked) || autoFromKabid}
+                      value={autoFromKabid ? kabidDiscVal : (a.nilai || "")}
                       onChange={e => set2Aspek(idx, "nilai", e.target.value)}
-                      className="rounded-sm h-9 font-mono text-center bg-white"
+                      className={`rounded-sm h-9 font-mono text-center ${autoFromKabid ? "bg-purple-50 text-purple-900 font-bold border-purple-300" : "bg-white"}`}
                       placeholder={!isKabidSDM && isDisc ? "Opsional" : "1-10"}
+                      title={autoFromKabid ? "Nilai Kedisiplinan & Kehadiran otomatis sama dengan nilai dari Kabid SDM" : undefined}
                       data-testid={`tier2-aspek-nilai-${idx}`}
                     />
                   </div>
@@ -1720,6 +1748,7 @@ export default function PenilaianPage() {
                           size="sm"
                           data-testid={`tier2-btn-${p.id}`}
                           onClick={() => {
+                            const kabidDisc = Number(p.nilai_disiplin_kabid || 0);
                             setTier2Form({
                               id: p.id,
                               pegawai_id: p.pegawai_id,
@@ -1728,11 +1757,15 @@ export default function PenilaianPage() {
                               tanggal_mulai: p.tanggal_mulai || initDates.start,
                               tanggal_selesai: p.tanggal_selesai || initDates.end,
                               periode: p.periode || initDates.label,
-                              aspek: buildFormAspects(p.pegawai_id, [], p.pegawai?.jabatan),
+                              aspek: applyKabidDisiplinToAspek(
+                                buildFormAspects(p.pegawai_id, [], p.pegawai?.jabatan),
+                                kabidDisc
+                              ),
                               catatan: "",
                               presensi_ringkas: p.presensi_ringkas || null,
+                              kabidDisiplin: kabidDisc,
                               isEditingExisting: false,
-                              isLocked: Boolean(p.is_locked),
+                              isLocked: Boolean(p.is_locked || p.is_approved),
                             });
                             document.getElementById("penilaian-tier2-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
                           }}
@@ -1747,7 +1780,11 @@ export default function PenilaianPage() {
                           variant="outline"
                           data-testid={`edit-tier2-btn-${p.id}`}
                           onClick={() => {
-                            const mergedAspek = buildFormAspects(p.pegawai_id, p.aspek_atasan_tidak_langsung || [], p.pegawai?.jabatan);
+                            const kabidDisc = Number(p.nilai_disiplin_kabid || 0);
+                            const mergedAspek = applyKabidDisiplinToAspek(
+                              buildFormAspects(p.pegawai_id, p.aspek_atasan_tidak_langsung || [], p.pegawai?.jabatan),
+                              kabidDisc
+                            );
                             setTier2Form({
                               id: p.id,
                               pegawai_id: p.pegawai_id,
@@ -1759,8 +1796,9 @@ export default function PenilaianPage() {
                               aspek: mergedAspek,
                               catatan: p.catatan_atasan_tidak_langsung || "",
                               presensi_ringkas: p.presensi_ringkas || null,
+                              kabidDisiplin: kabidDisc,
                               isEditingExisting: true,
-                              isLocked: Boolean(p.is_locked),
+                              isLocked: Boolean(p.is_locked || p.is_approved),
                             });
                             document.getElementById("penilaian-tier2-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
                           }}

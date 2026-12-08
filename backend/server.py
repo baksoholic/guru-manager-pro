@@ -6681,6 +6681,20 @@ def _is_disiplin(nama: str) -> bool:
     return any(k in s for k in ("disiplin", "kehadiran", "keterlambatan"))
 
 
+def _sync_tier2_disiplin_from_kabid(aspek_list: Optional[list], nilai_disiplin: float) -> list:
+    if not aspek_list:
+        return []
+    out = []
+    for a in aspek_list:
+        if not isinstance(a, dict):
+            continue
+        item = {**a}
+        if nilai_disiplin > 0 and _is_disiplin(item.get("nama", "")):
+            item["nilai"] = float(nilai_disiplin)
+        out.append(item)
+    return out
+
+
 async def _aspek_nilai(given: Optional[list], allow_skip_disiplin: bool = False, jabatan: Optional[str] = None) -> list:
     st = await db.settings.find_one({"_id": "app"}) or {}
     umum, khusus = _aspek_for_jabatan(st, jabatan)
@@ -7002,6 +7016,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
         if disiplin_only_mode:
             catatan_disc = str(body.get("catatan_disiplin") or body.get("catatan") or "").strip()
             now_iso = datetime.now(timezone.utc).isoformat()
+            synced_t2 = _sync_tier2_disiplin_from_kabid(existing_any.get("aspek_atasan_tidak_langsung"), disiplin_val)
             merged_doc = {
                 **existing_any,
                 "tahun": tahun,
@@ -7014,6 +7029,8 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
                 "disiplin_name": user.name,
                 "disiplin_at": now_iso,
             }
+            if synced_t2:
+                merged_doc["aspek_atasan_tidak_langsung"] = synced_t2
             merged_doc.update(await _score_penilaian_doc(merged_doc))
             await db.penilaian.update_one({"id": existing_any["id"]}, {"$set": merged_doc})
             return merged_doc
@@ -7036,6 +7053,9 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
             merged_doc["disiplin_by"] = user.user_id
             merged_doc["disiplin_name"] = user.name
             merged_doc["disiplin_at"] = datetime.now(timezone.utc).isoformat()
+            synced_t2 = _sync_tier2_disiplin_from_kabid(existing_any.get("aspek_atasan_tidak_langsung"), disiplin_val)
+            if synced_t2:
+                merged_doc["aspek_atasan_tidak_langsung"] = synced_t2
         merged_doc.update(await _score_penilaian_doc(merged_doc))
         await db.penilaian.update_one({"id": existing_any["id"]}, {"$set": merged_doc})
         return merged_doc
@@ -7204,8 +7224,6 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
 
     is_kabid = user.role == "kabid_sdm"
-    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
-
     now_utc = datetime.now(timezone.utc)
     default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
     tahun = int(body.get("tahun") or default_acad_year)
@@ -7240,6 +7258,14 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
             {"pegawai_id": pegawai_id, "periode": periode, "status": {"$ne": "selesai"}},
             {"_id": 0},
         )
+    dk_existing = float((existing or {}).get("nilai_disiplin_kabid") or 0)
+    aspek = await _aspek_nilai(
+        body.get("aspek"),
+        allow_skip_disiplin=(not is_kabid) or (dk_existing > 0),
+        jabatan=emp.get("jabatan"),
+    )
+    if dk_existing > 0:
+        aspek = _sync_tier2_disiplin_from_kabid(aspek, dk_existing)
     if existing:
         if _is_penilaian_locked(existing, locked_periods):
             raise HTTPException(status_code=403, detail="Penilaian ini sudah dikunci oleh Kabid SDM")
@@ -7368,7 +7394,14 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
     if user.role != "kabid_sdm" and p.get("atasan_tidak_langsung_by") != user.user_id and not (user.employee_id and tier2_target == user.employee_id):
         raise HTTPException(status_code=403, detail="Hanya penilai Tier 2 yang ditunjuk/atasan tidak langsung/Kabid SDM")
     is_kabid = user.role == "kabid_sdm"
-    aspek = await _aspek_nilai(body.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
+    dk_existing = float(p.get("nilai_disiplin_kabid") or 0)
+    aspek = await _aspek_nilai(
+        body.get("aspek"),
+        allow_skip_disiplin=(not is_kabid) or (dk_existing > 0),
+        jabatan=emp.get("jabatan"),
+    )
+    if dk_existing > 0:
+        aspek = _sync_tier2_disiplin_from_kabid(aspek, dk_existing)
     has_t1 = bool(p.get("aspek_atasan"))
     merged_doc = {
         **p,
@@ -7424,6 +7457,7 @@ async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = 
     if not 1 <= nilai <= 10:
         raise HTTPException(status_code=400, detail="Nilai kedisiplinan wajib dalam skala 1-10")
 
+    synced_t2 = _sync_tier2_disiplin_from_kabid(p.get("aspek_atasan_tidak_langsung"), nilai)
     merged_doc = {
         **p,
         "nilai_disiplin_kabid": nilai,
@@ -7432,17 +7466,23 @@ async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = 
         "disiplin_name": user.name,
         "disiplin_at": datetime.now(timezone.utc).isoformat(),
     }
+    if synced_t2:
+        merged_doc["aspek_atasan_tidak_langsung"] = synced_t2
     scores = await _score_penilaian_doc(merged_doc)
-    await db.penilaian.update_one({"id": pid}, {"$set": {
+    update_fields = {
         "nilai_disiplin_kabid": nilai,
         "catatan_disiplin_kabid": merged_doc["catatan_disiplin_kabid"],
         "disiplin_by": merged_doc["disiplin_by"],
         "disiplin_name": merged_doc["disiplin_name"],
         "disiplin_at": merged_doc["disiplin_at"],
+        "rata_atasan_tidak_langsung": scores.get("rata_atasan_tidak_langsung", p.get("rata_atasan_tidak_langsung", 0)),
         "rata_umum": scores.get("rata_umum", 0),
         "rata_khusus": scores.get("rata_khusus", 0),
         "rata_akhir": scores["rata_akhir"],
-    }})
+    }
+    if synced_t2:
+        update_fields["aspek_atasan_tidak_langsung"] = synced_t2
+    await db.penilaian.update_one({"id": pid}, {"$set": update_fields})
     return {"ok": True, "nilai_disiplin_kabid": nilai, "rata_akhir": scores["rata_akhir"]}
 
 
