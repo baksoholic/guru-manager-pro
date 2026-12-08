@@ -144,6 +144,8 @@ export default function PenilaianPage() {
   const [khususMap, setKhususMap] = useState({});
   const [bobotUmum, setBobotUmum] = useState(60);
   const [bobotKhusus, setBobotKhusus] = useState(40);
+  const [bobotTier1, setBobotTier1] = useState(70);
+  const [bobotTier2, setBobotTier2] = useState(30);
   const [jabatans, setJabatans] = useState([]);
   const [selectedJabatan, setSelectedJabatan] = useState("");
   const [tier2Form, setTier2Form] = useState({
@@ -357,6 +359,8 @@ export default function PenilaianPage() {
     setKhususMap(kMap);
     setBobotUmum(Number(st.bobot_umum ?? 60));
     setBobotKhusus(Number(st.bobot_khusus ?? 40));
+    setBobotTier1(Number(st.bobot_tier1 ?? 70));
+    setBobotTier2(Number(st.bobot_tier2 ?? 30));
     setJabatans(jabSorted);
     setSelectedJabatan(prev => (prev && jabSorted.includes(prev)) ? prev : (jabSorted[0] || ""));
 
@@ -376,8 +380,13 @@ export default function PenilaianPage() {
   const saveMaster = async () => {
     const bU = Number(bobotUmum);
     const bK = Number(bobotKhusus);
+    const bT1 = Number(bobotTier1);
+    const bT2 = Number(bobotTier2);
     if (Number.isNaN(bU) || Number.isNaN(bK) || bU < 0 || bK < 0 || Math.abs((bU + bK) - 100) > 0.05) {
       return toast.error("Total bobot Aspek Umum + Aspek Khusus harus 100%");
+    }
+    if (Number.isNaN(bT1) || Number.isNaN(bT2) || bT1 < 0 || bT2 < 0 || Math.abs((bT1 + bT2) - 100) > 0.05) {
+      return toast.error("Total bobot Penilai Tier 1 + Tier 2 harus 100%");
     }
     try {
       await api.put("/penilaian-aspek", {
@@ -386,8 +395,10 @@ export default function PenilaianPage() {
         aspek_khusus_jabatan: khususMap,
         bobot_umum: bU,
         bobot_khusus: bK,
+        bobot_tier1: bT1,
+        bobot_tier2: bT2,
       });
-      toast.success(`Aspek & bobot (${bU}% Umum / ${bK}% Khusus) tersimpan`);
+      toast.success(`Aspek & bobot (Umum ${bU}% / Khusus ${bK}%, Tier 1 ${bT1}% / Tier 2 ${bT2}%) tersimpan`);
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal");
@@ -734,8 +745,8 @@ export default function PenilaianPage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-sm px-3 py-1.5 text-xs">
-                <span className="font-mono text-slate-600">Bobot Umum+Yayasan:</span>
+              <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-sm px-3 py-1.5 text-xs">
+                <span className="font-mono text-slate-600">Aspek Umum:</span>
                 <Input
                   type="number"
                   min={0}
@@ -746,11 +757,10 @@ export default function PenilaianPage() {
                     setBobotUmum(v);
                     setBobotKhusus(Math.round((100 - v) * 100) / 100);
                   }}
-                  className="w-16 h-7 text-center font-mono rounded-sm bg-white"
+                  className="w-14 h-7 text-center font-mono rounded-sm bg-white"
                   data-testid="bobot-umum-input"
                 />
                 <span className="font-mono text-slate-500">%</span>
-                <span className="text-slate-300">|</span>
                 <span className="font-mono text-[#047857]">Khusus:</span>
                 <Input
                   type="number"
@@ -762,10 +772,41 @@ export default function PenilaianPage() {
                     setBobotKhusus(v);
                     setBobotUmum(Math.round((100 - v) * 100) / 100);
                   }}
-                  className="w-16 h-7 text-center font-mono rounded-sm bg-white"
+                  className="w-14 h-7 text-center font-mono rounded-sm bg-white"
                   data-testid="bobot-khusus-input"
                 />
                 <span className="font-mono text-[#047857]">%</span>
+                <span className="text-slate-300">|</span>
+                <span className="font-mono text-slate-600">Tier 1:</span>
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={bobotTier1}
+                  onChange={e => {
+                    const v = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    setBobotTier1(v);
+                    setBobotTier2(Math.round((100 - v) * 100) / 100);
+                  }}
+                  className="w-14 h-7 text-center font-mono rounded-sm bg-white"
+                  data-testid="bobot-tier1-input"
+                />
+                <span className="font-mono text-slate-500">%</span>
+                <span className="font-mono text-[#0284c7]">Tier 2:</span>
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={bobotTier2}
+                  onChange={e => {
+                    const v = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    setBobotTier2(v);
+                    setBobotTier1(Math.round((100 - v) * 100) / 100);
+                  }}
+                  className="w-14 h-7 text-center font-mono rounded-sm bg-white"
+                  data-testid="bobot-tier2-input"
+                />
+                <span className="font-mono text-[#0284c7]">%</span>
               </div>
               <Button
                 size="sm"
@@ -1386,8 +1427,8 @@ export default function PenilaianPage() {
             <TableRow className="border-[#E4E4E7] bg-slate-50/80 hover:bg-slate-50/80">
               <TableHead>Pegawai</TableHead>
               <TableHead>Periode</TableHead>
-              <TableHead className="text-right">Nilai Atasan</TableHead>
-              <TableHead className="text-right">Nilai Tier 2</TableHead>
+              <TableHead className="text-right">Nilai Atasan ({bobotTier1}%)</TableHead>
+              <TableHead className="text-right">Nilai Tier 2 ({bobotTier2}%)</TableHead>
               <TableHead className="text-right">Disiplin (Kabid SDM)</TableHead>
               <TableHead className="text-right">Kegiatan Yayasan</TableHead>
               <TableHead className="text-right">Rata Akhir</TableHead>
