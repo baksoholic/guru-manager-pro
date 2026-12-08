@@ -6073,7 +6073,7 @@ async def _pull_developer_attlog(dev_token: str, cloud_ids: list[str], start_dat
     for cid in cids:
         resp_data = None
         last_err = ""
-        for date_pair in ((f"{start_date} 00:00:00", f"{end_date} 23:59:59"), (start_date, end_date)):
+        for date_pair in ((start_date, end_date), (f"{start_date} 00:00:00", f"{end_date} 23:59:59")):
             body = {
                 "trans_id": uuid.uuid4().hex[:12],
                 "cloud_id": cid,

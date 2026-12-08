@@ -703,11 +703,11 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
         {showDevPanel && (
           <div className="p-3 pt-2 border-t border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-white">
             <div className="md:col-span-4">
-              <Label className="text-xs mb-1 block">API Token (developer.fingerspot.io)</Label>
+              <Label className="text-xs mb-1 block">API Token (dari portal developer.fingerspot.io — bukan API Key Push)</Label>
               <Input
                 value={cfg.dev_api_token || ""}
                 onChange={e => setCfg({ ...cfg, dev_api_token: e.target.value })}
-                placeholder="Bearer API Token dari developer.fingerspot.io"
+                placeholder="Bearer API Token dari developer.fingerspot.io (kosongkan jika tidak punya)"
                 className="rounded-sm h-9 font-mono text-xs"
               />
             </div>
