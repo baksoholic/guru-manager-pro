@@ -53,8 +53,10 @@ export default function UpaPage() {
   const [sessions, setSessions] = useState([]);
   const [managers, setManagers] = useState([]);
 
-  // Filters
+  // Tabs & Filters
+  const [activeTab, setActiveTab] = useState("progress");
   const [filterUpaId, setFilterUpaId] = useState("all");
+  const [filterJenjang, setFilterJenjang] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -298,7 +300,7 @@ export default function UpaPage() {
       hadir_ids: [],
       capaian_anggota: {},
     });
-    setShowMuasyirotInForm(false);
+    setShowMuasyirotInForm(true);
     setSessOpen(true);
   };
 
@@ -409,14 +411,26 @@ export default function UpaPage() {
     );
   }, [managers, mgrSearch]);
 
-  const overallStats = useMemo(() => {
+  const filteredRekapGroups = useMemo(() => {
     const gs = rekap.groups || [];
+    if (filterJenjang === "all") return gs;
+    return gs.filter(g => (g.jenjang || "Muda") === filterJenjang);
+  }, [rekap.groups, filterJenjang]);
+
+  const filteredSessions = useMemo(() => {
+    const ss = (sessions || []).filter(s => s.can_edit);
+    if (filterJenjang === "all") return ss;
+    return ss.filter(s => (s.jenjang || "Muda") === filterJenjang);
+  }, [sessions, filterJenjang]);
+
+  const overallStats = useMemo(() => {
+    const gs = filteredRekapGroups;
     const totalGroups = gs.length;
     const totalPertemuan = gs.reduce((acc, g) => acc + (g.total_pertemuan || 0), 0);
     const allPct = gs.flatMap(g => (g.members || []).filter(m => (m.total_pertemuan || 0) > 0).map(m => m.persentase));
     const avgPct = allPct.length ? (allPct.reduce((a, b) => a + b, 0) / allPct.length).toFixed(1) : "0.0";
     return { totalGroups, totalPertemuan, avgPct };
-  }, [rekap]);
+  }, [filteredRekapGroups]);
 
   const onlyAnggota = !ctx.is_manager && !ctx.is_pembina;
 
@@ -469,8 +483,8 @@ export default function UpaPage() {
 
       {/* Filter Bar */}
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-4 mb-6">
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-          <div className="sm:col-span-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div>
             <Label className="text-xs mb-1 block">Filter Kelompok (Kode UPA)</Label>
             <Select value={filterUpaId} onValueChange={setFilterUpaId}>
               <SelectTrigger className="rounded-sm h-9 text-xs" data-testid="upa-filter-group">
@@ -480,8 +494,22 @@ export default function UpaPage() {
                 <SelectItem value="all">Semua Kelompok ({ctx.groups?.length || 0})</SelectItem>
                 {(ctx.groups || []).map(g => (
                   <SelectItem key={g.id} value={g.id}>
-                    {g.kode_upa}{g.nama_upa ? ` — ${g.nama_upa}` : ""}
+                    {g.kode_upa} ({g.jenjang || "Muda"}){g.nama_upa ? ` — ${g.nama_upa}` : ""}
                   </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs mb-1 block">Filter Jenjang UPA</Label>
+            <Select value={filterJenjang} onValueChange={setFilterJenjang}>
+              <SelectTrigger className="rounded-sm h-9 text-xs" data-testid="upa-filter-jenjang">
+                <SelectValue placeholder="Semua Jenjang" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Semua Jenjang</SelectItem>
+                {(ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG).map(j => (
+                  <SelectItem key={j} value={j}>{j}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -497,7 +525,59 @@ export default function UpaPage() {
         </div>
       </Card>
 
-      <Tabs defaultValue="progress" className="w-full">
+      {!onlyAnggota && (
+        <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-slate-50/70 p-4 mb-6" data-testid="upa-jenjang-summary-strip">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
+            <div>
+              <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] font-semibold">
+                Penjenjangan UPA &amp; Indikator Mu'asyirot
+              </p>
+              <p className="text-xs text-slate-600">
+                Setiap jenjang (<strong>Muda, Pratama, Madya, Dewasa</strong>) memiliki indikator capaian / Mu'asyirot yang berbeda.
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setActiveTab("jenjang")}
+              data-testid="upa-goto-jenjang-btn"
+              className="rounded-sm h-8 text-xs border-[#047857] text-[#047857] hover:bg-emerald-50 bg-white"
+            >
+              <ListChecks size={14} weight="bold" className="mr-1.5" />
+              {ctx.is_manager ? "Kelola Indikator per Jenjang" : "Lihat Indikator per Jenjang"}
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG).map(j => {
+              const gCount = (ctx.groups || []).filter(g => (g.jenjang || "Muda") === j).length;
+              const indCount = (indikatorByJenjang[j] || []).filter(x => String(x || "").trim()).length;
+              return (
+                <button
+                  key={j}
+                  type="button"
+                  onClick={() => {
+                    setActiveIndikatorJenjang(j);
+                    setActiveTab("jenjang");
+                  }}
+                  className="text-left p-2.5 rounded-sm border border-[#E4E4E7] bg-white hover:border-[#047857] transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <Badge variant="outline" className={`rounded-sm text-[10px] font-mono ${JENJANG_BADGE_CLASS[j] || JENJANG_BADGE_CLASS.Muda}`}>
+                      {j}
+                    </Badge>
+                    <span className="text-[10px] font-mono text-slate-500">{gCount} kelompok</span>
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-600 mt-1.5">
+                    <strong>{indCount}</strong> indikator Mu'asyirot
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="w-full justify-start bg-transparent border-b border-[#E4E4E7] rounded-none h-auto p-0 gap-0 overflow-x-auto mb-6">
           <TabsTrigger
             value="progress"
@@ -515,13 +595,22 @@ export default function UpaPage() {
               <CalendarCheck size={16} weight="bold" className="mr-2" /> Presensi Pekanan &amp; Mu'asyirot
             </TabsTrigger>
           )}
+          {!onlyAnggota && (
+            <TabsTrigger
+              value="jenjang"
+              data-testid="tab-upa-jenjang"
+              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+            >
+              <ListChecks size={16} weight="bold" className="mr-2" /> Jenjang &amp; Indikator Mu'asyirot
+            </TabsTrigger>
+          )}
           {ctx.is_manager && (
             <TabsTrigger
               value="kelola"
               data-testid="tab-upa-kelola"
               className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
             >
-              <UsersThree size={16} weight="bold" className="mr-2" /> Kelola Kelompok, Indikator &amp; Pengelola
+              <UsersThree size={16} weight="bold" className="mr-2" /> Kelola Kelompok &amp; Pengelola
             </TabsTrigger>
           )}
         </TabsList>
@@ -538,12 +627,14 @@ export default function UpaPage() {
             <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-10 text-center text-xs font-mono text-slate-400">
               Memuat data pembinaan UPA...
             </Card>
-          ) : (rekap.groups || []).length === 0 ? (
+          ) : filteredRekapGroups.length === 0 ? (
             <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-10 text-center text-xs font-mono text-slate-400">
-              Anda belum terdaftar pada kelompok pembinaan / UPA mana pun.
+              {filterJenjang !== "all"
+                ? `Belum ada kelompok pembinaan pada jenjang ${filterJenjang}.`
+                : "Anda belum terdaftar pada kelompok pembinaan / UPA mana pun."}
             </Card>
           ) : (
-            (rekap.groups || []).map(g => (
+            filteredRekapGroups.map(g => (
               <Card key={g.id} className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden" data-testid={`upa-rekap-${g.kode_upa}`}>
                 <div className="p-4 border-b border-[#E4E4E7] bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -713,14 +804,14 @@ export default function UpaPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {sessions.filter(s => s.can_edit).length === 0 ? (
+                    {filteredSessions.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={7} className="text-center py-8 text-xs font-mono text-slate-400">
                           Belum ada pertemuan UPA yang tercatat. Klik "Catat Pertemuan Pekanan" untuk mulai mengisi presensi.
                         </TableCell>
                       </TableRow>
                     ) : (
-                      sessions.filter(s => s.can_edit).map(s => {
+                      filteredSessions.map(s => {
                         const capCount = Object.keys(s.capaian_anggota || {}).length;
                         return (
                           <TableRow key={s.id}>
@@ -790,19 +881,132 @@ export default function UpaPage() {
           </TabsContent>
         )}
 
-        {/* TAB 3: Kelola Kelompok UPA, Indikator & Pengelola (Kabid SDM & Pengelola UPA) */}
+        {/* TAB BARU: Jenjang & Indikator Mu'asyirot (Terlihat oleh Kabid SDM, Pengelola UPA & Pembina UPA) */}
+        {!onlyAnggota && (
+          <TabsContent value="jenjang" className="mt-0 space-y-6">
+            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6" data-testid="upa-indikator-card">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-100">
+                <div>
+                  <h3 className="font-display text-lg font-bold">Penjenjangan UPA &amp; Indikator Mu'asyirot per Jenjang</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Daftar indikator capaian Mu'asyirot untuk 4 jenjang pembinaan pegawai: <strong>Muda, Pratama, Madya, dan Dewasa</strong>.
+                  </p>
+                </div>
+                {ctx.is_manager && (
+                  <Button size="sm" onClick={saveIndikator} disabled={savingIndikator} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-9" data-testid="upa-save-indikator-btn">
+                    <FloppyDisk size={13} weight="bold" className="mr-1.5" /> {savingIndikator ? "Menyimpan..." : "Simpan Indikator Semua Jenjang"}
+                  </Button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG).map(j => {
+                  const listJ = indikatorByJenjang[j] || [];
+                  const groupCount = (ctx.groups || []).filter(g => (g.jenjang || "Muda") === j).length;
+                  const memberCount = (ctx.groups || []).reduce(
+                    (acc, g) => acc + (g.anggota || []).filter(a => (a.jenjang || g.jenjang || "Muda") === j).length,
+                    0
+                  );
+                  return (
+                    <Card
+                      key={j}
+                      data-testid={`upa-indikator-tab-${j}`}
+                      className={`rounded-sm border shadow-none p-4 space-y-3 ${activeIndikatorJenjang === j ? "border-[#047857] bg-emerald-50/15" : "border-[#E4E4E7] bg-white"}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline" className={`rounded-sm font-mono text-xs ${JENJANG_BADGE_CLASS[j] || JENJANG_BADGE_CLASS.Muda}`}>
+                            Jenjang {j}
+                          </Badge>
+                          <span className="text-[11px] font-mono text-slate-500">
+                            {groupCount} kelompok · {memberCount} anggota
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono text-slate-500">
+                          {listJ.filter(x => String(x || "").trim()).length} indikator
+                        </span>
+                      </div>
+
+                      {ctx.is_manager ? (
+                        <div className="space-y-2">
+                          {listJ.map((ind, idx) => (
+                            <div key={idx} className="flex gap-2">
+                              <Input
+                                value={ind}
+                                onChange={e =>
+                                  setIndikatorByJenjang(prev => ({
+                                    ...prev,
+                                    [j]: (prev[j] || []).map((x, i) => (i === idx ? e.target.value : x)),
+                                  }))
+                                }
+                                className="rounded-sm h-8 text-xs bg-white"
+                                placeholder={`Nama indikator ${j}...`}
+                              />
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() =>
+                                  setIndikatorByJenjang(prev => ({
+                                    ...prev,
+                                    [j]: (prev[j] || []).filter((_, i) => i !== idx),
+                                  }))
+                                }
+                                className="h-8 w-8 text-slate-400 hover:text-[#DC2626] shrink-0"
+                              >
+                                <Trash size={13} weight="bold" />
+                              </Button>
+                            </div>
+                          ))}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setIndikatorByJenjang(prev => ({
+                                ...prev,
+                                [j]: [...(prev[j] || []), ""],
+                              }))
+                            }
+                            className="rounded-sm border-dashed h-8 text-xs w-full bg-white"
+                          >
+                            <Plus size={12} weight="bold" className="mr-1.5" /> Tambah Indikator ({j})
+                          </Button>
+                        </div>
+                      ) : (
+                        <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-700">
+                          {listJ.length === 0 ? (
+                            <li className="list-none text-slate-400 font-mono">Belum ada indikator ditetapkan.</li>
+                          ) : (
+                            listJ.map((ind, idx) => <li key={idx}>{ind}</li>)
+                          )}
+                        </ol>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+            </Card>
+          </TabsContent>
+        )}
+
+        {/* TAB 4: Kelola Kelompok UPA & Pengelola (Kabid SDM & Pengelola UPA) */}
         {ctx.is_manager && (
           <TabsContent value="kelola" className="mt-0 space-y-6">
             {/* Master Kelompok UPA */}
             <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
               <div className="p-4 border-b border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="font-display text-lg font-bold">Daftar Kelompok Pembinaan (Kode UPA)</h3>
-                  <p className="text-xs text-slate-500">Tambah atau ubah kode UPA, tunjuk Pembina UPA, dan kelola daftar anggota tiap kelompok.</p>
+                  <h3 className="font-display text-lg font-bold">Daftar Kelompok Pembinaan (Kode UPA &amp; Jenjang)</h3>
+                  <p className="text-xs text-slate-500">Tambah atau ubah kode UPA, pilih jenjang (Muda/Pratama/Madya/Dewasa), tunjuk Pembina UPA, dan kelola daftar anggota tiap kelompok.</p>
                 </div>
-                <Button size="sm" onClick={openCreateGroup} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-9">
-                  <Plus size={14} weight="bold" className="mr-1.5" /> Tambah Kelompok UPA
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setActiveTab("jenjang")} className="rounded-sm h-9 text-xs border-[#047857] text-[#047857] hover:bg-emerald-50">
+                    <ListChecks size={14} weight="bold" className="mr-1.5" /> Atur Indikator per Jenjang
+                  </Button>
+                  <Button size="sm" onClick={openCreateGroup} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-9">
+                    <Plus size={14} weight="bold" className="mr-1.5" /> Tambah Kelompok UPA
+                  </Button>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <Table>
@@ -865,89 +1069,6 @@ export default function UpaPage() {
                     )}
                   </TableBody>
                 </Table>
-              </div>
-            </Card>
-
-            {/* Master Indikator Mu'asyirot per Jenjang */}
-            <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6" data-testid="upa-indikator-card">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <div>
-                  <h3 className="font-display text-lg font-bold">Indikator Capaian / Mu'asyirot per Jenjang</h3>
-                  <p className="text-xs text-slate-500">
-                    Atur daftar indikator Mu'asyirot untuk tiap jenjang pembinaan (<strong>Muda, Pratama, Madya, Dewasa</strong>). Tidak wajib diisi tiap pekan.
-                  </p>
-                </div>
-                <Button size="sm" onClick={saveIndikator} disabled={savingIndikator} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-9" data-testid="upa-save-indikator-btn">
-                  <FloppyDisk size={13} weight="bold" className="mr-1.5" /> {savingIndikator ? "Menyimpan..." : "Simpan Indikator Semua Jenjang"}
-                </Button>
-              </div>
-              <div className="flex flex-wrap gap-2 mb-4 pb-3 border-b border-slate-100">
-                {(ctx.jenjang_options?.length ? ctx.jenjang_options : UPA_JENJANG).map(j => {
-                  const active = activeIndikatorJenjang === j;
-                  const count = (indikatorByJenjang[j] || []).filter(x => String(x || "").trim()).length;
-                  return (
-                    <button
-                      key={j}
-                      type="button"
-                      onClick={() => setActiveIndikatorJenjang(j)}
-                      data-testid={`upa-indikator-tab-${j}`}
-                      className={`px-3 py-1.5 rounded-sm text-xs font-medium border transition-colors flex items-center gap-1.5 ${
-                        active
-                          ? "border-[#047857] bg-[#047857] text-white"
-                          : "border-[#E4E4E7] bg-white text-slate-700 hover:bg-slate-50"
-                      }`}
-                    >
-                      <span>{j}</span>
-                      <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded-sm ${active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="space-y-2 max-w-xl">
-                {(indikatorByJenjang[activeIndikatorJenjang] || []).map((ind, idx) => (
-                  <div key={idx} className="flex gap-2">
-                    <Input
-                      value={ind}
-                      onChange={e =>
-                        setIndikatorByJenjang(prev => ({
-                          ...prev,
-                          [activeIndikatorJenjang]: (prev[activeIndikatorJenjang] || []).map((x, i) => (i === idx ? e.target.value : x)),
-                        }))
-                      }
-                      className="rounded-sm h-9"
-                      placeholder={`Nama indikator ${activeIndikatorJenjang}...`}
-                    />
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() =>
-                        setIndikatorByJenjang(prev => ({
-                          ...prev,
-                          [activeIndikatorJenjang]: (prev[activeIndikatorJenjang] || []).filter((_, i) => i !== idx),
-                        }))
-                      }
-                      className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"
-                    >
-                      <Trash size={14} weight="bold" />
-                    </Button>
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    setIndikatorByJenjang(prev => ({
-                      ...prev,
-                      [activeIndikatorJenjang]: [...(prev[activeIndikatorJenjang] || []), ""],
-                    }))
-                  }
-                  className="rounded-sm border-dashed h-9"
-                >
-                  <Plus size={12} weight="bold" className="mr-1.5" /> Tambah Indikator ({activeIndikatorJenjang})
-                </Button>
               </div>
             </Card>
 
@@ -1132,7 +1253,7 @@ export default function UpaPage() {
                   <SelectContent>
                     {inputtableGroups.map(g => (
                       <SelectItem key={g.id} value={g.id}>
-                        {g.kode_upa}{g.nama_upa ? ` — ${g.nama_upa}` : ""}
+                        {g.kode_upa} · {g.jenjang || "Muda"}{g.nama_upa ? ` — ${g.nama_upa}` : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -1205,6 +1326,9 @@ export default function UpaPage() {
                             className="rounded border-slate-300 text-[#047857]"
                           />
                           <span className="font-medium text-slate-900">{a.nama}</span>
+                          <Badge variant="outline" className={`rounded-sm text-[9px] font-mono ${JENJANG_BADGE_CLASS[a.jenjang || selectedSessionGroup?.jenjang] || JENJANG_BADGE_CLASS.Muda}`}>
+                            {a.jenjang || selectedSessionGroup?.jenjang || "Muda"}
+                          </Badge>
                           <span className="text-slate-400 font-mono text-[11px]">({a.unit})</span>
                         </div>
                         <Badge variant="outline" className={`rounded-sm text-[10px] font-mono ${checked ? "border-[#16A34A] bg-green-50 text-[#16A34A]" : "border-slate-200 text-slate-400"}`}>
