@@ -3281,6 +3281,355 @@ async def _approver_info(user_id: str):
     return {"nama": nama, "jabatan": jabatan}
 
 
+@api_router.get("/gaji/grid")
+async def get_gaji_grid(
+    bulan: int,
+    tahun: int,
+    unit: Optional[str] = None,
+    q: Optional[str] = None,
+    user: UserOut = Depends(require_finance),
+):
+    if not (1 <= bulan <= 12) or tahun < 2000:
+        raise HTTPException(status_code=400, detail="Bulan/Tahun tidak valid")
+    per = await _get_payroll_period(bulan, tahun)
+    s_app = await db.settings.find_one({"_id": "app"}) or {}
+    ins_presets = _normalize_gaji_presets(s_app.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF)
+    pot_presets = _normalize_gaji_presets(s_app.get("gaji_preset_potongan"), DEFAULT_GAJI_PRESET_POTONGAN)
+
+    all_emps = await db.employees.find(
+        {"status_aktif": {"$ne": "resign"}},
+        {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1, "jabatan": 1, "status_kepegawaian": 1, "gaji_template": 1},
+    ).sort([("unit", 1), ("nama", 1)]).to_list(5000)
+
+    units = sorted({(e.get("unit") or "").strip() for e in all_emps if (e.get("unit") or "").strip()})
+
+    q_low = (q or "").strip().lower()
+    target_emps = []
+    for e in all_emps:
+        emp_unit = (e.get("unit") or "").strip()
+        if unit and unit != "all" and emp_unit != unit:
+            continue
+        if q_low and not (
+            q_low in (e.get("nama") or "").lower()
+            or q_low in (e.get("nip") or "").lower()
+            or q_low in (e.get("jabatan") or "").lower()
+            or q_low in emp_unit.lower()
+        ):
+            continue
+        target_emps.append(e)
+
+    target_ids = [e["id"] for e in target_emps]
+    cur_map: dict = {}
+    prev_map: dict = {}
+    inp_map: dict = {}
+    pres_count_map: dict = {}
+    if target_ids:
+        cur_slips = await db.gaji.find(
+            {
+                "pegawai_id": {"$in": target_ids},
+                "bulan": bulan,
+                "tahun": tahun,
+                "$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}],
+            },
+            {"_id": 0},
+        ).to_list(5000)
+        for sl in cur_slips:
+            _normalize_gaji(sl)
+            cur_map[sl["pegawai_id"]] = sl
+
+        missing_ids = [eid for eid in target_ids if eid not in cur_map]
+        if missing_ids:
+            prior_slips = await db.gaji.find(
+                {
+                    "pegawai_id": {"$in": missing_ids},
+                    "$and": [
+                        {"$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]},
+                        {"$or": [{"tahun": {"$lt": tahun}}, {"tahun": tahun, "bulan": {"$lt": bulan}}]},
+                    ],
+                },
+                {"_id": 0},
+            ).sort([("tahun", -1), ("bulan", -1), ("created_at", -1)]).to_list(10000)
+            for sl in prior_slips:
+                if sl["pegawai_id"] not in prev_map:
+                    _normalize_gaji(sl)
+                    prev_map[sl["pegawai_id"]] = sl
+
+        inps = await db.gaji_input.find(
+            {"pegawai_id": {"$in": target_ids}, "bulan": bulan, "tahun": tahun},
+            {"_id": 0},
+        ).to_list(5000)
+        inp_map = {x["pegawai_id"]: x for x in inps}
+
+        pres_agg = await db.presensi.aggregate([
+            {"$match": {"pegawai_id": {"$in": target_ids}, "tanggal": {"$gte": per["tanggal_mulai"], "$lte": per["tanggal_selesai"]}}},
+            {"$group": {"_id": "$pegawai_id", "cnt": {"$sum": 1}}},
+        ]).to_list(5000)
+        pres_count_map = {x["_id"]: int(x["cnt"] or 0) for x in pres_agg}
+
+    ins_cols: list[str] = [p["nama"] for p in ins_presets]
+    ins_seen = {c.lower() for c in ins_cols}
+    pot_cols: list[str] = [p["nama"] for p in pot_presets]
+    pot_seen = {c.lower() for c in pot_cols}
+
+    def _collect_extra_cols(slip_dict: dict):
+        for sl in slip_dict.values():
+            for it in (sl.get("pendapatan_lain") or []):
+                nm = str(it.get("nama") or "").strip()
+                if nm and not nm.startswith(TRANSPORT_PREFIX) and nm.lower() not in ins_seen:
+                    ins_seen.add(nm.lower())
+                    ins_cols.append(nm)
+            for it in (sl.get("potongan") or []):
+                nm = str(it.get("nama") or "").strip()
+                if nm and nm.lower() not in pot_seen:
+                    pot_seen.add(nm.lower())
+                    pot_cols.append(nm)
+
+    _collect_extra_cols(cur_map)
+
+    rows = []
+    for e in target_emps:
+        eid = e["id"]
+        cur = cur_map.get(eid)
+        prev = prev_map.get(eid)
+        tpl = dict(e.get("gaji_template") or {})
+        inp = inp_map.get(eid) or {}
+        auto_hari = pres_count_map.get(eid, 0)
+        lbl_pokok = _label_pokok(e.get("status_kepegawaian"))
+        is_tm = lbl_pokok == TATAP_MUKA
+
+        if cur:
+            src_doc = cur
+            source = "existing"
+            hari_hadir = float(cur.get("hari_hadir") if cur.get("hari_hadir") is not None else (inp.get("hari_hadir") if inp.get("hari_hadir") is not None else auto_hari))
+            jam_mengajar = float(cur.get("jam_mengajar") if cur.get("jam_mengajar") is not None else (inp.get("jam_mengajar") or 0))
+            pend_list = [x for x in (cur.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
+            pot_list = list(cur.get("potongan") or [])
+        elif prev:
+            src_doc = _sync_tunjangan_tetap({**prev})
+            source = "prev_month"
+            hari_hadir = float(inp.get("hari_hadir") if inp.get("hari_hadir") is not None else auto_hari)
+            jam_mengajar = float(inp.get("jam_mengajar") or 0)
+            tpl_pend = [x for x in (tpl.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
+            pend_list = tpl_pend if tpl_pend else [x for x in (prev.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
+            pot_list = list(tpl.get("potongan") or []) or list(prev.get("potongan") or [])
+        elif tpl:
+            src_doc = _sync_tunjangan_tetap({**tpl})
+            source = "template"
+            hari_hadir = float(inp.get("hari_hadir") if inp.get("hari_hadir") is not None else auto_hari)
+            jam_mengajar = float(inp.get("jam_mengajar") or 0)
+            pend_list = [x for x in (tpl.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
+            pot_list = list(tpl.get("potongan") or [])
+        else:
+            src_doc = {}
+            source = "none"
+            hari_hadir = float(inp.get("hari_hadir") if inp.get("hari_hadir") is not None else auto_hari)
+            jam_mengajar = float(inp.get("jam_mengajar") or 0)
+            pend_list = []
+            pot_list = []
+
+        pend_map: dict[str, float] = {c: 0.0 for c in ins_cols}
+        for it in pend_list:
+            nm = str(it.get("nama") or "").strip()
+            if not nm:
+                continue
+            if nm not in pend_map:
+                matched_key = next((c for c in ins_cols if c.lower() == nm.lower()), None)
+                target_k = matched_key or nm
+                if target_k not in ins_seen:
+                    ins_seen.add(target_k.lower())
+                    ins_cols.append(target_k)
+                pend_map[target_k] = round(float(pend_map.get(target_k, 0)) + float(it.get("jumlah", 0) or 0), 2)
+            else:
+                pend_map[nm] = round(float(pend_map[nm]) + float(it.get("jumlah", 0) or 0), 2)
+
+        pot_map: dict[str, float] = {c: 0.0 for c in pot_cols}
+        for it in pot_list:
+            nm = str(it.get("nama") or "").strip()
+            if not nm:
+                continue
+            if nm not in pot_map:
+                matched_key = next((c for c in pot_cols if c.lower() == nm.lower()), None)
+                target_k = matched_key or nm
+                if target_k not in pot_seen:
+                    pot_seen.add(target_k.lower())
+                    pot_cols.append(target_k)
+                pot_map[target_k] = round(float(pot_map.get(target_k, 0)) + float(it.get("jumlah", 0) or 0), 2)
+            else:
+                pot_map[nm] = round(float(pot_map[nm]) + float(it.get("jumlah", 0) or 0), 2)
+
+        th = float(src_doc.get("transport_harian", 0) or 0)
+        tj = float(src_doc.get("tarif_jam", 0) or 0)
+        pokok_val = round(jam_mengajar * tj, 2) if is_tm else float(src_doc.get("gaji_pokok", 0) or 0)
+        jab_v = float(src_doc.get("tunjangan_jabatan", 0) or 0)
+        kes_v = float(src_doc.get("tunjangan_kesehatan", 0) or 0)
+        kel_v = float(src_doc.get("tunjangan_keluarga", 0) or 0)
+        tkj_v = float(src_doc.get("tkj", 0) or 0)
+        tetap_v = round(jab_v + kes_v + kel_v + tkj_v, 2)
+        if tetap_v == 0 and float(src_doc.get("tunjangan_tetap", 0) or 0) > 0:
+            jab_v = float(src_doc.get("tunjangan_tetap", 0) or 0)
+            tetap_v = round(jab_v, 2)
+        trans_total = round(hari_hadir * th, 2) if (th > 0 and hari_hadir > 0) else 0.0
+        tot_pend = round(pokok_val + tetap_v + trans_total + sum(pend_map.values()), 2)
+        tot_pot = round(sum(pot_map.values()), 2)
+
+        rows.append({
+            "pegawai_id": eid,
+            "nama": e.get("nama") or "-",
+            "nip": e.get("nip") or "",
+            "unit": (e.get("unit") or "").strip(),
+            "jabatan": e.get("jabatan") or "",
+            "status_kepegawaian": e.get("status_kepegawaian") or "",
+            "label_pokok": lbl_pokok,
+            "is_tatap_muka": is_tm,
+            "gaji_id": cur.get("id") if cur else "",
+            "status": cur.get("status", "draft") if cur else "none",
+            "source": source,
+            "gaji_pokok": pokok_val,
+            "tunjangan_jabatan": jab_v,
+            "tunjangan_kesehatan": kes_v,
+            "tunjangan_keluarga": kel_v,
+            "tkj": tkj_v,
+            "tunjangan_tetap": tetap_v,
+            "hari_hadir": hari_hadir,
+            "hari_presensi": auto_hari,
+            "transport_harian": th,
+            "jam_mengajar": jam_mengajar,
+            "tarif_jam": tj,
+            "pendapatan_map": pend_map,
+            "potongan_map": pot_map,
+            "catatan": cur.get("catatan", "") if cur else "",
+            "total_pendapatan": float(cur["total_pendapatan"]) if cur else tot_pend,
+            "total_potongan": float(cur["total_potongan"]) if cur else tot_pot,
+            "gaji_bersih": float(cur["gaji_bersih"]) if cur else round(tot_pend - tot_pot, 2),
+        })
+
+    # Ensure every row dictionary includes keys for all dynamic columns
+    for r in rows:
+        for c in ins_cols:
+            r["pendapatan_map"].setdefault(c, 0.0)
+        for c in pot_cols:
+            r["potongan_map"].setdefault(c, 0.0)
+
+    return {
+        "bulan": bulan,
+        "tahun": tahun,
+        "periode": per,
+        "units": units,
+        "insentif_columns": ins_cols,
+        "potongan_columns": pot_cols,
+        "rows": rows,
+    }
+
+
+@api_router.post("/gaji/bulk-save")
+async def bulk_save_gaji_grid(body: dict, user: UserOut = Depends(require_finance)):
+    bulan = int(body.get("bulan") or 0)
+    tahun = int(body.get("tahun") or 0)
+    if not (1 <= bulan <= 12) or tahun < 2000:
+        raise HTTPException(status_code=400, detail="Bulan/Tahun tidak valid")
+    rows_in = body.get("rows") or []
+    if not isinstance(rows_in, list) or not rows_in:
+        raise HTTPException(status_code=400, detail="Tidak ada data baris gaji yang dikirim")
+    per = await _get_payroll_period(bulan, tahun)
+    row_pids = [str(r.get("pegawai_id") or "").strip() for r in rows_in if str(r.get("pegawai_id") or "").strip()]
+    emps = {
+        e["id"]: e
+        for e in await db.employees.find({"id": {"$in": row_pids}}, {"_id": 0}).to_list(5000)
+    }
+    existing_slips = {
+        sl["pegawai_id"]: sl
+        for sl in await db.gaji.find(
+            {
+                "pegawai_id": {"$in": row_pids},
+                "bulan": bulan,
+                "tahun": tahun,
+                "$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}],
+            },
+            {"_id": 0},
+        ).to_list(5000)
+    }
+
+    created = 0
+    updated = 0
+    skipped_approved = 0
+    for r in rows_in:
+        pid = str(r.get("pegawai_id") or "").strip()
+        emp = emps.get(pid)
+        if not emp:
+            continue
+        existing = existing_slips.get(pid)
+        if existing and existing.get("status") == "approved":
+            skipped_approved += 1
+            continue
+
+        pend_map = r.get("pendapatan_map") if isinstance(r.get("pendapatan_map"), dict) else {}
+        pot_map = r.get("potongan_map") if isinstance(r.get("potongan_map"), dict) else {}
+        pend_list = []
+        for k, v in pend_map.items():
+            nm = str(k or "").strip()
+            amt = round(float(v or 0), 2)
+            if nm and not nm.startswith(TRANSPORT_PREFIX) and amt != 0:
+                pend_list.append({"nama": nm, "jumlah": amt})
+        pot_list = []
+        for k, v in pot_map.items():
+            nm = str(k or "").strip()
+            amt = round(float(v or 0), 2)
+            if nm and amt != 0:
+                pot_list.append({"nama": nm, "jumlah": amt})
+
+        base_doc = {
+            "id": existing["id"] if existing else str(uuid.uuid4()),
+            "pegawai_id": pid,
+            "bulan": bulan,
+            "tahun": tahun,
+            "jenis": "bulanan",
+            "judul_khusus": "",
+            "periode_awal": per["tanggal_mulai"],
+            "periode_akhir": per["tanggal_selesai"],
+            "gaji_pokok": round(float(r.get("gaji_pokok") or 0), 2),
+            "tunjangan_jabatan": round(float(r.get("tunjangan_jabatan") or 0), 2),
+            "tunjangan_kesehatan": round(float(r.get("tunjangan_kesehatan") or 0), 2),
+            "tunjangan_keluarga": round(float(r.get("tunjangan_keluarga") or 0), 2),
+            "tkj": round(float(r.get("tkj") or 0), 2),
+            "tunjangan_tetap": 0.0,
+            "transport_harian": round(float(r.get("transport_harian") or 0), 2),
+            "tarif_jam": round(float(r.get("tarif_jam") or 0), 2),
+            "hari_hadir": max(0.0, min(31.0, float(r.get("hari_hadir") or 0))),
+            "jam_mengajar": max(0.0, float(r.get("jam_mengajar") or 0)),
+            "pendapatan_lain": pend_list,
+            "potongan": pot_list,
+            "catatan": str(r.get("catatan") or "").strip(),
+            "status": existing.get("status", "draft") if existing else "draft",
+            "approved_by": existing.get("approved_by", "") if existing else "",
+            "approved_at": existing.get("approved_at", "") if existing else "",
+            "created_at": existing.get("created_at") if existing else datetime.now(timezone.utc).isoformat(),
+            "created_by": existing.get("created_by") if existing else user.user_id,
+        }
+        _sync_tunjangan_tetap(base_doc)
+        await _apply_struktur(base_doc, emp)
+        _compute_totals(base_doc)
+        if existing:
+            await db.gaji.replace_one({"id": existing["id"]}, base_doc)
+            await _log_audit(
+                base_doc["id"],
+                "edited",
+                user,
+                {"via": "excel_grid", "gaji_bersih_before": existing.get("gaji_bersih"), "gaji_bersih_after": base_doc.get("gaji_bersih")},
+            )
+            updated += 1
+        else:
+            await db.gaji.insert_one(base_doc)
+            await _log_audit(
+                base_doc["id"],
+                "created",
+                user,
+                {"via": "excel_grid", "bulan": bulan, "tahun": tahun, "gaji_bersih": base_doc.get("gaji_bersih")},
+            )
+            created += 1
+
+    return {"ok": True, "created": created, "updated": updated, "skipped_approved": skipped_approved}
+
+
 @api_router.get("/gaji/{gaji_id}")
 async def get_gaji(gaji_id: str, user: UserOut = Depends(current_user)):
     doc = await db.gaji.find_one({"id": gaji_id}, {"_id": 0})

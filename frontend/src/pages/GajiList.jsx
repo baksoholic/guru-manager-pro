@@ -10,12 +10,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle, CalendarBlank, EnvelopeSimple, ArrowCounterClockwise, Receipt, PlusCircle, MinusCircle, FileXls, X } from "@phosphor-icons/react";
+import { Plus, Eye, PencilSimple, Trash, MagnifyingGlass, CheckCircle, CalendarBlank, EnvelopeSimple, ArrowCounterClockwise, Receipt, PlusCircle, MinusCircle, FileXls, X, Table as TableIcon } from "@phosphor-icons/react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import BulkGajiDialog from "@/components/BulkGajiDialog";
 import BulkBonusDialog from "@/components/BulkBonusDialog";
 import GajiPresetManager from "@/components/GajiPresetManager";
+import GajiBatchGrid from "@/components/GajiBatchGrid";
 import { Checkbox } from "@/components/ui/checkbox";
 
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
@@ -474,6 +475,14 @@ export default function GajiList() {
                 </Button>
                 <BulkBonusDialog onDone={load} />
                 <BulkGajiDialog onDone={load} />
+                <Button
+                  variant="outline"
+                  onClick={() => setActiveTab("batch-excel")}
+                  data-testid="open-excel-gaji-btn"
+                  className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10"
+                >
+                  <TableIcon size={16} weight="bold" className="mr-2" /> Edit Tabel (Excel)
+                </Button>
                 <Button data-testid="add-gaji-btn" onClick={() => navigate("/gaji/baru")} className="rounded-sm bg-[#047857] hover:bg-[#065F46] h-10">
                   <Plus size={16} weight="bold" className="mr-2" /> Input Gaji / Bonus
                 </Button>
@@ -493,6 +502,15 @@ export default function GajiList() {
             >
               <Receipt size={16} weight="bold" className="mr-2" /> Daftar Slip Gaji
             </TabsTrigger>
+            {isFinance && (
+              <TabsTrigger
+                value="batch-excel"
+                data-testid="tab-gaji-batch-excel"
+                className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+              >
+                <TableIcon size={16} weight="bold" className="mr-2" /> Input / Edit Tabel (Excel)
+              </TabsTrigger>
+            )}
             <TabsTrigger
               value="preset-insentif"
               data-testid="tab-gaji-preset-insentif"
@@ -509,6 +527,11 @@ export default function GajiList() {
             </TabsTrigger>
           </TabsList>
           <TabsContent value="slips">{slipsContent}</TabsContent>
+          {isFinance && (
+            <TabsContent value="batch-excel">
+              <GajiBatchGrid onSaved={load} />
+            </TabsContent>
+          )}
           <TabsContent value="preset-insentif"><GajiPresetManager kind="insentif" /></TabsContent>
           <TabsContent value="preset-potongan"><GajiPresetManager kind="potongan" /></TabsContent>
         </Tabs>

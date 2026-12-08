@@ -27,6 +27,12 @@ import { toast } from "sonner";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
+const isIndikatorChecked = (val) => {
+  if (val === true || val === 1) return true;
+  const s = String(val || "").trim().toLowerCase();
+  return Boolean(s && !["0", "false", "tidak", "no", "-"].includes(s));
+};
+
 const UPA_JENJANG = ["Muda", "Pratama", "Madya", "Dewasa"];
 const JENJANG_BADGE_CLASS = {
   Muda: "border-emerald-300 bg-emerald-50 text-[#047857]",
@@ -351,6 +357,27 @@ export default function UpaPage() {
         capaian_anggota: {
           ...prev.capaian_anggota,
           [empId]: { ...curEmp, catatan },
+        },
+      };
+    });
+  };
+
+  const setAllCapaianMember = (empId, indList, checked) => {
+    setSessForm(prev => {
+      const curEmp = prev.capaian_anggota[empId] || { indikator: {}, catatan: "" };
+      const nextInd = { ...(curEmp.indikator || {}) };
+      for (const indName of indList) {
+        if (checked) {
+          nextInd[indName] = "Ya";
+        } else {
+          delete nextInd[indName];
+        }
+      }
+      return {
+        ...prev,
+        capaian_anggota: {
+          ...prev.capaian_anggota,
+          [empId]: { ...curEmp, indikator: nextInd },
         },
       };
     });
@@ -749,11 +776,15 @@ export default function UpaPage() {
                                 {m.latest_muasyirot ? (
                                   <div className="space-y-1">
                                     <div className="flex flex-wrap gap-1">
-                                      {Object.entries(m.latest_muasyirot.indikator || {}).map(([k, v]) => (
-                                        <Badge key={k} variant="outline" className="rounded-sm text-[10px] font-mono border-emerald-200 bg-emerald-50/60 text-emerald-900">
-                                          {k}: {String(v)}
-                                        </Badge>
-                                      ))}
+                                      {Object.entries(m.latest_muasyirot.indikator || {}).filter(([, v]) => isIndikatorChecked(v)).map(([k, v]) => {
+                                        const sv = String(v || "").trim();
+                                        const isSimpleYes = sv.toLowerCase() === "ya" || v === true || sv === "1";
+                                        return (
+                                          <Badge key={k} variant="outline" className="rounded-sm text-[10px] font-mono border-emerald-200 bg-emerald-50/60 text-emerald-900">
+                                            ✓ {isSimpleYes ? k : `${k}: ${sv}`}
+                                          </Badge>
+                                        );
+                                      })}
                                     </div>
                                     <p className="text-[10px] font-mono text-slate-400">
                                       Per {m.latest_muasyirot.tanggal}{m.latest_muasyirot.catatan ? ` — ${m.latest_muasyirot.catatan}` : ""}
@@ -1364,22 +1395,49 @@ export default function UpaPage() {
                       <div key={a.id} className="p-3 rounded-sm border border-slate-200 bg-slate-50/40 space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <p className="text-xs font-bold text-slate-800">{a.nama} <span className="font-normal text-slate-400 font-mono">({a.unit})</span></p>
-                          <Badge variant="outline" className={`rounded-sm text-[10px] font-mono ${JENJANG_BADGE_CLASS[empJenjang] || JENJANG_BADGE_CLASS.Muda}`}>
-                            Jenjang {empJenjang}
-                          </Badge>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setAllCapaianMember(a.id, memberInds, true)}
+                              className="text-[11px] font-mono text-[#047857] underline"
+                            >
+                              Centang Semua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAllCapaianMember(a.id, memberInds, false)}
+                              className="text-[11px] font-mono text-slate-500 underline"
+                            >
+                              Kosongkan
+                            </button>
+                            <Badge variant="outline" className={`rounded-sm text-[10px] font-mono ${JENJANG_BADGE_CLASS[empJenjang] || JENJANG_BADGE_CLASS.Muda}`}>
+                              Jenjang {empJenjang}
+                            </Badge>
+                          </div>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {memberInds.map(ind => (
-                            <div key={ind}>
-                              <Label className="text-[11px] text-slate-600 mb-0.5 block">{ind}</Label>
-                              <Input
-                                value={empCap.indikator?.[ind] || ""}
-                                onChange={e => setCapaianIndikator(a.id, ind, e.target.value)}
-                                placeholder="Capaian / nilai / ya (opsional)"
-                                className="rounded-sm h-8 text-xs bg-white"
-                              />
-                            </div>
-                          ))}
+                          {memberInds.map(ind => {
+                            const checked = isIndikatorChecked(empCap.indikator?.[ind]);
+                            return (
+                              <label
+                                key={ind}
+                                className={`flex items-center gap-2 px-2.5 py-2 rounded-sm border text-xs cursor-pointer transition-colors ${
+                                  checked
+                                    ? "border-[#047857] bg-emerald-50 text-emerald-950 font-medium"
+                                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={e => setCapaianIndikator(a.id, ind, e.target.checked)}
+                                  className="rounded border-slate-300 text-[#047857] shrink-0"
+                                  data-testid={`muasyirot-chk-${a.id}-${ind}`}
+                                />
+                                <span className="leading-snug">{ind}</span>
+                              </label>
+                            );
+                          })}
                         </div>
                         <div>
                           <Label className="text-[11px] text-slate-600 mb-0.5 block">Catatan Pembina (opsional)</Label>
