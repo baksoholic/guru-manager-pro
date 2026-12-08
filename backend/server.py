@@ -4819,7 +4819,7 @@ async def penilaian_radar(emp_id: str, periode: Optional[str] = None, user: User
     if dk > 0:
         matched_disc = False
         for nama, row in merged.items():
-            if _is_disiplin(nama):
+            if _is_disiplin(nama, row.get("kategori")):
                 row["kabid_disiplin"] = dk
                 matched_disc = True
         if not matched_disc:
@@ -6676,9 +6676,15 @@ async def lateness_export(bulan: str, user: UserOut = Depends(require_approver))
                              headers={"Content-Disposition": f"attachment; filename=rekap_terlambat_{bulan}.xlsx"})
 
 
-def _is_disiplin(nama: str) -> bool:
-    s = (nama or "").lower()
-    return any(k in s for k in ("disiplin", "kehadiran", "keterlambatan"))
+def _is_disiplin(nama: str, kategori: Optional[str] = None) -> bool:
+    if str(kategori or "").strip().lower() == "khusus":
+        return False
+    s = re.sub(r"\s+", " ", (nama or "").strip().lower())
+    if not s or "kesiapsiagaan" in s:
+        return False
+    if any(k in s for k in ("kehadiran", "keterlambatan")):
+        return True
+    return s in ("disiplin", "kedisiplinan", "disiplin pegawai", "kedisiplinan pegawai")
 
 
 def _sync_tier2_disiplin_from_kabid(aspek_list: Optional[list], nilai_disiplin: float) -> list:
@@ -6689,7 +6695,7 @@ def _sync_tier2_disiplin_from_kabid(aspek_list: Optional[list], nilai_disiplin: 
         if not isinstance(a, dict):
             continue
         item = {**a}
-        if nilai_disiplin > 0 and _is_disiplin(item.get("nama", "")):
+        if nilai_disiplin > 0 and _is_disiplin(item.get("nama", ""), item.get("kategori")):
             item["nilai"] = float(nilai_disiplin)
         out.append(item)
     return out
@@ -6707,7 +6713,7 @@ async def _aspek_nilai(given: Optional[list], allow_skip_disiplin: bool = False,
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Nilai aspek harus angka")
     for a in aspek:
-        if allow_skip_disiplin and _is_disiplin(a["nama"]) and a["nilai"] == 0:
+        if allow_skip_disiplin and _is_disiplin(a["nama"], a.get("kategori")) and a["nilai"] == 0:
             continue
         if not 1 <= a["nilai"] <= 10:
             raise HTTPException(status_code=400, detail=f"Aspek '{a['nama']}' wajib dinilai dengan skala 1-10")
@@ -6766,7 +6772,7 @@ def _compute_penilaian_scores(
         parts = []
         if eval_val is not None:
             parts.append(eval_val)
-        if _is_disiplin(n) and dk > 0:
+        if _is_disiplin(n, kat_map.get(n)) and dk > 0:
             parts.append(dk)
             has_disiplin_aspect = True
         if "kegiatan yayasan" in n.lower() and nilai_kegiatan is not None:
@@ -6950,7 +6956,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
     is_kabid = user.role == "kabid_sdm"
     raw_aspek = body.get("aspek") or []
     has_non_disc_input = any(
-        isinstance(a, dict) and not _is_disiplin(a.get("nama", "")) and float(a.get("nilai") or 0) > 0
+        isinstance(a, dict) and not _is_disiplin(a.get("nama", ""), a.get("kategori")) and float(a.get("nilai") or 0) > 0
         for a in raw_aspek
         if str(a.get("nilai") or "").strip() not in ("", "0", "0.0")
     )
@@ -6962,7 +6968,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
             raise HTTPException(status_code=400, detail="Nilai kedisiplinan harus angka")
         aspek_disc = 0.0
         for a in raw_aspek:
-            if isinstance(a, dict) and _is_disiplin(a.get("nama", "")):
+            if isinstance(a, dict) and _is_disiplin(a.get("nama", ""), a.get("kategori")):
                 try:
                     val = float(a.get("nilai") or 0)
                 except (TypeError, ValueError):
@@ -6976,7 +6982,7 @@ async def create_penilaian(body: dict, background: BackgroundTasks, user: UserOu
         aspek = []
     else:
         aspek = await _aspek_nilai(raw_aspek, allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
-        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
+        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"], a.get("kategori")) and float(a["nilai"]) > 0), 0) if is_kabid else 0
 
     now_utc = datetime.now(timezone.utc)
     default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
@@ -7292,7 +7298,7 @@ async def create_or_fill_penilaian_tier2(body: dict, user: UserOut = Depends(cur
         await db.penilaian.update_one({"id": existing["id"]}, {"$set": merged_doc})
         return merged_doc
 
-    disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0) if is_kabid else 0
+    disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"], a.get("kategori")) and float(a["nilai"]) > 0), 0) if is_kabid else 0
     doc = {
         "id": str(uuid.uuid4()),
         "pegawai_id": pegawai_id,
@@ -7357,7 +7363,7 @@ async def update_penilaian_1(pid: str, body: dict, user: UserOut = Depends(curre
         "status": "selesai" if has_t2 else "penilaian_1_selesai",
     }
     if is_kabid:
-        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0)
+        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"], a.get("kategori")) and float(a["nilai"]) > 0), 0)
         if disiplin_val > 0 and not p.get("nilai_disiplin_kabid"):
             merged_doc["nilai_disiplin_kabid"] = disiplin_val
             merged_doc["disiplin_by"] = user.user_id
@@ -7413,7 +7419,7 @@ async def update_penilaian_2(pid: str, body: dict, user: UserOut = Depends(curre
         "status": "selesai" if has_t1 else "menunggu_tier_1",
     }
     if is_kabid:
-        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"]) and float(a["nilai"]) > 0), 0)
+        disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"], a.get("kategori")) and float(a["nilai"]) > 0), 0)
         if disiplin_val > 0 and not p.get("nilai_disiplin_kabid"):
             merged_doc["nilai_disiplin_kabid"] = disiplin_val
             merged_doc["disiplin_by"] = user.user_id

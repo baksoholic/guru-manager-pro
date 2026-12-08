@@ -15,7 +15,13 @@ import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, Cale
 import { toast } from "sonner";
 import KegiatanYayasanTab from "@/components/KegiatanYayasanTab";
 
-const isDisiplinAspek = (nama = "") => /disiplin|kehadiran|keterlambatan/i.test(nama);
+const isDisiplinAspek = (nama = "", kategori = "") => {
+  if (String(kategori || "").trim().toLowerCase() === "khusus") return false;
+  const s = String(nama || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!s || /kesiapsiagaan/.test(s)) return false;
+  if (/kehadiran|keterlambatan/.test(s)) return true;
+  return ["disiplin", "kedisiplinan", "disiplin pegawai", "kedisiplinan pegawai"].includes(s);
+};
 
 function RekapPenilaianCard({ reloadKey }) {
   const [rec, setRec] = useState({ scope: "", data: [] });
@@ -269,7 +275,7 @@ export default function PenilaianPage() {
       const baseAspek = buildFormAspects(pegawaiId, [], m?.pegawai?.jabatan, aspekMaster, kMap, empList);
       const existingDisc = Number(m?.nilai_disiplin_kabid || 0);
       const nextAspek = (isKabidSDM && existingDisc > 0)
-        ? baseAspek.map(a => (isDisiplinAspek(a.nama) ? { ...a, nilai: existingDisc } : a))
+        ? baseAspek.map(a => (isDisiplinAspek(a.nama, a.kategori) ? { ...a, nilai: existingDisc } : a))
         : baseAspek;
       setForm({
         pegawai_id: pegawaiId,
@@ -287,7 +293,7 @@ export default function PenilaianPage() {
   const applyKabidDisiplinToAspek = (aspekList, kabidNilai) => {
     const dk = Number(kabidNilai || 0);
     if (!dk || dk <= 0) return aspekList;
-    return (aspekList || []).map(a => (isDisiplinAspek(a.nama) ? { ...a, nilai: dk } : a));
+    return (aspekList || []).map(a => (isDisiplinAspek(a.nama, a.kategori) ? { ...a, nilai: dk } : a));
   };
 
   const applyTier2Match = (
@@ -462,8 +468,8 @@ export default function PenilaianPage() {
     if (form.tanggal_mulai && form.tanggal_selesai && form.tanggal_mulai > form.tanggal_selesai) {
       return toast.error("Tanggal awal masa penilaian tidak boleh melebihi tanggal akhir");
     }
-    const discAspek = form.aspek.filter(a => isDisiplinAspek(a.nama));
-    const nonDiscAspek = form.aspek.filter(a => !isDisiplinAspek(a.nama));
+    const discAspek = form.aspek.filter(a => isDisiplinAspek(a.nama, a.kategori));
+    const nonDiscAspek = form.aspek.filter(a => !isDisiplinAspek(a.nama, a.kategori));
     const hasDiscFilled = discAspek.some(a => Number(a.nilai) > 0);
     const hasNonDiscFilled = nonDiscAspek.some(a => Number(a.nilai) > 0);
     const saveAsDisiplinOnly = Boolean(
@@ -474,7 +480,7 @@ export default function PenilaianPage() {
       if (!hasDiscFilled) return toast.error("Nilai Kedisiplinan & Kehadiran wajib diisi (skala 1-10)");
     } else {
       const missingRequired = form.aspek.some(a => {
-        if (!isKabidSDM && isDisiplinAspek(a.nama)) return false;
+        if (!isKabidSDM && isDisiplinAspek(a.nama, a.kategori)) return false;
         return !a.nilai;
       });
       if (missingRequired) return toast.error("Semua aspek wajib dinilai (skala 1-10)");
@@ -574,7 +580,7 @@ export default function PenilaianPage() {
     }
     if (tier2Form.aspek.some(a => !a.nama)) return toast.error("Aspek wajib diisi");
     const missingReq = tier2Form.aspek.some(a => {
-      if (!isKabidSDM && isDisiplinAspek(a.nama)) return false;
+      if (!isKabidSDM && isDisiplinAspek(a.nama, a.kategori)) return false;
       return !a.nilai;
     });
     if (missingReq) return toast.error("Semua aspek wajib dinilai (skala 1-10)");
@@ -659,7 +665,7 @@ export default function PenilaianPage() {
   const selectedRatee = employees.find(e => e.id === form.pegawai_id) || null;
   const isDirectRatee = Boolean(selectedRatee && (selectedRatee.is_direct || (user?.employee_id && selectedRatee.atasan_langsung === user.employee_id)));
   const isKabidDisiplinOnly = Boolean(
-    isKabidSDM && form.pegawai_id && !isDirectRatee && !editingTier1Id && !kabidFullTier1 && form.aspek.some(a => isDisiplinAspek(a.nama))
+    isKabidSDM && form.pegawai_id && !isDirectRatee && !editingTier1Id && !kabidFullTier1 && form.aspek.some(a => isDisiplinAspek(a.nama, a.kategori))
   );
   const tier2Targets = isKabidSDM ? employees : employees.filter(e => e.is_tier2);
   const selectedTier2Row =
@@ -699,7 +705,7 @@ export default function PenilaianPage() {
 
   const tier2Stats = computeWeightedFormStats(tier2Form.aspek);
   const tier1Stats = computeWeightedFormStats(
-    isKabidDisiplinOnly ? form.aspek.filter(a => isDisiplinAspek(a.nama)) : form.aspek
+    isKabidDisiplinOnly ? form.aspek.filter(a => isDisiplinAspek(a.nama, a.kategori)) : form.aspek
   );
 
   return (
@@ -1194,11 +1200,11 @@ export default function PenilaianPage() {
 
           {(() => {
             const tier1Jab = getEmployeeJabatan(form.pegawai_id);
-            const discIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => isDisiplinAspek(a.nama));
+            const discIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => isDisiplinAspek(a.nama, a.kategori));
             const umumIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => (a.kategori || "umum") !== "khusus");
             const khususIndices = form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => a.kategori === "khusus");
             const renderRow = ({ a, idx }) => {
-              const isDisc = isDisiplinAspek(a.nama);
+              const isDisc = isDisiplinAspek(a.nama, a.kategori);
               return (
                 <div key={idx} className="grid grid-cols-12 gap-2 mb-2 items-center">
                   <div className="col-span-8 sm:col-span-9 flex items-center gap-2">
@@ -1433,7 +1439,7 @@ export default function PenilaianPage() {
             const khususIndices = tier2Form.aspek.map((a, idx) => ({ a, idx })).filter(({ a }) => a.kategori === "khusus");
             const kabidDiscVal = Number(tier2Form.kabidDisiplin || selectedTier2Row?.nilai_disiplin_kabid || 0);
             const renderTier2Row = ({ a, idx }) => {
-              const isDisc = isDisiplinAspek(a.nama);
+              const isDisc = isDisiplinAspek(a.nama, a.kategori);
               const autoFromKabid = isDisc && kabidDiscVal > 0;
               return (
                 <div key={idx} className="grid grid-cols-12 gap-2 mb-2 items-center">
