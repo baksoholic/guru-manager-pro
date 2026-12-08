@@ -608,6 +608,18 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
                 Jumlah di antrean Push Server: <strong>{diag.attlog_count}</strong> · Due Date: <strong>{diag.api_info?.due_date || "—"}</strong> · Limit Push: <strong>{diag.api_info?.limit_push_server ?? "—"}</strong> · Limit GPS: <strong>{diag.api_info?.limit_push_server_gps ?? "—"}</strong>
                 {diag.quee_id !== null && diag.quee_id !== undefined && String(diag.quee_id) !== "" ? <> · Queue ID: <strong>{String(diag.quee_id)}</strong></> : null}
               </p>
+              {diag.probes?.length > 0 && (
+                <p className="text-slate-600 mt-0.5">
+                  Probe Port:{" "}
+                  {diag.probes.map((pr, idx) => (
+                    <span key={pr.port || idx}>
+                      {idx > 0 ? " · " : ""}
+                      Port {pr.port}: {pr.error ? `error (${pr.error})` : `attlog=${pr.attlog_count}`}
+                    </span>
+                  ))}
+                  {diag.latest_saved_attlog ? <> · Scan terakhir di HRMS: <strong>{diag.latest_saved_attlog}</strong></> : null}
+                </p>
+              )}
               {diag.raw_payload_keys?.length > 0 && (
                 <p className="text-slate-600 mt-0.5">Payload Keys: {diag.raw_payload_keys.join(", ")}</p>
               )}

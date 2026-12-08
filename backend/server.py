@@ -5792,19 +5792,31 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
     }
 
 
-async def _fetch_fps_cronjob(apikey: str, device_port: int) -> tuple[Optional[dict], int, Optional[str]]:
-    """Try pulling /cronjob/fps across configured port and fallback port 8015."""
+async def _fetch_fps_cronjob(apikey: str, device_port: int, return_probes: bool = False) -> tuple[Optional[dict], int, Optional[str], list[dict]]:
+    """Pull /cronjob/fps across configured port and fallback port 8015; continue to fallback if primary attlog is empty."""
     last_err = None
+    first_valid: Optional[tuple[dict, int]] = None
+    probes: list[dict] = []
     for port in dict.fromkeys([int(device_port or 8010), 8015]):
         url = f"http://fdevice.com:{port}/cronjob/fps?apikey={apikey}"
         try:
-            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as hc:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as hc:
                 r = await hc.get(url, headers=_FPS_HEADERS)
-            return r.json(), port, None
+            j = r.json()
+            att = j.get("attlog") if j.get("attlog") is not None else (j.get("data") or j.get("result") or j.get("rows") or [])
+            att_len = len(att) if isinstance(att, list) else (1 if att else 0)
+            probes.append({"port": port, "status": r.status_code, "success": bool(j.get("success")), "attlog_count": att_len, "message": j.get("message") or ""})
+            if first_valid is None:
+                first_valid = (j, port)
+            if j.get("success") and att_len > 0:
+                return j, port, None, probes
         except Exception as ex:
             last_err = f"port {port}: {ex}"
+            probes.append({"port": port, "error": str(ex)})
             continue
-    return None, int(device_port or 8010), last_err
+    if first_valid is not None:
+        return first_valid[0], first_valid[1], None, probes
+    return None, int(device_port or 8010), last_err, probes
 
 
 async def _fingerspot_sync_once() -> dict:
@@ -5844,7 +5856,7 @@ async def _fingerspot_sync_once() -> dict:
 
         # Drain up to 10 batches per sync so queued multi-day logs catch up cleanly
         for _batch in range(10 if apikey else 0):
-            payload, used_port, fetch_err = await _fetch_fps_cronjob(apikey, device_port)
+            payload, used_port, fetch_err, _probes = await _fetch_fps_cronjob(apikey, device_port)
             if payload is None:
                 if total_fetched > 0:
                     break
@@ -6236,7 +6248,7 @@ async def test_fingerspot_pull(user: UserOut = Depends(require_admin)):
         "fingerspot_limit_push_server": int(api_info.get("limit_push_server") or 0),
         "fingerspot_limit_push_server_gps": int(api_info.get("limit_push_server_gps") or 0),
     }}, upsert=True)
-    payload, used_port, fetch_err = await _fetch_fps_cronjob(apikey, port)
+    payload, used_port, fetch_err, probes = await _fetch_fps_cronjob(apikey, port, return_probes=True)
     attlog = (payload or {}).get("attlog") if (payload or {}).get("attlog") is not None else ((payload or {}).get("data") or (payload or {}).get("result") or (payload or {}).get("rows") or [])
     attlog_list = attlog if isinstance(attlog, list) else ([attlog] if attlog else [])
     qids = _extract_fps_qids((payload or {}).get("quee_id"), payload=payload if isinstance(payload, dict) else None, items=attlog_list)
@@ -6247,10 +6259,13 @@ async def test_fingerspot_pull(user: UserOut = Depends(require_admin)):
             "fingerspot_last_skipped_payload_keys": "",
             "fingerspot_last_ack_error": "",
         }}, upsert=True)
+    latest_saved = await db.fingerspot_logs.find({}, {"_id": 0, "attlog": 1, "pin": 1}).sort("attlog", -1).limit(1).to_list(1)
     return {
         "api_info": api_info,
         "used_port": used_port,
         "fetch_error": fetch_err,
+        "probes": probes,
+        "latest_saved_attlog": latest_saved[0].get("attlog") if latest_saved else "",
         "fps_success": (payload or {}).get("success") if payload else False,
         "fps_message": (payload or {}).get("message") if payload else (fetch_err or "Tidak ada respon"),
         "attlog_count": len(attlog_list),
