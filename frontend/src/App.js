@@ -23,15 +23,17 @@ import PresensiPage from "@/pages/PresensiPage";
 import SecurityPage from "@/pages/SecurityPage";
 import CalendarPage from "@/pages/CalendarPage";
 import ActivityLogsPage from "@/pages/ActivityLogsPage";
+import UpaPage from "@/pages/UpaPage";
 import Layout from "@/components/Layout";
 
-function ProtectedRoute({ children, roles, allowAnalytics, allowEmployeeView, allowEmployeeEdit }) {
+function ProtectedRoute({ children, roles, allowAnalytics, allowEmployeeView, allowEmployeeEdit, allowUpaAccess }) {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-slate-500 font-mono text-sm">Memuat...</div>;
   if (!user) return <Navigate to="/login" replace />;
   if (allowAnalytics && user.can_view_analytics) return children;
   if (allowEmployeeView && user.employee_scope && user.employee_scope !== "self") return children;
   if (allowEmployeeEdit && user.can_edit_employees) return children;
+  if (allowUpaAccess && (user.role === "kabid_sdm" || user.is_pengelola_upa || user.is_upa_pembina || user.is_upa_anggota)) return children;
   if (roles && !roles.includes(user.role)) return <Navigate to="/dashboard" replace />;
   return children;
 }
@@ -57,6 +59,7 @@ function AppRouter() {
         <Route path="/pengumuman" element={<AnnouncementsPage />} />
         <Route path="/cuti" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan"]}><CutiPage /></ProtectedRoute>} />
         <Route path="/penilaian" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin", "viewer"]}><PenilaianPage /></ProtectedRoute>} />
+        <Route path="/upa" element={<ProtectedRoute allowUpaAccess><UpaPage /></ProtectedRoute>} />
         <Route path="/presensi" element={<ProtectedRoute roles={["admin", "kabid_sdm"]}><PresensiPage /></ProtectedRoute>} />
         <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm", "kabid_keuangan"]} allowAnalytics><AnalyticsPage /></ProtectedRoute>} />
         <Route path="/master" element={<ProtectedRoute roles={["kabid_sdm"]}><MasterPage /></ProtectedRoute>} />

@@ -517,6 +517,9 @@ class UserOut(BaseModel):
     totp_enabled: bool = False
     must_change_password: bool = False
     must_verify_email: bool = False
+    is_pengelola_upa: bool = False
+    is_upa_pembina: bool = False
+    is_upa_anggota: bool = False
 
 
 class GajiTemplate(BaseModel):
@@ -623,6 +626,14 @@ async def _enrich_user_dict(user_doc: dict) -> dict:
     res["can_view_analytics"] = can_analytics
     res["employee_scope"] = e_scope
     res["can_edit_employees"] = can_edit_emp
+    res["is_pengelola_upa"] = bool(user_doc.get("is_pengelola_upa", False))
+    if emp_id:
+        is_p = bool(await db.upa_groups.find_one({"pembina_ids": emp_id, "aktif": {"$ne": False}}, {"_id": 1}))
+        is_a = bool(await db.upa_groups.find_one({"anggota_ids": emp_id, "aktif": {"$ne": False}}, {"_id": 1}))
+    else:
+        is_p, is_a = False, False
+    res["is_upa_pembina"] = is_p
+    res["is_upa_anggota"] = is_a
     return res
 
 
@@ -669,6 +680,16 @@ async def require_finance(user: UserOut = Depends(current_user)) -> UserOut:
 async def require_approver(user: UserOut = Depends(current_user)) -> UserOut:
     if user.role not in ("admin", "kabid_sdm"):
         raise HTTPException(status_code=403, detail="Approver access required (Admin/Kabid SDM)")
+    return user
+
+
+def _is_upa_manager(user: UserOut) -> bool:
+    return user.role == "kabid_sdm" or bool(user.is_pengelola_upa)
+
+
+async def require_upa_manager(user: UserOut = Depends(current_user)) -> UserOut:
+    if not _is_upa_manager(user):
+        raise HTTPException(status_code=403, detail="Akses pengelolaan UPA khusus Kabid SDM atau Pengelola UPA yang ditunjuk")
     return user
 
 
@@ -1297,6 +1318,7 @@ class UserCreate(BaseModel):
     employee_id: Optional[str] = ""
     must_change_password: bool = False
     must_verify_email: bool = False
+    is_pengelola_upa: bool = False
 
 
 @api_router.get("/users")
@@ -1363,6 +1385,7 @@ async def create_user(body: UserCreate, user: UserOut = Depends(require_superadm
         "must_verify_email": bool(body.must_verify_email),
         "must_change_password": bool(body.must_change_password),
         "totp_enabled": False,
+        "is_pengelola_upa": bool(body.is_pengelola_upa),
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.users.insert_one(new_user)
@@ -1534,7 +1557,10 @@ async def update_role(user_id: str, body: dict, user: UserOut = Depends(require_
     if role not in ("admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"):
         raise HTTPException(status_code=400, detail="Invalid role")
     employee_id = body.get("employee_id", "")
-    await db.users.update_one({"user_id": user_id}, {"$set": {"role": role, "employee_id": employee_id}})
+    updates = {"role": role, "employee_id": employee_id}
+    if "is_pengelola_upa" in body:
+        updates["is_pengelola_upa"] = bool(body.get("is_pengelola_upa"))
+    await db.users.update_one({"user_id": user_id}, {"$set": updates})
     return {"ok": True}
 
 
@@ -4093,6 +4119,10 @@ async def startup():
     await db.login_attempts.create_index("identifier")
     await db.activity_logs.create_index([("timestamp", -1)])
     await db.activity_logs.create_index([("user_id", 1), ("timestamp", -1)])
+    await db.upa_groups.create_index([("kode_upa", 1)], unique=True)
+    await db.upa_groups.create_index([("pembina_ids", 1)])
+    await db.upa_groups.create_index([("anggota_ids", 1)])
+    await db.upa_sessions.create_index([("upa_id", 1), ("tanggal", -1)])
     await seed_initial_admin()
     await seed_demo_accounts()
     if not await db.jabatans.find_one({"nama": "Staff TU Unit"}):
@@ -7816,6 +7846,16 @@ def _describe_activity(method: str, path: str) -> tuple[str, str]:
         if "/pins" in p:
             return "presensi", "Mengubah pemetaan PIN presensi"
         return "presensi", f"{verb} data presensi"
+    if "/upa" in p:
+        if "/managers" in p:
+            return "upa", "Mengubah penunjukan Pengelola UPA"
+        if "/indikator" in p:
+            return "upa", "Memperbarui indikator Mu'asyirot UPA"
+        if "/sessions" in p:
+            return "upa", f"{verb} presensi / capaian Mu'asyirot UPA"
+        if "/groups" in p:
+            return "upa", f"{verb} kelompok pembinaan / anggota UPA"
+        return "upa", f"{verb} data Halaqoh / UPA"
     if "/penilaian" in p or "/kegiatan-yayasan" in p:
         if "/kegiatan-yayasan" in p and "/kehadiran" in p:
             return "penilaian", "Menyimpan checklist kehadiran kegiatan Yayasan"
@@ -7980,6 +8020,547 @@ async def export_activity_logs(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": "attachment; filename=log_aktivitas_user.xlsx"},
     )
+
+
+# ==================== HALAQOH / PEMBINAAN UPA ====================
+DEFAULT_UPA_INDIKATOR = [
+    "Tilawah Al-Qur'an",
+    "Shalat Berjamaah / Dhuha",
+    "Al-Ma'tsurat / Dzikir",
+    "Puasa Sunnah",
+    "Hafalan / Tsaqofah",
+]
+
+
+def _clean_upa_indikator(raw) -> list[str]:
+    out = []
+    seen = set()
+    for x in (raw or []):
+        s = str(x or "").strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(s)
+    return out
+
+
+async def _get_upa_indikator_list() -> list[str]:
+    st = await db.settings.find_one({"_id": "app"}, {"_id": 0, "upa_indikator": 1}) or {}
+    items = st.get("upa_indikator")
+    if items is None:
+        return list(DEFAULT_UPA_INDIKATOR)
+    return _clean_upa_indikator(items) or list(DEFAULT_UPA_INDIKATOR)
+
+
+def _sanitize_capaian_anggota(raw, allowed_emp_ids: set[str]) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for eid, entry in raw.items():
+        clean_eid = str(eid or "").strip()
+        if not clean_eid or clean_eid not in allowed_emp_ids or not isinstance(entry, dict):
+            continue
+        ind_in = entry.get("indikator")
+        ind_clean = {}
+        if isinstance(ind_in, dict):
+            for k, v in ind_in.items():
+                kn = str(k or "").strip()
+                if not kn:
+                    continue
+                if isinstance(v, bool):
+                    if v:
+                        ind_clean[kn] = "Ya"
+                else:
+                    sv = str(v or "").strip()
+                    if sv:
+                        ind_clean[kn] = sv
+        cat = str(entry.get("catatan") or "").strip()
+        if ind_clean or cat:
+            out[clean_eid] = {"indikator": ind_clean, "catatan": cat}
+    return out
+
+
+def _enrich_upa_group_for_user(g: dict, emp_map: dict, user: UserOut) -> dict:
+    is_mgr = _is_upa_manager(user)
+    emp_id = user.employee_id or ""
+    p_ids = list(dict.fromkeys(g.get("pembina_ids") or []))
+    a_ids = list(dict.fromkeys(g.get("anggota_ids") or []))
+    is_pembina = bool(emp_id and emp_id in p_ids)
+    is_anggota = bool(emp_id and emp_id in a_ids)
+    can_manage_group = is_mgr
+    can_input_presensi = is_mgr or is_pembina
+    can_view_muasyirot = is_mgr or is_pembina
+
+    def _brief(eid: str) -> dict:
+        e = emp_map.get(eid) or {}
+        return {
+            "id": eid,
+            "nama": e.get("nama") or "(Pegawai)",
+            "nip": e.get("nip") or "",
+            "jabatan": e.get("jabatan") or "",
+            "unit": e.get("unit") or "",
+        }
+
+    anggota_out = [_brief(x) for x in a_ids] if can_input_presensi else ([_brief(emp_id)] if is_anggota else [])
+    return {
+        "id": g["id"],
+        "kode_upa": g.get("kode_upa") or "",
+        "nama_upa": g.get("nama_upa") or "",
+        "aktif": bool(g.get("aktif", True)),
+        "pembina_ids": p_ids,
+        "pembina": [_brief(x) for x in p_ids],
+        "anggota_ids": a_ids if can_input_presensi else ([emp_id] if is_anggota else []),
+        "anggota": anggota_out,
+        "jumlah_anggota": len(a_ids),
+        "can_manage_group": can_manage_group,
+        "can_input_presensi": can_input_presensi,
+        "can_view_muasyirot": can_view_muasyirot,
+        "my_role": "pengelola" if is_mgr else ("pembina" if is_pembina else ("anggota" if is_anggota else "none")),
+        "created_at": g.get("created_at") or "",
+        "updated_at": g.get("updated_at") or "",
+    }
+
+
+async def _load_visible_upa_groups(user: UserOut) -> tuple[list[dict], dict]:
+    is_mgr = _is_upa_manager(user)
+    emp_id = user.employee_id or ""
+    if is_mgr:
+        raw_groups = await db.upa_groups.find({}, {"_id": 0}).sort("kode_upa", 1).to_list(1000)
+    elif emp_id:
+        raw_groups = await db.upa_groups.find(
+            {"$or": [{"pembina_ids": emp_id}, {"anggota_ids": emp_id}]},
+            {"_id": 0},
+        ).sort("kode_upa", 1).to_list(1000)
+    else:
+        raw_groups = []
+    emp_ids_needed = set()
+    for g in raw_groups:
+        emp_ids_needed.update(g.get("pembina_ids") or [])
+        emp_ids_needed.update(g.get("anggota_ids") or [])
+    emps = await db.employees.find(
+        {"id": {"$in": list(emp_ids_needed)}},
+        {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1, "status_aktif": 1},
+    ).to_list(5000) if emp_ids_needed else []
+    emp_map = {e["id"]: e for e in emps}
+    return [_enrich_upa_group_for_user(g, emp_map, user) for g in raw_groups], {g["id"]: g for g in raw_groups}
+
+
+@api_router.get("/upa/context")
+async def get_upa_context(user: UserOut = Depends(current_user)):
+    is_mgr = _is_upa_manager(user)
+    groups, _ = await _load_visible_upa_groups(user)
+    is_pembina = any(g.get("can_input_presensi") and not is_mgr for g in groups) or bool(user.is_upa_pembina)
+    is_anggota = any(g.get("my_role") == "anggota" for g in groups) or bool(user.is_upa_anggota)
+    indikator = await _get_upa_indikator_list() if (is_mgr or is_pembina) else []
+    employees_list = []
+    if is_mgr:
+        employees_list = await db.employees.find(
+            {"status_aktif": {"$ne": "resign"}},
+            {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1},
+        ).sort("nama", 1).to_list(5000)
+    return {
+        "is_manager": is_mgr,
+        "is_kabid_sdm": user.role == "kabid_sdm",
+        "is_pembina": is_pembina,
+        "is_anggota": is_anggota,
+        "indikator": indikator,
+        "employees": employees_list,
+        "groups": groups,
+    }
+
+
+@api_router.get("/upa/managers")
+async def list_upa_managers(user: UserOut = Depends(require_superadmin)):
+    """Kabid SDM views all users and who is designated as Pengelola UPA."""
+    users_docs = await db.users.find(
+        {"role": {"$ne": "kabid_sdm"}},
+        {"_id": 0, "user_id": 1, "name": 1, "email": 1, "role": 1, "employee_id": 1, "is_pengelola_upa": 1},
+    ).sort("name", 1).to_list(1000)
+    for u in users_docs:
+        u["is_pengelola_upa"] = bool(u.get("is_pengelola_upa", False))
+    return users_docs
+
+
+@api_router.patch("/upa/managers/{user_id}")
+async def set_upa_manager(user_id: str, body: dict, user: UserOut = Depends(require_superadmin)):
+    """Kabid SDM designates/removes another user as Pengelola UPA (same UPA management authority)."""
+    target = await db.users.find_one({"user_id": user_id}, {"_id": 0, "user_id": 1, "role": 1})
+    if not target:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+    val = bool(body.get("is_pengelola_upa", False))
+    await db.users.update_one({"user_id": user_id}, {"$set": {"is_pengelola_upa": val}})
+    return {"ok": True, "user_id": user_id, "is_pengelola_upa": val}
+
+
+@api_router.get("/upa/indikator")
+async def get_upa_indikator(user: UserOut = Depends(current_user)):
+    if not (_is_upa_manager(user) or user.is_upa_pembina):
+        raise HTTPException(status_code=403, detail="Indikator Mu'asyirot hanya dapat diakses oleh Kabid SDM, Pengelola UPA, atau Pembina UPA")
+    return {"indikator": await _get_upa_indikator_list()}
+
+
+@api_router.put("/upa/indikator")
+async def put_upa_indikator(body: dict, user: UserOut = Depends(require_upa_manager)):
+    items = _clean_upa_indikator(body.get("indikator") or [])
+    if not items:
+        raise HTTPException(status_code=400, detail="Minimal 1 indikator capaian / Mu'asyirot wajib diisi")
+    await db.settings.update_one({"_id": "app"}, {"$set": {"upa_indikator": items}}, upsert=True)
+    return {"indikator": items}
+
+
+@api_router.get("/upa/groups")
+async def list_upa_groups(user: UserOut = Depends(current_user)):
+    groups, _ = await _load_visible_upa_groups(user)
+    return groups
+
+
+@api_router.post("/upa/groups")
+async def create_upa_group(body: dict, user: UserOut = Depends(require_upa_manager)):
+    kode = str(body.get("kode_upa") or "").strip().upper()
+    if not kode:
+        raise HTTPException(status_code=400, detail="Kode UPA wajib diisi")
+    dup = await db.upa_groups.find_one({"kode_upa": {"$regex": f"^{re.escape(kode)}$", "$options": "i"}}, {"_id": 0, "id": 1})
+    if dup:
+        raise HTTPException(status_code=400, detail=f"Kode UPA '{kode}' sudah digunakan")
+    pembina_ids = list(dict.fromkeys([str(x).strip() for x in (body.get("pembina_ids") or []) if str(x).strip()]))
+    p_set = set(pembina_ids)
+    anggota_ids = list(dict.fromkeys([str(x).strip() for x in (body.get("anggota_ids") or []) if str(x).strip() and str(x).strip() not in p_set]))
+    if not pembina_ids:
+        raise HTTPException(status_code=400, detail="Minimal 1 Pembina UPA wajib dipilih")
+    all_eids = list(set(pembina_ids) | set(anggota_ids))
+    valid_eids = {e["id"] for e in await db.employees.find({"id": {"$in": all_eids}}, {"_id": 0, "id": 1}).to_list(5000)}
+    pembina_ids = [x for x in pembina_ids if x in valid_eids]
+    anggota_ids = [x for x in anggota_ids if x in valid_eids]
+    if not pembina_ids:
+        raise HTTPException(status_code=400, detail="Data pegawai pembina tidak ditemukan")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "id": str(uuid.uuid4()),
+        "kode_upa": kode,
+        "nama_upa": str(body.get("nama_upa") or "").strip(),
+        "pembina_ids": pembina_ids,
+        "anggota_ids": anggota_ids,
+        "aktif": bool(body.get("aktif", True)),
+        "created_by": user.user_id,
+        "created_by_name": user.name,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "updated_by": user.name,
+    }
+    await db.upa_groups.insert_one(doc)
+    doc.pop("_id", None)
+    emps = await db.employees.find({"id": {"$in": all_eids}}, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1}).to_list(5000)
+    return _enrich_upa_group_for_user(doc, {e["id"]: e for e in emps}, user)
+
+
+@api_router.put("/upa/groups/{upa_id}")
+async def update_upa_group(upa_id: str, body: dict, user: UserOut = Depends(require_upa_manager)):
+    existing = await db.upa_groups.find_one({"id": upa_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Kelompok UPA tidak ditemukan")
+    kode = str(body.get("kode_upa") if "kode_upa" in body else existing.get("kode_upa") or "").strip().upper()
+    if not kode:
+        raise HTTPException(status_code=400, detail="Kode UPA wajib diisi")
+    dup = await db.upa_groups.find_one(
+        {"id": {"$ne": upa_id}, "kode_upa": {"$regex": f"^{re.escape(kode)}$", "$options": "i"}},
+        {"_id": 0, "id": 1},
+    )
+    if dup:
+        raise HTTPException(status_code=400, detail=f"Kode UPA '{kode}' sudah dipakai kelompok lain")
+    pembina_ids = list(dict.fromkeys([
+        str(x).strip()
+        for x in (body.get("pembina_ids") if "pembina_ids" in body else existing.get("pembina_ids") or [])
+        if str(x).strip()
+    ]))
+    p_set = set(pembina_ids)
+    anggota_ids = list(dict.fromkeys([
+        str(x).strip()
+        for x in (body.get("anggota_ids") if "anggota_ids" in body else existing.get("anggota_ids") or [])
+        if str(x).strip() and str(x).strip() not in p_set
+    ]))
+    if not pembina_ids:
+        raise HTTPException(status_code=400, detail="Minimal 1 Pembina UPA wajib dipilih")
+    all_eids = list(set(pembina_ids) | set(anggota_ids))
+    valid_eids = {e["id"] for e in await db.employees.find({"id": {"$in": all_eids}}, {"_id": 0, "id": 1}).to_list(5000)}
+    pembina_ids = [x for x in pembina_ids if x in valid_eids]
+    anggota_ids = [x for x in anggota_ids if x in valid_eids]
+    if not pembina_ids:
+        raise HTTPException(status_code=400, detail="Data pegawai pembina tidak ditemukan")
+    updates = {
+        "kode_upa": kode,
+        "nama_upa": str(body.get("nama_upa") if "nama_upa" in body else existing.get("nama_upa") or "").strip(),
+        "pembina_ids": pembina_ids,
+        "anggota_ids": anggota_ids,
+        "aktif": bool(body.get("aktif", existing.get("aktif", True))),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_by": user.name,
+    }
+    await db.upa_groups.update_one({"id": upa_id}, {"$set": updates})
+    merged = {**existing, **updates}
+    emps = await db.employees.find({"id": {"$in": all_eids}}, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1}).to_list(5000)
+    return _enrich_upa_group_for_user(merged, {e["id"]: e for e in emps}, user)
+
+
+@api_router.delete("/upa/groups/{upa_id}")
+async def delete_upa_group(upa_id: str, user: UserOut = Depends(require_upa_manager)):
+    res = await db.upa_groups.delete_one({"id": upa_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Kelompok UPA tidak ditemukan")
+    await db.upa_sessions.delete_many({"upa_id": upa_id})
+    return {"ok": True}
+
+
+def _session_view_for_user(s: dict, group: dict, user: UserOut) -> dict:
+    is_mgr = _is_upa_manager(user)
+    emp_id = user.employee_id or ""
+    is_pembina = bool(emp_id and emp_id in (group.get("pembina_ids") or []))
+    can_view_muasyirot = is_mgr or is_pembina
+    hadir_ids = list(dict.fromkeys(s.get("hadir_ids") or []))
+    total_anggota = len(group.get("anggota_ids") or [])
+    base = {
+        "id": s["id"],
+        "upa_id": s["upa_id"],
+        "kode_upa": group.get("kode_upa") or "",
+        "nama_upa": group.get("nama_upa") or "",
+        "tanggal": s.get("tanggal") or "",
+        "materi": s.get("materi") or "",
+        "catatan": s.get("catatan") or "",
+        "total_hadir": len(hadir_ids),
+        "total_anggota": total_anggota,
+        "my_hadir": bool(emp_id and emp_id in hadir_ids),
+        "can_edit": can_view_muasyirot,
+        "can_view_muasyirot": can_view_muasyirot,
+        "created_by_name": s.get("created_by_name") or "",
+        "updated_by_name": s.get("updated_by_name") or "",
+        "created_at": s.get("created_at") or "",
+        "updated_at": s.get("updated_at") or "",
+    }
+    if can_view_muasyirot:
+        base["hadir_ids"] = hadir_ids
+        base["capaian_anggota"] = s.get("capaian_anggota") or {}
+    else:
+        # Strict isolation: Anggota UPA hanya bisa melihat progress kehadiran dirinya saja, tanpa capaian mu'asyirot
+        base["hadir_ids"] = [emp_id] if base["my_hadir"] else []
+    return base
+
+
+@api_router.get("/upa/sessions")
+async def list_upa_sessions(
+    upa_id: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user: UserOut = Depends(current_user),
+):
+    _, raw_group_map = await _load_visible_upa_groups(user)
+    if not raw_group_map:
+        return []
+    allowed_ids = list(raw_group_map.keys())
+    if upa_id and upa_id != "all":
+        if upa_id not in raw_group_map:
+            raise HTTPException(status_code=403, detail="Tidak berhak mengakses kelompok UPA ini")
+        allowed_ids = [upa_id]
+    q: dict = {"upa_id": {"$in": allowed_ids}}
+    if date_from:
+        q.setdefault("tanggal", {})["$gte"] = date_from.strip()[:10]
+    if date_to:
+        q.setdefault("tanggal", {})["$lte"] = date_to.strip()[:10]
+    docs = await db.upa_sessions.find(q, {"_id": 0}).sort([("tanggal", -1), ("created_at", -1)]).to_list(1000)
+    return [_session_view_for_user(d, raw_group_map[d["upa_id"]], user) for d in docs if d.get("upa_id") in raw_group_map]
+
+
+@api_router.post("/upa/sessions")
+async def create_upa_session(body: dict, user: UserOut = Depends(current_user)):
+    upa_id = str(body.get("upa_id") or "").strip()
+    if not upa_id:
+        raise HTTPException(status_code=400, detail="Kelompok UPA wajib dipilih")
+    group = await db.upa_groups.find_one({"id": upa_id}, {"_id": 0})
+    if not group:
+        raise HTTPException(status_code=404, detail="Kelompok UPA tidak ditemukan")
+    is_mgr = _is_upa_manager(user)
+    is_pembina = bool(user.employee_id and user.employee_id in (group.get("pembina_ids") or []))
+    if not (is_mgr or is_pembina):
+        raise HTTPException(status_code=403, detail="Hanya Pembina UPA kelompok ini, Pengelola UPA, atau Kabid SDM yang dapat mengisi presensi")
+
+    parsed = _parse_date_str(body.get("tanggal"))
+    if not parsed:
+        raise HTTPException(status_code=400, detail="Tanggal pertemuan UPA wajib diisi dengan format YYYY-MM-DD")
+    tgl_iso = parsed.isoformat()
+
+    dup = await db.upa_sessions.find_one({"upa_id": upa_id, "tanggal": tgl_iso}, {"_id": 0, "id": 1})
+    if dup:
+        raise HTTPException(status_code=400, detail=f"Pertemuan UPA pada tanggal {tgl_iso} sudah tercatat. Silakan edit data yang sudah ada.")
+
+    anggota_set = set(group.get("anggota_ids") or [])
+    hadir_ids = list(dict.fromkeys([str(x).strip() for x in (body.get("hadir_ids") or []) if str(x).strip() in anggota_set]))
+    capaian = _sanitize_capaian_anggota(body.get("capaian_anggota"), anggota_set)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "id": str(uuid.uuid4()),
+        "upa_id": upa_id,
+        "tanggal": tgl_iso,
+        "materi": str(body.get("materi") or "").strip(),
+        "catatan": str(body.get("catatan") or "").strip(),
+        "hadir_ids": hadir_ids,
+        "capaian_anggota": capaian,
+        "created_by": user.user_id,
+        "created_by_name": user.name,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "updated_by_name": user.name,
+    }
+    await db.upa_sessions.insert_one(doc)
+    doc.pop("_id", None)
+    return _session_view_for_user(doc, group, user)
+
+
+@api_router.put("/upa/sessions/{sid}")
+async def update_upa_session(sid: str, body: dict, user: UserOut = Depends(current_user)):
+    existing = await db.upa_sessions.find_one({"id": sid}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Pertemuan UPA tidak ditemukan")
+    group = await db.upa_groups.find_one({"id": existing["upa_id"]}, {"_id": 0})
+    if not group:
+        raise HTTPException(status_code=404, detail="Kelompok UPA tidak ditemukan")
+    is_mgr = _is_upa_manager(user)
+    is_pembina = bool(user.employee_id and user.employee_id in (group.get("pembina_ids") or []))
+    if not (is_mgr or is_pembina):
+        raise HTTPException(status_code=403, detail="Hanya Pembina UPA kelompok ini, Pengelola UPA, atau Kabid SDM yang dapat mengubah pertemuan UPA")
+
+    updates: dict = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_by_name": user.name,
+    }
+    if "tanggal" in body:
+        parsed = _parse_date_str(body.get("tanggal"))
+        if not parsed:
+            raise HTTPException(status_code=400, detail="Format tanggal pertemuan tidak valid (YYYY-MM-DD)")
+        tgl_iso = parsed.isoformat()
+        if tgl_iso != existing.get("tanggal"):
+            dup = await db.upa_sessions.find_one({"id": {"$ne": sid}, "upa_id": existing["upa_id"], "tanggal": tgl_iso}, {"_id": 0, "id": 1})
+            if dup:
+                raise HTTPException(status_code=400, detail=f"Pertemuan UPA tanggal {tgl_iso} sudah ada")
+        updates["tanggal"] = tgl_iso
+    if "materi" in body:
+        updates["materi"] = str(body.get("materi") or "").strip()
+    if "catatan" in body:
+        updates["catatan"] = str(body.get("catatan") or "").strip()
+    anggota_set = set(group.get("anggota_ids") or [])
+    if "hadir_ids" in body:
+        updates["hadir_ids"] = list(dict.fromkeys([str(x).strip() for x in (body.get("hadir_ids") or []) if str(x).strip() in anggota_set]))
+    if "capaian_anggota" in body:
+        updates["capaian_anggota"] = _sanitize_capaian_anggota(body.get("capaian_anggota"), anggota_set)
+    await db.upa_sessions.update_one({"id": sid}, {"$set": updates})
+    merged = {**existing, **updates}
+    return _session_view_for_user(merged, group, user)
+
+
+@api_router.delete("/upa/sessions/{sid}")
+async def delete_upa_session(sid: str, user: UserOut = Depends(current_user)):
+    existing = await db.upa_sessions.find_one({"id": sid}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Pertemuan UPA tidak ditemukan")
+    group = await db.upa_groups.find_one({"id": existing["upa_id"]}, {"_id": 0})
+    is_mgr = _is_upa_manager(user)
+    is_pembina = bool(group and user.employee_id and user.employee_id in (group.get("pembina_ids") or []))
+    if not (is_mgr or is_pembina):
+        raise HTTPException(status_code=403, detail="Tidak berhak menghapus pertemuan UPA ini")
+    await db.upa_sessions.delete_one({"id": sid})
+    return {"ok": True}
+
+
+@api_router.get("/upa/rekap")
+async def get_upa_rekap(
+    upa_id: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user: UserOut = Depends(current_user),
+):
+    groups, raw_group_map = await _load_visible_upa_groups(user)
+    if not raw_group_map:
+        return {"groups": []}
+    if upa_id and upa_id != "all":
+        if upa_id not in raw_group_map:
+            raise HTTPException(status_code=403, detail="Tidak berhak mengakses kelompok UPA ini")
+        groups = [g for g in groups if g["id"] == upa_id]
+
+    target_ids = [g["id"] for g in groups]
+    sq: dict = {"upa_id": {"$in": target_ids}}
+    if date_from:
+        sq.setdefault("tanggal", {})["$gte"] = date_from.strip()[:10]
+    if date_to:
+        sq.setdefault("tanggal", {})["$lte"] = date_to.strip()[:10]
+    sessions = await db.upa_sessions.find(sq, {"_id": 0}).sort([("tanggal", -1), ("created_at", -1)]).to_list(5000)
+
+    sessions_by_upa: dict[str, list[dict]] = {}
+    for s in sessions:
+        sessions_by_upa.setdefault(s["upa_id"], []).append(s)
+
+    is_mgr = _is_upa_manager(user)
+    emp_id = user.employee_id or ""
+    result_groups = []
+    for g in groups:
+        raw_g = raw_group_map[g["id"]]
+        is_pembina = bool(emp_id and emp_id in (raw_g.get("pembina_ids") or []))
+        can_view_muasyirot = is_mgr or is_pembina
+        g_sessions = sessions_by_upa.get(g["id"], [])
+        total_pertemuan = len(g_sessions)
+
+        members_src = g["anggota"] if can_view_muasyirot else [a for a in g["anggota"] if a["id"] == emp_id]
+        member_rows = []
+        for mem in members_src:
+            mid = mem["id"]
+            hadir_cnt = 0
+            muasyirot_cnt = 0
+            latest_muasyirot = None
+            history = []
+            for sess in g_sessions:
+                hadir = mid in (sess.get("hadir_ids") or [])
+                if hadir:
+                    hadir_cnt += 1
+                history.append({
+                    "session_id": sess["id"],
+                    "tanggal": sess.get("tanggal") or "",
+                    "materi": sess.get("materi") or "",
+                    "hadir": hadir,
+                })
+                if can_view_muasyirot:
+                    cap = (sess.get("capaian_anggota") or {}).get(mid)
+                    if cap and (cap.get("indikator") or cap.get("catatan")):
+                        muasyirot_cnt += 1
+                        if latest_muasyirot is None:
+                            latest_muasyirot = {
+                                "tanggal": sess.get("tanggal") or "",
+                                "indikator": cap.get("indikator") or {},
+                                "catatan": cap.get("catatan") or "",
+                            }
+            row = {
+                **mem,
+                "hadir_count": hadir_cnt,
+                "tidak_hadir_count": max(0, total_pertemuan - hadir_cnt),
+                "total_pertemuan": total_pertemuan,
+                "persentase": round((hadir_cnt / total_pertemuan) * 100, 1) if total_pertemuan else 0.0,
+                "history": history[:12],
+            }
+            if can_view_muasyirot:
+                row["muasyirot_count"] = muasyirot_cnt
+                row["latest_muasyirot"] = latest_muasyirot
+            member_rows.append(row)
+
+        result_groups.append({
+            "id": g["id"],
+            "kode_upa": g["kode_upa"],
+            "nama_upa": g["nama_upa"],
+            "pembina": g["pembina"],
+            "total_pertemuan": total_pertemuan,
+            "jumlah_anggota": g["jumlah_anggota"],
+            "can_view_muasyirot": can_view_muasyirot,
+            "can_input_presensi": can_view_muasyirot,
+            "members": member_rows,
+        })
+    return {"groups": result_groups}
 
 
 app.include_router(api_router)

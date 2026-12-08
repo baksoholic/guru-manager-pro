@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useSettings, logoUrl } from "@/context/SettingsContext";
 import { api } from "@/lib/api";
 import AnnouncementBanner from "@/components/AnnouncementBanner";
-import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise } from "@phosphor-icons/react";
+import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise, UsersThree } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +18,7 @@ const navItems = [
   { to: "/cuti", label: "Cuti & Izin", icon: CalendarBlank, testid: "nav-cuti", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan"], cutiBadge: true },
   { to: "/presensi", label: "Presensi", icon: Fingerprint, testid: "nav-presensi", roles: ["admin", "kabid_sdm"] },
   { to: "/penilaian", label: "Penilaian", icon: Star, testid: "nav-penilaian", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin", "viewer"], atasanOnly: ["keuangan", "kabid_keuangan", "viewer"] },
+  { to: "/upa", label: "Halaqoh / UPA", icon: UsersThree, testid: "nav-upa", roles: ["kabid_sdm"], allowUpaAccess: true },
   { to: "/pengumuman", label: "Pengumuman", icon: Megaphone, testid: "nav-pengumuman", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
   { to: "/kalender", label: "Kalender Akademik", icon: CalendarBlank, testid: "nav-kalender", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
   { to: "/rekap", label: "Rekap Gaji", icon: Files, testid: "nav-rekap", roles: ["keuangan", "kabid_sdm", "kabid_keuangan"] },
@@ -98,7 +99,8 @@ export default function Layout() {
             const allowed =
               it.roles.includes(user?.role) ||
               (it.allowAnalytics && user?.can_view_analytics) ||
-              (it.allowEmployeeView && user?.employee_scope && user.employee_scope !== "self");
+              (it.allowEmployeeView && user?.employee_scope && user.employee_scope !== "self") ||
+              (it.allowUpaAccess && (user?.is_pengelola_upa || user?.is_upa_pembina || user?.is_upa_anggota));
             if (!allowed) return null;
             if (it.atasanOnly?.includes(user?.role) && !isAtasan) return null;
             const Icon = it.icon;
