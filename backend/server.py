@@ -6289,9 +6289,9 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
 
 
 async def _fetch_fps_cronjob(apikey: str, device_port: int, return_probes: bool = False) -> tuple[Optional[dict], int, Optional[str], list[dict]]:
-    """Pull /cronjob/fps across configured port and fallback port 8015; continue to fallback if primary attlog is empty."""
+    """Pull /cronjob/fps across configured port and fallback port 8015; when return_probes=True probe all ports."""
     last_err = None
-    first_valid: Optional[tuple[dict, int]] = None
+    chosen: Optional[tuple[dict, int]] = None
     probes: list[dict] = []
     for port in dict.fromkeys([int(device_port or 8010), 8015]):
         url = f"http://fdevice.com:{port}/cronjob/fps?apikey={apikey}"
@@ -6302,16 +6302,20 @@ async def _fetch_fps_cronjob(apikey: str, device_port: int, return_probes: bool 
             att = j.get("attlog") if j.get("attlog") is not None else (j.get("data") or j.get("result") or j.get("rows") or [])
             att_len = len(att) if isinstance(att, list) else (1 if att else 0)
             probes.append({"port": port, "status": r.status_code, "success": bool(j.get("success")), "attlog_count": att_len, "message": j.get("message") or ""})
-            if first_valid is None:
-                first_valid = (j, port)
-            if j.get("success") and att_len > 0:
+            if chosen is None:
+                chosen = (j, port)
+            elif j.get("success") and att_len > 0:
+                chosen_att = chosen[0].get("attlog") if chosen[0].get("attlog") is not None else (chosen[0].get("data") or [])
+                if not chosen_att:
+                    chosen = (j, port)
+            if not return_probes and j.get("success") and att_len > 0:
                 return j, port, None, probes
         except Exception as ex:
             last_err = f"port {port}: {ex}"
             probes.append({"port": port, "error": str(ex)})
             continue
-    if first_valid is not None:
-        return first_valid[0], first_valid[1], None, probes
+    if chosen is not None:
+        return chosen[0], chosen[1], None, probes
     return None, int(device_port or 8010), last_err, probes
 
 
@@ -6669,6 +6673,9 @@ async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
     gps_q = {"$or": [{"verify": 5}, {"verify": "5"}, {"latitude": {"$nin": ["", None]}}, {"longitude": {"$nin": ["", None]}}, {"address": {"$nin": ["", None]}}]}
     gps_logs_count = await db.fingerspot_logs.count_documents(gps_q)
     latest_gps_doc = await db.fingerspot_logs.find(gps_q, {"_id": 0, "attlog": 1}).sort("attlog", -1).limit(1).to_list(1)
+    earliest_doc = await db.fingerspot_logs.find({}, {"_id": 0, "attlog": 1}).sort("attlog", 1).limit(1).to_list(1)
+    latest_doc = await db.fingerspot_logs.find({}, {"_id": 0, "attlog": 1}).sort("attlog", -1).limit(1).to_list(1)
+    skipped_nonempty_count = await db.fingerspot_skipped_logs.count_documents({"is_empty_packet": {"$ne": True}})
     return {
         "api_key": apikey,
         "enabled": st.get("fingerspot_enabled", bool(apikey)),
@@ -6696,6 +6703,9 @@ async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
         "total_logs": total_logs,
         "gps_logs_count": gps_logs_count,
         "latest_gps_attlog": latest_gps_doc[0].get("attlog") if latest_gps_doc else "",
+        "earliest_attlog": earliest_doc[0].get("attlog") if earliest_doc else "",
+        "latest_attlog": latest_doc[0].get("attlog") if latest_doc else "",
+        "skipped_nonempty_count": skipped_nonempty_count,
         "unmatched_logs": unmatched_logs,
         "unmatched_pins": sorted([p for p in unmatched_pins if p])[:50],
     }
