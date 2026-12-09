@@ -1391,6 +1391,8 @@ async def create_user(body: UserCreate, user: UserOut = Depends(require_superadm
     await db.users.insert_one(new_user)
     new_user.pop("password_hash", None)
     new_user.pop("_id", None)
+    emp_doc = await db.employees.find_one({"id": new_user.get("employee_id")}, {"_id": 0}) if new_user.get("employee_id") else None
+    trigger_dms_webhook("user.created", build_dms_user_payload(new_user, emp_doc))
     return new_user
 
 
@@ -1492,6 +1494,7 @@ async def delete_user(user_id: str, user: UserOut = Depends(require_superadmin))
 
     await db.users.delete_one({"user_id": user_id})
     await db.user_sessions.delete_many({"user_id": user_id})
+    trigger_dms_webhook("user.deleted", {"externalId": user_id, "email": target.get("email", "")})
     return {"ok": True, "user_id": user_id}
 
 
@@ -1510,6 +1513,10 @@ async def reset_user_password(user_id: str, body: dict, user: UserOut = Depends(
     if "must_change_password" in body:
         updates["must_change_password"] = bool(body["must_change_password"])
     await db.users.update_one({"user_id": user_id}, {"$set": updates})
+    updated_u = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
+    if updated_u:
+        emp_doc = await db.employees.find_one({"id": updated_u.get("employee_id")}, {"_id": 0}) if updated_u.get("employee_id") else None
+        trigger_dms_webhook("user.updated", build_dms_user_payload(updated_u, emp_doc))
     return {"ok": True}
 
 
@@ -1548,6 +1555,9 @@ async def update_user_profile(user_id: str, body: dict, user: UserOut = Depends(
         {"user_id": user_id},
         {"_id": 0, "password_hash": 0, "totp_secret": 0, "totp_pending_secret": 0, "totp_backup_codes": 0, "email_verification_code": 0}
     )
+    if updated:
+        emp_doc = await db.employees.find_one({"id": updated.get("employee_id")}, {"_id": 0}) if updated.get("employee_id") else None
+        trigger_dms_webhook("user.updated", build_dms_user_payload(updated, emp_doc))
     return updated
 
 
@@ -1561,6 +1571,10 @@ async def update_role(user_id: str, body: dict, user: UserOut = Depends(require_
     if "is_pengelola_upa" in body:
         updates["is_pengelola_upa"] = bool(body.get("is_pengelola_upa"))
     await db.users.update_one({"user_id": user_id}, {"$set": updates})
+    updated_u = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
+    if updated_u:
+        emp_doc = await db.employees.find_one({"id": updated_u.get("employee_id")}, {"_id": 0}) if updated_u.get("employee_id") else None
+        trigger_dms_webhook("user.updated", build_dms_user_payload(updated_u, emp_doc))
     return {"ok": True}
 
 
@@ -2645,6 +2659,7 @@ async def create_unit(body: dict, user: UserOut = Depends(require_superadmin)):
             "created_at": datetime.now(timezone.utc).isoformat()}
     await db.units.insert_one(doc)
     doc.pop("_id", None)
+    trigger_dms_webhook("unit.created", build_dms_unit_payload(doc))
     return doc
 
 
@@ -9379,7 +9394,9 @@ async def get_upa_rekap(
     return {"groups": result_groups}
 
 
+from dms_sync import create_dms_router, trigger_dms_webhook, build_dms_unit_payload, build_dms_user_payload
 app.include_router(api_router)
+app.include_router(create_dms_router(db))
 
 
 @app.middleware("http")
