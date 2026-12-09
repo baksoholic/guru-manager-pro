@@ -5747,6 +5747,7 @@ async def import_presensi(
     jabatan_of = {e["id"]: e.get("jabatan") for e in emps}
     aturan = await _aturan_fn(jam_masuk, batas_cutoff, jam_pulang)
     groups: dict = {}
+    extra_of: dict = {}
     unmatched, errors = set(), []
     for i, r in enumerate(reader, start=2):
         row = {re.sub(r"[^a-z0-9]+", "_", (k or "").strip().lower()).strip("_"): (v or "") for k, v in r.items()}
@@ -5773,8 +5774,11 @@ async def import_presensi(
                 if v: found[kk].append(v)
         g = groups.setdefault((emp_id, tgl), {"in": [], "out": [], "any": []})
         for kk in found: g[kk] += found[kk]
+        alamat = _pick(row, ["alamat", "lokasi", "address", "location"])
+        if alamat:
+            extra_of.setdefault((emp_id, tgl), {})["lokasi"] = alamat
     imported, corrected_out = await _apply_presensi_groups(
-        groups, aturan, jabatan_of, sumber="fingerspot",
+        groups, aturan, jabatan_of, sumber="fingerspot", extra_of=extra_of,
         koreksi_pulang=koreksi_pulang, replace_existing=replace_existing,
     )
     return {
@@ -6256,7 +6260,8 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
         try:
             sc = int(lg.get("status_scan")) if lg.get("status_scan") is not None else -1
         except (TypeError, ValueError):
-            sc = -1
+            st_raw = str(lg.get("status_scan") or "").strip().lower()
+            sc = 0 if any(k in st_raw for k in ("masuk", "in")) else (1 if any(k in st_raw for k in ("pulang", "keluar", "out")) else -1)
         kind = "in" if sc in (0, 3, 4) else ("out" if sc in (1, 2, 5) else "any")
 
         g = groups.setdefault((emp_id, tgl), {"in": [], "out": [], "any": []})
@@ -6267,6 +6272,8 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
             ex["device_id"] = lg["cloud_id"]
         if lg.get("address"):
             ex["lokasi"] = lg["address"]
+        elif lg.get("latitude") and lg.get("longitude") and not ex.get("lokasi"):
+            ex["lokasi"] = f"{lg['latitude']}, {lg['longitude']}"
 
     processed_days, corrected_out = await _apply_presensi_groups(
         groups, aturan, jabatan_of, sumber="fingerspot_push", extra_of=extra_of, koreksi_pulang=True
@@ -6418,7 +6425,7 @@ async def _fingerspot_sync_once() -> dict:
                     })
                     continue
                 item_type = str(item.get("type") or "").strip().lower()
-                if item_type and item_type != "attlog":
+                if item_type and item_type not in ("attlog", "gps", "attlog_gps", "scanlog"):
                     batch_skipped += 1
                     total_skipped += 1
                     batch_blank_heartbeats += 1
@@ -6451,6 +6458,13 @@ async def _fingerspot_sync_once() -> dict:
                     continue
 
                 src = item.get("data") if isinstance(item.get("data"), dict) and not item.get("verify") and not item.get("status_scan") else item
+                lat_val = str(src.get("latitude") or "").strip()
+                lon_val = str(src.get("longitude") or "").strip()
+                if (not lat_val or not lon_val) and src.get("lat_long") and "," in str(src.get("lat_long")):
+                    parts_ll = [p.strip() for p in str(src.get("lat_long")).split(",", 1)]
+                    if len(parts_ll) == 2:
+                        lat_val = lat_val or parts_ll[0]
+                        lon_val = lon_val or parts_ll[1]
                 doc_key = {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id}
                 qid = qids[idx] if idx < len(qids) else (qids[0] if qids else None)
                 await db.fingerspot_logs.update_one(
@@ -6460,10 +6474,10 @@ async def _fingerspot_sync_once() -> dict:
                             "tanggal": dt.date().isoformat(),
                             "jam": dt.strftime("%H:%M"),
                             "verify": src.get("verify"),
-                            "status_scan": src.get("status_scan"),
-                            "latitude": str(src.get("latitude") or ""),
-                            "longitude": str(src.get("longitude") or ""),
-                            "address": str(src.get("address") or ""),
+                            "status_scan": src.get("status_scan") if src.get("status_scan") is not None else src.get("status"),
+                            "latitude": lat_val,
+                            "longitude": lon_val,
+                            "address": str(src.get("address") or src.get("location") or "").strip(),
                             "quee_id": qid,
                             "synced_at": now_iso,
                         },
@@ -6652,6 +6666,9 @@ async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
     total_logs = await db.fingerspot_logs.count_documents({})
     unmatched_logs = await db.fingerspot_logs.count_documents({"matched": False})
     unmatched_pins = await db.fingerspot_logs.distinct("pin", {"matched": False})
+    gps_q = {"$or": [{"verify": 5}, {"verify": "5"}, {"latitude": {"$nin": ["", None]}}, {"longitude": {"$nin": ["", None]}}, {"address": {"$nin": ["", None]}}]}
+    gps_logs_count = await db.fingerspot_logs.count_documents(gps_q)
+    latest_gps_doc = await db.fingerspot_logs.find(gps_q, {"_id": 0, "attlog": 1}).sort("attlog", -1).limit(1).to_list(1)
     return {
         "api_key": apikey,
         "enabled": st.get("fingerspot_enabled", bool(apikey)),
@@ -6677,6 +6694,8 @@ async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
         "dev_api_token": st.get("fingerspot_dev_api_token") or "",
         "dev_cloud_id": st.get("fingerspot_dev_cloud_id") or "",
         "total_logs": total_logs,
+        "gps_logs_count": gps_logs_count,
+        "latest_gps_attlog": latest_gps_doc[0].get("attlog") if latest_gps_doc else "",
         "unmatched_logs": unmatched_logs,
         "unmatched_pins": sorted([p for p in unmatched_pins if p])[:50],
     }
@@ -6864,7 +6883,7 @@ async def fingerspot_webhook_receiver(request: Request, token: Optional[str] = Q
     if isinstance(body, list):
         raw_items = [x for x in body if isinstance(x, dict)]
     elif isinstance(body, dict):
-        if body.get("type") and body.get("type") != "attlog" and isinstance(body.get("data"), dict):
+        if body.get("type") and str(body.get("type")).strip().lower() not in ("attlog", "gps", "attlog_gps", "scanlog") and isinstance(body.get("data"), dict):
             return {"ok": True, "ignored_type": body.get("type"), "saved": 0}
         cloud_parent = str(body.get("cloud_id") or body.get("sn") or "").strip()
         if isinstance(body.get("data"), dict):
@@ -6890,6 +6909,13 @@ async def fingerspot_webhook_receiver(request: Request, token: Optional[str] = Q
         pin, attlog_str, dt, cloud_id = _extract_fps_item(item)
         if not pin or not dt:
             continue
+        lat_val = str(item.get("latitude") or "").strip()
+        lon_val = str(item.get("longitude") or "").strip()
+        if (not lat_val or not lon_val) and item.get("lat_long") and "," in str(item.get("lat_long")):
+            parts_ll = [p.strip() for p in str(item.get("lat_long")).split(",", 1)]
+            if len(parts_ll) == 2:
+                lat_val = lat_val or parts_ll[0]
+                lon_val = lon_val or parts_ll[1]
         await db.fingerspot_logs.update_one(
             {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id},
             {
@@ -6897,10 +6923,10 @@ async def fingerspot_webhook_receiver(request: Request, token: Optional[str] = Q
                     "tanggal": dt.date().isoformat(),
                     "jam": dt.strftime("%H:%M"),
                     "verify": item.get("verify"),
-                    "status_scan": item.get("status_scan"),
-                    "latitude": str(item.get("latitude") or ""),
-                    "longitude": str(item.get("longitude") or ""),
-                    "address": str(item.get("address") or ""),
+                    "status_scan": item.get("status_scan") if item.get("status_scan") is not None else item.get("status"),
+                    "latitude": lat_val,
+                    "longitude": lon_val,
+                    "address": str(item.get("address") or item.get("location") or "").strip(),
                     "synced_at": now_iso,
                 },
                 "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
@@ -6932,8 +6958,17 @@ async def reprocess_fingerspot(user: UserOut = Depends(require_admin)):
 
 
 @api_router.get("/presensi/fingerspot/logs")
-async def list_fingerspot_logs(limit: int = Query(100, ge=1, le=500), user: UserOut = Depends(require_admin)):
-    logs = await db.fingerspot_logs.find({}, {"_id": 0}).sort("attlog", -1).limit(limit).to_list(limit)
+async def list_fingerspot_logs(
+    limit: int = Query(100, ge=1, le=500),
+    source: str = Query("all"),
+    user: UserOut = Depends(require_admin),
+):
+    q_log: dict = {}
+    if source == "gps":
+        q_log = {"$or": [{"verify": 5}, {"verify": "5"}, {"latitude": {"$nin": ["", None]}}, {"longitude": {"$nin": ["", None]}}, {"address": {"$nin": ["", None]}}]}
+    elif source == "unmatched":
+        q_log = {"matched": False}
+    logs = await db.fingerspot_logs.find(q_log, {"_id": 0}).sort("attlog", -1).limit(limit).to_list(limit)
     emps = {e["id"]: e for e in await db.employees.find({}, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1}).to_list(5000)}
     for lg in logs:
         emp = emps.get(lg.get("pegawai_id"))

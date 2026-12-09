@@ -324,6 +324,8 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
     dev_api_token: "",
     dev_cloud_id: "",
     total_logs: 0,
+    gps_logs_count: 0,
+    latest_gps_attlog: "",
     unmatched_logs: 0,
     unmatched_pins: [],
   });
@@ -343,6 +345,7 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
   const [reprocessing, setReprocessing] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState([]);
+  const [logFilter, setLogFilter] = useState("all");
   const [loadingLogs, setLoadingLogs] = useState(false);
 
   const testDiagnosa = async () => {
@@ -380,10 +383,10 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
     } catch { /* ignore */ }
   };
 
-  const loadLogs = async () => {
+  const loadLogs = async (sourceFilter = logFilter) => {
     setLoadingLogs(true);
     try {
-      const { data } = await api.get("/presensi/fingerspot/logs", { params: { limit: 100 } });
+      const { data } = await api.get("/presensi/fingerspot/logs", { params: { limit: 200, source: sourceFilter } });
       setLogs(data || []);
     } catch (e) { err(e, "Gagal memuat log Push Server"); }
     finally { setLoadingLogs(false); }
@@ -391,8 +394,8 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
 
   useEffect(() => {
     loadConfig();
-    if (showLogs) loadLogs();
-  }, [refreshKey]);
+    if (showLogs) loadLogs(logFilter);
+  }, [refreshKey, logFilter]);
 
   const saveConfig = async () => {
     const hasPush = Boolean(cfg.api_key?.trim());
@@ -580,6 +583,13 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
           <span>Limit Push: <strong className="text-slate-900">{cfg.limit_push_server ?? "—"}</strong></span>
           <span>·</span>
           <span>Limit GPS: <strong className="text-slate-900">{cfg.limit_push_server_gps ?? "—"}</strong></span>
+          <span>·</span>
+          <span>
+            Log GPS masuk:{" "}
+            <strong className={(cfg.gps_logs_count || 0) > 0 ? "text-emerald-700" : "text-amber-700"}>
+              {cfg.gps_logs_count ?? 0}{cfg.latest_gps_attlog ? ` (terakhir ${cfg.latest_gps_attlog})` : ""}
+            </strong>
+          </span>
           <span>·</span>
           <span>Webhook URL: <code className="text-[#047857] select-all">{window.location.origin}{cfg.webhook_path || "/api/presensi/fingerspot/webhook"}</code></span>
           <span>·</span>
@@ -772,10 +782,30 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
         </div>
       )}
 
-      <div className="flex items-center justify-between pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <Button variant="ghost" size="sm" onClick={toggleLogs} className="text-xs text-[#047857] hover:bg-emerald-50 font-medium p-0 h-auto">
-          {showLogs ? "▲ Sembunyikan Log Scan Mentah Push Server" : `▼ Lihat Log Scan Mentah Push Server (${cfg.total_logs || 0})`}
+          {showLogs ? "▲ Sembunyikan Log Scan Mentah Push Server" : `▼ Lihat Log Scan Mentah Push Server (${cfg.total_logs || 0} total · ${cfg.gps_logs_count || 0} GPS)`}
         </Button>
+        {showLogs && (
+          <div className="flex items-center gap-1.5 text-[11px] font-mono">
+            {[
+              ["all", "Semua"],
+              ["gps", `GPS (${cfg.gps_logs_count || 0})`],
+              ["unmatched", `Belum Dipetakan (${cfg.unmatched_logs || 0})`],
+            ].map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => { setLogFilter(k); loadLogs(k); }}
+                className={`px-2 py-0.5 rounded-sm border ${
+                  logFilter === k ? "bg-[#047857] text-white border-[#047857]" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {showLogs && (
@@ -794,7 +824,7 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
               {loadingLogs ? (
                 <TableRow><TableCell colSpan={5} className="text-center py-6 text-xs font-mono text-slate-400">Memuat log scan...</TableCell></TableRow>
               ) : logs.length === 0 ? (
-                <TableRow><TableCell colSpan={5} className="text-center py-6 text-xs font-mono text-slate-400">Belum ada log dari Push Server.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={5} className="text-center py-6 text-xs font-mono text-slate-400">Belum ada log dari Push Server untuk filter ini.</TableCell></TableRow>
               ) : logs.map((lg, idx) => (
                 <TableRow key={lg.id || idx} className="text-xs">
                   <TableCell className="font-mono whitespace-nowrap">{lg.attlog}</TableCell>
@@ -813,10 +843,10 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
                   </TableCell>
                   <TableCell className="text-slate-600 max-w-xs">
                     <span className="font-mono text-[11px] block">{lg.cloud_id || "-"}</span>
-                    {lg.address && (
+                    {(lg.address || (lg.latitude && lg.longitude)) && (
                       <span className="text-[10px] text-slate-500 flex items-start gap-1 mt-0.5">
                         <MapPin size={11} className="shrink-0 mt-0.5 text-[#047857]" />
-                        <span>{lg.address}</span>
+                        <span>{lg.address || `${lg.latitude}, ${lg.longitude}`}</span>
                       </span>
                     )}
                   </TableCell>
