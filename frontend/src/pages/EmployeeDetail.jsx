@@ -30,6 +30,9 @@ import {
   Plus,
   Trash,
   FloppyDisk,
+  Files,
+  ArrowsClockwise,
+  ArrowRight,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import GajiTrendChart from "@/components/GajiTrendChart";
@@ -116,6 +119,43 @@ export default function EmployeeDetail() {
   const [draftList, setDraftList] = useState([]);
   const [savingSection, setSavingSection] = useState(false);
 
+  // THI-Connect Surat & Dokumen Dinas
+  const [dmsState, setDmsState] = useState({
+    loaded: false,
+    loading: false,
+    configured: true,
+    documents: [],
+    error: "",
+    message: "",
+    dmsBaseUrl: "",
+  });
+
+  const loadDmsDocuments = async (targetId = id) => {
+    setDmsState((prev) => ({ ...prev, loading: true, error: "" }));
+    try {
+      const { data } = await api.get(`/employees/${targetId}/dms-documents`);
+      setDmsState({
+        loaded: true,
+        loading: false,
+        configured: data.configured !== false,
+        documents: Array.isArray(data.documents) ? data.documents : [],
+        error: data.error || "",
+        message: data.message || "",
+        dmsBaseUrl: data.dms_base_url || "",
+      });
+    } catch (err) {
+      setDmsState({
+        loaded: true,
+        loading: false,
+        configured: true,
+        documents: [],
+        error: err.response?.data?.detail || "Gagal memuat dokumen dinas dari THI-Connect",
+        message: "",
+        dmsBaseUrl: "",
+      });
+    }
+  };
+
   const startEditSection = (sec) => {
     const src = Array.isArray(emp?.[sec]) ? emp[sec] : [];
     setDraftList(src.map((item) => ({ ...item })));
@@ -190,6 +230,15 @@ export default function EmployeeDetail() {
   };
 
   useEffect(() => {
+    setDmsState({
+      loaded: false,
+      loading: false,
+      configured: true,
+      documents: [],
+      error: "",
+      message: "",
+      dmsBaseUrl: "",
+    });
     load();
     return () => {
       if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -443,7 +492,16 @@ export default function EmployeeDetail() {
       </Card>
 
       {/* Tabs */}
-      <Tabs defaultValue="pribadi" onValueChange={() => { if (editSection) cancelEditSection(); }} className="w-full">
+      <Tabs
+        defaultValue="pribadi"
+        onValueChange={(val) => {
+          if (editSection) cancelEditSection();
+          if (val === "dokumen" && !dmsState.loaded && !dmsState.loading) {
+            loadDmsDocuments(id);
+          }
+        }}
+        className="w-full"
+      >
         <TabsList className="w-full justify-start bg-transparent border-b border-[#E4E4E7] rounded-none h-auto p-0 gap-0 overflow-x-auto">
           {[
             { v: "pribadi", label: "Data Pribadi", icon: User },
@@ -451,6 +509,7 @@ export default function EmployeeDetail() {
             { v: "pendidikan", label: "Riwayat Pendidikan", icon: GraduationCap },
             { v: "karir", label: "Riwayat Kerja / Karir", icon: Briefcase },
             { v: "pelatihan", label: "Pelatihan", icon: Certificate },
+            { v: "dokumen", label: "Surat & Dokumen", icon: Files },
           ].map((t) => {
             const Ic = t.icon;
             return (
@@ -853,6 +912,121 @@ export default function EmployeeDetail() {
               ))
             ) : (
               <SectionEmpty label="pelatihan" />
+            )}
+          </Card>
+        </TabsContent>
+
+        {/* Tab Surat & Dokumen Dinas (THI-Connect) */}
+        <TabsContent value="dokumen" className="mt-6">
+          <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-slate-100">
+              <div>
+                <h3 className="text-[11px] font-mono tracking-[0.2em] uppercase text-slate-500">
+                  Surat & Dokumen Dinas (THI-Connect)
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Daftar surat tugas, SK, dan dokumen dinas terkait pegawai ini dari aplikasi THI-Connect.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="refresh-dms-docs-btn"
+                onClick={() => loadDmsDocuments(id)}
+                disabled={dmsState.loading}
+                className="rounded-sm h-8 text-xs no-print"
+              >
+                <ArrowsClockwise size={13} weight="bold" className={`mr-1.5 ${dmsState.loading ? "animate-spin" : ""}`} />
+                {dmsState.loading ? "Memuat..." : "Muat Ulang"}
+              </Button>
+            </div>
+
+            {dmsState.loading && !dmsState.loaded ? (
+              <p className="text-sm text-slate-400 py-8 text-center font-mono">
+                Mengambil data surat & dokumen dari THI-Connect...
+              </p>
+            ) : !dmsState.configured ? (
+              <div className="p-4 rounded-sm bg-slate-50 border border-slate-200 text-sm text-slate-600">
+                <p className="font-medium text-slate-800">Integrasi THI-Connect belum aktif</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {dmsState.message || "Admin/Kabid SDM dapat mengaktifkan integrasi melalui menu Data Master → Integrasi THI-Connect."}
+                </p>
+              </div>
+            ) : dmsState.error ? (
+              <div className="p-4 rounded-sm bg-red-50 border border-red-200 text-sm text-red-800 flex items-start gap-2.5">
+                <WarningCircle size={18} weight="bold" className="text-red-700 mt-0.5 flex-shrink-0" />
+                <div>
+                  <p className="font-medium">Gagal mengambil dokumen dari THI-Connect</p>
+                  <p className="text-xs mt-1">{dmsState.error}</p>
+                </div>
+              </div>
+            ) : dmsState.documents.length === 0 ? (
+              <p className="text-sm text-slate-400 py-8 text-center font-mono">
+                {dmsState.message || "Belum ada surat atau dokumen dinas yang terkait dengan pegawai ini di THI-Connect."}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {dmsState.documents.map((doc, idx) => {
+                  const title = doc.title || doc.subject || doc.perihal || doc.judul || doc.name || "Dokumen Dinas";
+                  const number = doc.letterNumber || doc.nomorSurat || doc.nomor_surat || doc.number || doc.code || "";
+                  const category = doc.type || doc.category || doc.jenis || doc.classification || "";
+                  const rawDate = doc.date || doc.letterDate || doc.tanggal || doc.issuedAt || doc.createdAt || "";
+                  let dateStr = rawDate;
+                  if (rawDate && !Number.isNaN(Date.parse(rawDate))) {
+                    dateStr = new Date(rawDate).toLocaleDateString("id-ID", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "numeric",
+                    });
+                  }
+                  const docStatus = doc.status || doc.state || "";
+                  const docUrl = doc.url || doc.fileUrl || doc.downloadUrl || doc.documentUrl || doc.link || "";
+                  return (
+                    <div
+                      key={doc.id || doc.externalId || idx}
+                      className="p-4 rounded-sm border border-slate-200 hover:border-emerald-300 transition-colors flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {number && (
+                            <span className="px-2 py-0.5 text-[11px] font-mono bg-slate-100 text-slate-700 rounded-sm border border-slate-200">
+                              {number}
+                            </span>
+                          )}
+                          {category && (
+                            <span className="px-2 py-0.5 text-[10px] font-mono uppercase bg-emerald-50 text-[#047857] rounded-sm border border-emerald-200">
+                              {category}
+                            </span>
+                          )}
+                          {docStatus && (
+                            <span className="px-2 py-0.5 text-[10px] font-mono uppercase bg-slate-100 text-slate-600 rounded-sm">
+                              {docStatus}
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-medium text-slate-900">{title}</p>
+                        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 font-mono">
+                          {dateStr && <span>Tanggal: {dateStr}</span>}
+                          {(doc.unit || doc.sender || doc.pengirim) && (
+                            <span>Asal/Unit: {doc.unit || doc.sender || doc.pengirim}</span>
+                          )}
+                        </div>
+                      </div>
+                      {docUrl && (
+                        <a
+                          href={docUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm text-xs font-medium bg-emerald-50 text-[#047857] hover:bg-emerald-100 border border-emerald-200 whitespace-nowrap"
+                        >
+                          Buka Dokumen <ArrowRight size={13} weight="bold" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </Card>
         </TabsContent>

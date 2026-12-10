@@ -1423,7 +1423,7 @@ async def bulk_create_employee_users(body: dict, user: UserOut = Depends(require
     if selected_ids:
         emp_q["id"] = {"$in": list(selected_ids)}
 
-    emps = await db.employees.find(emp_q, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "email": 1, "unit": 1}).sort("nama", 1).to_list(5000)
+    emps = await db.employees.find(emp_q, {"_id": 0, "id": 1, "nama": 1, "nip": 1, "email": 1, "unit": 1, "jabatan": 1, "status_aktif": 1}).sort("nama", 1).to_list(5000)
     existing_users = await db.users.find({}, {"_id": 0, "email": 1, "employee_id": 1}).to_list(10000)
     used_emails = {(u.get("email") or "").strip().lower() for u in existing_users if u.get("email")}
     linked_emp_ids = {u.get("employee_id") for u in existing_users if u.get("employee_id")}
@@ -1461,6 +1461,9 @@ async def bulk_create_employee_users(body: dict, user: UserOut = Depends(require
             "created_at": now_iso,
         }
         await db.users.insert_one(new_doc)
+        new_doc.pop("password_hash", None)
+        new_doc.pop("_id", None)
+        trigger_dms_webhook("user.created", build_dms_user_payload(new_doc, emp))
         used_emails.add(raw_email)
         linked_emp_ids.add(emp["id"])
         created_users.append({"user_id": new_doc["user_id"], "name": new_doc["name"], "email": raw_email})
@@ -1839,6 +1842,30 @@ async def update_employee_self_history(emp_id: str, body: SelfHistoryUpdate, use
     return result
 
 
+async def _trigger_employee_dms_event(emp_doc: Optional[dict], event: str = "user.updated", force_without_user: bool = False):
+    if not emp_doc:
+        return
+    emp_id = emp_doc.get("id") or ""
+    email = (emp_doc.get("email") or "").strip().lower()
+    or_filters = []
+    if emp_id:
+        or_filters.append({"employee_id": emp_id})
+    if email:
+        or_filters.append({"email": email})
+    linked_users = []
+    if or_filters:
+        linked_users = await db.users.find(
+            {"$or": or_filters},
+            {"_id": 0, "password_hash": 0, "totp_secret": 0, "totp_pending_secret": 0, "totp_backup_codes": 0, "email_verification_code": 0},
+        ).to_list(10)
+    if linked_users:
+        for lu in linked_users:
+            trigger_dms_webhook(event, build_dms_user_payload(lu, emp_doc))
+    elif force_without_user and (email or emp_id):
+        fallback_user = {"user_id": emp_id, "email": email, "name": emp_doc.get("nama", ""), "role": "pegawai"}
+        trigger_dms_webhook(event, build_dms_user_payload(fallback_user, emp_doc))
+
+
 @api_router.post("/employees/{emp_id}/resign")
 async def resign_employee(emp_id: str, body: ResignRequest, user: UserOut = Depends(require_employee_editor)):
     emp = await db.employees.find_one({"id": emp_id})
@@ -1860,6 +1887,8 @@ async def resign_employee(emp_id: str, body: ResignRequest, user: UserOut = Depe
             "updated_at": datetime.now(timezone.utc).isoformat()
         }}
     )
+    updated_emp = await db.employees.find_one({"id": emp_id}, {"_id": 0})
+    await _trigger_employee_dms_event(updated_emp, "employee.resign", force_without_user=True)
     return {"ok": True, "id": emp_id, "status_aktif": "resign"}
 
 
@@ -1880,6 +1909,8 @@ async def activate_employee(emp_id: str, user: UserOut = Depends(require_employe
             "updated_at": datetime.now(timezone.utc).isoformat()
         }}
     )
+    updated_emp = await db.employees.find_one({"id": emp_id}, {"_id": 0})
+    await _trigger_employee_dms_event(updated_emp, "user.updated", force_without_user=False)
     return {"ok": True, "id": emp_id, "status_aktif": "aktif"}
 
 
@@ -1917,6 +1948,7 @@ async def update_employee(emp_id: str, body: EmployeeBase, user: UserOut = Depen
     update["updated_at"] = datetime.now(timezone.utc).isoformat()
     await db.employees.update_one({"id": emp_id}, {"$set": update})
     result = {**existing, **update}
+    await _trigger_employee_dms_event(result, "user.updated", force_without_user=False)
     if user.role not in GAJI_ROLES:
         result.pop("gaji_template", None)
     return result
@@ -1924,9 +1956,12 @@ async def update_employee(emp_id: str, body: EmployeeBase, user: UserOut = Depen
 
 @api_router.delete("/employees/{emp_id}")
 async def delete_employee(emp_id: str, user: UserOut = Depends(require_admin)):
+    existing = await db.employees.find_one({"id": emp_id}, {"_id": 0})
     res = await db.employees.delete_one({"id": emp_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Not found")
+    if existing:
+        await _trigger_employee_dms_event({**existing, "status_aktif": "resign"}, "employee.resign", force_without_user=True)
     return {"ok": True}
 
 
@@ -2655,12 +2690,50 @@ async def create_unit(body: dict, user: UserOut = Depends(require_superadmin)):
         raise HTTPException(status_code=400, detail="Nama unit wajib diisi")
     if await db.units.find_one({"nama": nama}):
         raise HTTPException(status_code=400, detail="Unit sudah ada")
-    doc = {"id": str(uuid.uuid4()), "nama": nama, "keterangan": body.get("keterangan", ""),
-            "created_at": datetime.now(timezone.utc).isoformat()}
+    raw_cat = str(body.get("category") or "UNIT").upper().strip()
+    category = raw_cat if raw_cat in ("UNIT", "BIDANG", "SATGAS") else "UNIT"
+    raw_code = (body.get("code") or "").strip().upper().replace(" ", "_")
+    doc = {
+        "id": str(uuid.uuid4()),
+        "nama": nama,
+        "code": raw_code or nama.upper().replace(" ", "_"),
+        "category": category,
+        "keterangan": body.get("keterangan", ""),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
     await db.units.insert_one(doc)
     doc.pop("_id", None)
     trigger_dms_webhook("unit.created", build_dms_unit_payload(doc))
     return doc
+
+
+@api_router.put("/master/units/{unit_id}")
+async def update_unit(unit_id: str, body: dict, user: UserOut = Depends(require_superadmin)):
+    existing = await db.units.find_one({"id": unit_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Unit tidak ditemukan")
+    nama = (body.get("nama") if "nama" in body else existing.get("nama") or "").strip()
+    if not nama:
+        raise HTTPException(status_code=400, detail="Nama unit wajib diisi")
+    if nama != existing.get("nama") and await db.units.find_one({"nama": nama, "id": {"$ne": unit_id}}):
+        raise HTTPException(status_code=400, detail="Nama unit sudah digunakan")
+    raw_cat = str(body.get("category") if "category" in body else existing.get("category") or "UNIT").upper().strip()
+    category = raw_cat if raw_cat in ("UNIT", "BIDANG", "SATGAS") else "UNIT"
+    raw_code = (body.get("code") if "code" in body else existing.get("code") or "").strip().upper().replace(" ", "_")
+    updates = {
+        "nama": nama,
+        "code": raw_code or nama.upper().replace(" ", "_"),
+        "category": category,
+        "keterangan": body.get("keterangan", existing.get("keterangan", "")),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.units.update_one({"id": unit_id}, {"$set": updates})
+    old_nama = existing.get("nama")
+    if old_nama and nama != old_nama:
+        await db.employees.update_many({"unit": old_nama}, {"$set": {"unit": nama}})
+    updated_doc = {**existing, **updates}
+    trigger_dms_webhook("unit.updated", build_dms_unit_payload(updated_doc))
+    return updated_doc
 
 
 @api_router.delete("/master/units/{unit_id}")
@@ -8580,6 +8653,14 @@ def _describe_activity(method: str, path: str) -> tuple[str, str]:
         return "cuti", f"{verb} pengajuan/aturan cuti"
     if "/users" in p:
         return "pengguna", f"{verb} akun pengguna / role"
+    if "/integrations/dms" in p:
+        if "/test" in p:
+            return "integrasi", "Menguji koneksi THI-Connect"
+        if "/sync" in p or "/push-all" in p:
+            return "integrasi", "Menjalankan batch sync data ke THI-Connect"
+        if "/config" in p:
+            return "integrasi", "Memperbarui konfigurasi integrasi THI-Connect"
+        return "integrasi", f"{verb} integrasi THI-Connect"
     if "/master" in p or "/settings" in p or "/penilaian-aspek" in p or "/gaji-presets" in p:
         return "master", f"{verb} data master / pengaturan sistem"
     if "/announcements" in p:
@@ -9396,7 +9477,12 @@ async def get_upa_rekap(
 
 from dms_sync import create_dms_router, trigger_dms_webhook, build_dms_unit_payload, build_dms_user_payload
 app.include_router(api_router)
-app.include_router(create_dms_router(db))
+app.include_router(create_dms_router(
+    db,
+    require_superadmin=require_superadmin,
+    get_current_user=current_user,
+    check_emp_view_access=_check_emp_view_access,
+))
 
 
 @app.middleware("http")
