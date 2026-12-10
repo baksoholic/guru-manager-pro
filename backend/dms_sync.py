@@ -45,7 +45,7 @@ def _get_env_dms_config() -> Tuple[str, str, str]:
 
 async def get_effective_dms_config(db=None) -> Dict[str, Any]:
     """Resolve effective THI-Connect integration config from DB settings + env fallback."""
-    target_db = db or _db_ref
+    target_db = db if db is not None else _db_ref
     s: Dict[str, Any] = {}
     if target_db is not None:
         try:
