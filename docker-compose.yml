@@ -30,6 +30,8 @@ services:
       - WEBHOOK_CRON_SECRET=${WEBHOOK_CRON_SECRET:-}
       - FINGERSPOT_API_KEY=${FINGERSPOT_API_KEY:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-*}
+      - DMS_WEBHOOK_URL=${DMS_WEBHOOK_URL:-https://connect.thi.web.id/api/integrations/hrms/webhook}
+      - DMS_API_KEY=${DMS_API_KEY:-}
     volumes:
       - uploads_data:/app/uploads
     depends_on:
