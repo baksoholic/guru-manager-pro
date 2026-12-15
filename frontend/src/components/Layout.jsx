@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useSettings, logoUrl } from "@/context/SettingsContext";
 import { api } from "@/lib/api";
 import AnnouncementBanner from "@/components/AnnouncementBanner";
-import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise, UsersThree } from "@phosphor-icons/react";
+import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise, UsersThree, CheckCircle, ArrowRight } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +27,33 @@ const navItems = [
   { to: "/aktivitas", label: "Log Aktivitas", icon: ClockCounterClockwise, testid: "nav-aktivitas", roles: ["kabid_sdm"] },
   { to: "/master", label: "Data Master", icon: Gear, testid: "nav-master", roles: ["kabid_sdm"] },
   { to: "/keamanan", label: "Keamanan Akun", icon: ShieldCheck, testid: "nav-keamanan", roles: ["admin", "viewer", "keuangan", "pegawai", "kabid_sdm", "kabid_keuangan"] },
+];
+
+const appShortcuts = [
+  {
+    label: "KPI Tracker & Manajemen Dokumen",
+    href: "https://connect.thi.web.id",
+    icon: ChartLine,
+    testid: "shortcut-thi-connect",
+  },
+  {
+    label: "Manajemen Approval Bidang",
+    href: "https://approval.thi.web.id",
+    icon: CheckCircle,
+    testid: "shortcut-thi-approval",
+  },
+  {
+    label: "Human Resources Management System (HRMS)",
+    href: "https://hrms.thi.web.id",
+    icon: Users,
+    testid: "shortcut-thi-hrms",
+  },
+  {
+    label: "Perpustakaan SMPIT Tunas Harapan Ilahi",
+    href: "https://perpustakaan.thi.web.id",
+    icon: Files,
+    testid: "shortcut-thi-perpustakaan",
+  },
 ];
 
 export default function Layout() {
@@ -134,6 +161,33 @@ export default function Layout() {
               </NavLink>
             );
           })}
+
+          <div className="pt-4 mt-3 border-t border-[#E4E4E7]">
+            <div className="px-3 py-2 text-[10px] font-mono tracking-[0.2em] uppercase text-slate-400">
+              Aplikasi YPI THI
+            </div>
+            <div className="space-y-1">
+              {appShortcuts.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <a
+                    key={item.href}
+                    href={item.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid={item.testid}
+                    onClick={() => setOpen(false)}
+                    className="flex items-center gap-3 px-3 py-2 rounded-sm text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 transition-colors group"
+                    title={item.href}
+                  >
+                    <Icon size={16} weight="bold" className="shrink-0 text-[#047857]" />
+                    <span className="flex-1 leading-snug">{item.label}</span>
+                    <ArrowRight size={13} weight="bold" className="shrink-0 text-slate-400 group-hover:text-[#047857] transition-colors" />
+                  </a>
+                );
+              })}
+            </div>
+          </div>
         </nav>
 
         <div className="p-3 border-t border-[#E4E4E7]">
