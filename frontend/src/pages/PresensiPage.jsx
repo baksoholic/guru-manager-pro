@@ -266,8 +266,11 @@ function JamMasukCard() {
   return (
     <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6" data-testid="jam-masuk-card">
       <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-1">Aturan Jam Masuk, Batas Cutoff & Jam Pulang per Jabatan (Format 24 Jam HH:MM)</p>
-      <p className="text-xs text-slate-500 mb-4">
+      <p className="text-xs text-slate-500 mb-2">
         Ketik dalam format 24 jam (contoh: <span className="font-mono">07:30</span>, <span className="font-mono">12:00</span>, <span className="font-mono">15:30</span>). Scan presensi yang melewati <strong>Batas Cutoff</strong> otomatis dikenali sebagai <strong>Presensi Pulang</strong>.
+      </p>
+      <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-sm px-3 py-1.5 mb-4">
+        <strong>Security / Satpam (2 Shift Otomatis):</strong> Jabatan Security/Satpam otomatis diproses dengan <strong>Shift 1 (06:30–19:00)</strong> dan <strong>Shift 2 (19:00–07:00 lintas hari)</strong>, sehingga scan pulang pagi pukul ~07:00 otomatis dipasangkan ke shift malam hari sebelumnya.
       </p>
       <div className="overflow-x-auto border border-slate-100 rounded-sm">
         <Table>
@@ -590,17 +593,6 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
               {cfg.gps_logs_count ?? 0}{cfg.latest_gps_attlog ? ` (terakhir ${cfg.latest_gps_attlog})` : ""}
             </strong>
           </span>
-          <span>·</span>
-          <span>Webhook URL: <code className="text-[#047857] select-all">{window.location.origin}{cfg.webhook_path || "/api/presensi/fingerspot/webhook"}</code></span>
-          <span>·</span>
-          <span>
-            Webhook terakhir:{" "}
-            <strong className={cfg.last_webhook_at ? "text-emerald-700" : "text-amber-700"}>
-              {cfg.last_webhook_at
-                ? `${new Date(cfg.last_webhook_at).toLocaleString("id-ID")}${cfg.last_webhook_info ? ` (${cfg.last_webhook_info})` : ""}`
-                : "Belum pernah diterima (pastikan URL Webhook dipasang di dashboard Fingerspot.io)"}
-            </strong>
-          </span>
         </div>
       )}
 
@@ -692,7 +684,6 @@ function FingerspotPushCard({ onSynced, refreshKey }) {
           <p className="font-semibold">Mengapa antrean Push Server kosong (<code className="font-mono">attlog: []</code>) meski ada scan baru setelah 1 Desember?</p>
           <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900">
             <li>Server Push Fingerspot (<code className="font-mono">fdevice.com:{diag.used_port}</code>) hanya mengirim scan baru saat fitur <strong>Push Server / Auto Push GPS</strong> di dashboard <code className="font-mono">fingerspot.io</code> aktif dan masih dalam kuota (saat ini Limit Push: {diag.api_info?.limit_push_server ?? 1}, Limit GPS: {diag.api_info?.limit_push_server_gps ?? 0}). Scan lama yang sudah lewat tidak masuk ulang ke antrean Push.</li>
-            <li><strong>Webhook</strong> juga baru aktif jika URL Webhook (<code className="font-mono">{window.location.origin}/api/presensi/fingerspot/webhook</code>) ditempel di pengaturan Webhook <code className="font-mono">fingerspot.io / developer.fingerspot.io</code>.</li>
             <li>Untuk menarik langsung data tanggal <strong>2 Desember s/d hari ini</strong>, gunakan panel <strong>Tarik Data Rentang Tanggal (API Developer Fingerspot)</strong> di bawah ini dengan API Token &amp; Cloud ID.</li>
           </ul>
         </div>
@@ -1308,6 +1299,7 @@ export default function PresensiPage() {
                     <Badge variant="outline" className={`rounded-sm text-[9px] font-mono uppercase ${p.terlambat ? "border-[#DC2626] text-[#DC2626] bg-red-50" : "border-[#16A34A] text-[#16A34A] bg-green-50"}`}>{p.terlambat ? `Terlambat ${p.menit_terlambat} mnt` : "Tepat Waktu"}</Badge>
                     <span className="block text-[9px] font-mono text-slate-400 mt-0.5">
                       batas {p.batas_masuk || "-"}
+                      {p.shift ? ` · ${p.shift}` : ""}
                       {p.sumber === "manual" ? " · manual" : p.sumber === "fingerspot_push" ? " · push server" : ""}
                     </span>
                     {p.lokasi && <span className="block text-[9px] text-slate-500 truncate max-w-[200px]" title={p.lokasi}>{p.lokasi}</span>}

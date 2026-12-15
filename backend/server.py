@@ -5777,6 +5777,22 @@ async def _apply_presensi_groups(
                 in_candidates.append(t)
 
         masuk = min(in_candidates) if in_candidates else ""
+        # Prevent non-shift employees from having all scans classified as "pulang" when 2+ scans exist
+        # or when a single explicit "Masuk" scan arrived slightly after cutoff.
+        if not masuk and out_candidates:
+            non_explicit_out = sorted({t for t in (in_raw + any_raw) if t})
+            if len(non_explicit_out) >= 2 and (_to_minutes(non_explicit_out[-1]) - _to_minutes(non_explicit_out[0]) >= 15):
+                masuk = non_explicit_out[0]
+                out_candidates = [t for t in out_candidates if t != masuk]
+            elif len(non_explicit_out) == 1 and not out_raw:
+                t_only = non_explicit_out[0]
+                t_min = _to_minutes(t_only)
+                jp_min = _to_minutes(j_pulang) if j_pulang else 15 * 60
+                # If single scan is from in_raw (status_scan=Masuk) and well before pulang time, treat as masuk
+                if t_only in in_raw and t_min < min(jp_min - 60, 14 * 60):
+                    masuk = t_only
+                    out_candidates = []
+
         # Filter out duplicate bounce taps within 15 minutes of arrival
         masuk_min = _to_minutes(masuk) if masuk else -1
         valid_outs = [
@@ -6303,6 +6319,127 @@ def _extract_fps_item(item: dict) -> tuple[str, str, Optional[datetime], str]:
     return pin, attlog_str, dt, cloud_id
 
 
+def _is_two_shift_jabatan(jabatan: Optional[str]) -> bool:
+    j = (jabatan or "").strip().lower()
+    return any(k in j for k in ("security", "satpam", "penjaga malam"))
+
+
+async def _process_two_shift_employee_logs(
+    emp_id: str,
+    logs: list[dict],
+    sumber: str = "fingerspot_push",
+    shift1_in: str = "06:30",
+    shift1_out: str = "19:00",
+    shift2_in: str = "19:00",
+    shift2_out: str = "07:00",
+) -> int:
+    """Chronologically pair 2-shift (day 06:30-19:00 & overnight 19:00-07:00) scans for Security."""
+    parsed: list[tuple[datetime, dict]] = []
+    for lg in logs:
+        dt = _parse_fps_dt(lg.get("attlog") or f"{lg.get('tanggal', '')} {lg.get('jam', '')}")
+        if dt:
+            parsed.append((dt, lg))
+    parsed.sort(key=lambda x: x[0])
+
+    # Deduplicate bounce taps within 15 minutes
+    deduped: list[tuple[datetime, dict]] = []
+    for dt, lg in parsed:
+        if deduped and (dt - deduped[-1][0]).total_seconds() < 15 * 60:
+            continue
+        deduped.append((dt, lg))
+
+    now = datetime.now(timezone.utc).isoformat()
+    sessions: list[dict] = []
+    open_s: Optional[dict] = None
+
+    def _close_open(out_dt: Optional[datetime], out_lg: Optional[dict]):
+        nonlocal open_s
+        if not open_s:
+            return
+        in_jam = open_s["in_dt"].strftime("%H:%M")
+        out_jam = out_dt.strftime("%H:%M") if out_dt else ""
+        extra = dict(open_s.get("extra") or {})
+        if out_lg:
+            if out_lg.get("cloud_id") and not extra.get("device_id"):
+                extra["device_id"] = out_lg["cloud_id"]
+            if out_lg.get("address") and not extra.get("lokasi"):
+                extra["lokasi"] = out_lg["address"]
+        sessions.append({
+            "pegawai_id": emp_id,
+            "tanggal": open_s["tgl"],
+            "jam_masuk": in_jam,
+            "jam_pulang": out_jam,
+            "terlambat": bool(in_jam) and in_jam > open_s["batas_masuk"],
+            "batas_masuk": open_s["batas_masuk"],
+            "batas_pulang": open_s["batas_pulang"],
+            "shift": open_s["shift"],
+            "sumber": sumber,
+            "imported_at": now,
+            **{k: v for k, v in extra.items() if v},
+        })
+        open_s = None
+
+    for dt, lg in deduped:
+        tgl = dt.date().isoformat()
+        hhmm = dt.strftime("%H:%M")
+        mins = _to_minutes(hhmm)
+
+        if open_s is not None:
+            elapsed_min = (dt - open_s["in_dt"]).total_seconds() / 60.0
+            if open_s["shift"].startswith("Shift 1"):
+                # Same-day evening checkout (>= 12:00 and >= 60m after check-in) or early next-morning overtime
+                if (tgl == open_s["tgl"] and elapsed_min >= 60) or (elapsed_min <= 16 * 60 and mins <= 11 * 60 + 30):
+                    _close_open(dt, lg)
+                    continue
+                _close_open(None, None)
+            else:
+                # Shift 2 (19:00 -> 07:00 next day): checkout next morning (04:00-11:30) or late same-day out
+                is_next_morning = tgl > open_s["tgl"] and (4 * 60 <= mins <= 11 * 60 + 30) and (5 * 60 <= elapsed_min <= 17 * 60)
+                is_same_night_out = tgl == open_s["tgl"] and elapsed_min >= 120
+                if is_next_morning or is_same_night_out:
+                    _close_open(dt, lg)
+                    continue
+                _close_open(None, None)
+
+        extra = {}
+        if lg.get("cloud_id"):
+            extra["device_id"] = lg["cloud_id"]
+        if lg.get("address"):
+            extra["lokasi"] = lg["address"]
+        elif lg.get("latitude") and lg.get("longitude"):
+            extra["lokasi"] = f"{lg['latitude']}, {lg['longitude']}"
+
+        if mins < 13 * 60:
+            open_s = {
+                "tgl": tgl,
+                "shift": f"Shift 1 ({shift1_in}–{shift1_out})",
+                "in_dt": dt,
+                "batas_masuk": shift1_in,
+                "batas_pulang": shift1_out,
+                "extra": extra,
+            }
+        else:
+            open_s = {
+                "tgl": tgl,
+                "shift": f"Shift 2 ({shift2_in}–{shift2_out})",
+                "in_dt": dt,
+                "batas_masuk": shift2_in,
+                "batas_pulang": shift2_out,
+                "extra": extra,
+            }
+
+    if open_s is not None:
+        _close_open(None, None)
+
+    for sess in sessions:
+        await db.presensi.update_one(
+            {"pegawai_id": sess["pegawai_id"], "tanggal": sess["tanggal"]},
+            {"$set": sess, "$setOnInsert": {"id": str(uuid.uuid4())}},
+            upsert=True,
+        )
+    return len(sessions)
+
+
 async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) -> dict:
     """Match all fingerspot_logs against employee PIN/NIP and upsert into db.presensi."""
     st = await db.settings.find_one({"_id": "app"}) or {}
@@ -6324,6 +6461,7 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
 
     groups: dict = {}
     extra_of: dict = {}
+    two_shift_logs: dict[str, list[dict]] = {}
     unmatched_pins = set()
     matched_count = 0
     total_logs = 0
@@ -6354,6 +6492,10 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
         if not tgl or not jam:
             continue
 
+        if _is_two_shift_jabatan(jabatan_of.get(emp_id)):
+            two_shift_logs.setdefault(emp_id, []).append(lg)
+            continue
+
         try:
             sc = int(lg.get("status_scan")) if lg.get("status_scan") is not None else -1
         except (TypeError, ValueError):
@@ -6375,6 +6517,10 @@ async def _reprocess_fingerspot_logs(jam_masuk_default: Optional[str] = None) ->
     processed_days, corrected_out = await _apply_presensi_groups(
         groups, aturan, jabatan_of, sumber="fingerspot_push", extra_of=extra_of, koreksi_pulang=True
     )
+    for sec_emp_id, sec_logs in two_shift_logs.items():
+        processed_days += await _process_two_shift_employee_logs(
+            sec_emp_id, sec_logs, sumber="fingerspot_push"
+        )
     return {
         "total_logs": total_logs,
         "matched_logs": matched_count,
@@ -6451,48 +6597,173 @@ async def _fingerspot_sync_once() -> dict:
         last_payload_msg = ""
         last_ack_error = ""
 
-        # Drain up to 10 batches per sync so queued multi-day logs catch up cleanly
-        for _batch in range(10 if apikey else 0):
-            payload, used_port, fetch_err, _probes = await _fetch_fps_cronjob(apikey, device_port)
-            if payload is None:
-                if total_fetched > 0:
-                    break
-                msg = f"Gagal tarik data dari fdevice.com — {fetch_err}"
-                await db.settings.update_one({"_id": "app"}, {"$set": {
-                    "fingerspot_last_sync_at": now_iso,
-                    "fingerspot_last_sync_status": "error",
-                    "fingerspot_last_sync_message": msg,
-                }}, upsert=True)
-                return {"ok": False, "message": msg}
-
-            if not payload.get("success"):
-                last_payload_msg = str(payload.get("message") or "").strip()
-                if total_fetched > 0:
-                    break
-                # Empty queue often returns success=false or message like 'Data tidak ditemukan'
-                low_msg = last_payload_msg.lower()
-                is_empty_queue = any(k in low_msg for k in ("kosong", "empty", "tidak ada", "tidak ditemukan", "not found", "no data"))
-                if is_empty_queue:
+        # Drain up to 10 batches per port (device_port e.g. 8010 + GPS/secondary port 8015)
+        ports_to_poll = list(dict.fromkeys([int(device_port or 8010), 8015])) if apikey else []
+        for target_port in ports_to_poll:
+            for _batch in range(10):
+                payload, used_port, fetch_err, _probes = await _fetch_fps_cronjob(apikey, target_port)
+                if payload is None:
+                    if total_fetched > 0 or target_port != ports_to_poll[0]:
+                        break
+                    msg = f"Gagal tarik data dari fdevice.com — {fetch_err}"
                     await db.settings.update_one({"_id": "app"}, {"$set": {
-                        "fingerspot_last_skipped_sample": "",
-                        "fingerspot_last_skipped_quee_id": "",
-                        "fingerspot_last_skipped_payload_keys": "",
-                        "fingerspot_last_ack_error": "",
+                        "fingerspot_last_sync_at": now_iso,
+                        "fingerspot_last_sync_status": "error",
+                        "fingerspot_last_sync_message": msg,
                     }}, upsert=True)
-                    break
-                msg = last_payload_msg or "Respon Fingerspot.io gagal"
-                await db.settings.update_one({"_id": "app"}, {"$set": {
-                    "fingerspot_last_sync_at": now_iso,
-                    "fingerspot_last_sync_status": "error",
-                    "fingerspot_last_sync_message": msg,
-                }}, upsert=True)
-                return {"ok": False, "message": msg}
+                    return {"ok": False, "message": msg}
 
-            attlog = payload.get("attlog") if payload.get("attlog") is not None else (payload.get("data") or payload.get("result") or payload.get("rows") or [])
-            if isinstance(attlog, dict):
-                attlog = [attlog]
-            if not attlog:
-                if total_skipped == 0:
+                if not payload.get("success"):
+                    last_payload_msg = str(payload.get("message") or "").strip()
+                    if total_fetched > 0:
+                        break
+                    # Empty queue often returns success=false or message like 'Data tidak ditemukan'
+                    low_msg = last_payload_msg.lower()
+                    is_empty_queue = any(k in low_msg for k in ("kosong", "empty", "tidak ada", "tidak ditemukan", "not found", "no data"))
+                    if is_empty_queue:
+                        await db.settings.update_one({"_id": "app"}, {"$set": {
+                            "fingerspot_last_skipped_sample": "",
+                            "fingerspot_last_skipped_quee_id": "",
+                            "fingerspot_last_skipped_payload_keys": "",
+                            "fingerspot_last_ack_error": "",
+                        }}, upsert=True)
+                        break
+                    if target_port != ports_to_poll[0]:
+                        break
+                    msg = last_payload_msg or "Respon Fingerspot.io gagal"
+                    await db.settings.update_one({"_id": "app"}, {"$set": {
+                        "fingerspot_last_sync_at": now_iso,
+                        "fingerspot_last_sync_status": "error",
+                        "fingerspot_last_sync_message": msg,
+                    }}, upsert=True)
+                    return {"ok": False, "message": msg}
+
+                attlog = payload.get("attlog") if payload.get("attlog") is not None else (payload.get("data") or payload.get("result") or payload.get("rows") or [])
+                if isinstance(attlog, dict):
+                    attlog = [attlog]
+                if not attlog:
+                    if total_skipped == 0:
+                        await db.settings.update_one(
+                            {"_id": "app"},
+                            {"$set": {
+                                "fingerspot_last_skipped_sample": "",
+                                "fingerspot_last_skipped_quee_id": "",
+                                "fingerspot_last_skipped_payload_keys": "",
+                                "fingerspot_last_ack_error": "",
+                            }},
+                            upsert=True,
+                        )
+                    break
+
+                qids = _extract_fps_qids(payload.get("quee_id"), payload=payload, items=attlog if isinstance(attlog, list) else None)
+                payload_keys_str = ", ".join(sorted([str(k) for k in payload.keys()])) if isinstance(payload, dict) else ""
+                batch_fetched = 0
+                batch_skipped = 0
+                batch_blank_heartbeats = 0
+                last_skipped_sample = ""
+                for idx, item in enumerate(attlog):
+                    if not isinstance(item, dict):
+                        batch_skipped += 1
+                        total_skipped += 1
+                        batch_blank_heartbeats += 1
+                        last_skipped_sample = f"(non-dict {type(item).__name__}): {repr(item)[:400]}"
+                        await db.fingerspot_skipped_logs.insert_one({
+                            "id": str(uuid.uuid4()),
+                            "quee_id": qids[idx] if idx < len(qids) else (qids[0] if qids else None),
+                            "raw": item,
+                            "is_empty_packet": True,
+                            "synced_at": now_iso,
+                        })
+                        continue
+                    item_type = str(item.get("type") or "").strip().lower()
+                    if item_type in ("heartbeat", "ping", "status", "device_info", "register", "command", "reboot", "userinfo", "template"):
+                        batch_skipped += 1
+                        total_skipped += 1
+                        batch_blank_heartbeats += 1
+                        import json as _json
+                        last_skipped_sample = _json.dumps(item, ensure_ascii=False, default=str)[:800]
+                        await db.fingerspot_skipped_logs.insert_one({
+                            "id": str(uuid.uuid4()),
+                            "quee_id": qids[idx] if idx < len(qids) else (qids[0] if qids else None),
+                            "raw": item,
+                            "is_empty_packet": True,
+                            "synced_at": now_iso,
+                        })
+                        continue
+                    pin, attlog_str, dt, cloud_id = _extract_fps_item(item)
+                    if not pin or not dt:
+                        batch_skipped += 1
+                        total_skipped += 1
+                        import json as _json
+                        last_skipped_sample = _json.dumps(item, ensure_ascii=False, default=str)[:800]
+                        is_empty_packet = (not pin) or (not attlog_str) or attlog_str.startswith("0000-00-00")
+                        if is_empty_packet:
+                            batch_blank_heartbeats += 1
+                        await db.fingerspot_skipped_logs.insert_one({
+                            "id": str(uuid.uuid4()),
+                            "quee_id": qids[idx] if idx < len(qids) else (qids[0] if qids else None),
+                            "raw": item,
+                            "is_empty_packet": is_empty_packet,
+                            "synced_at": now_iso,
+                        })
+                        continue
+
+                    src = item.get("data") if isinstance(item.get("data"), dict) and not item.get("verify") and not item.get("status_scan") else item
+                    lat_val = str(src.get("latitude") or "").strip()
+                    lon_val = str(src.get("longitude") or "").strip()
+                    if (not lat_val or not lon_val) and src.get("lat_long") and "," in str(src.get("lat_long")):
+                        parts_ll = [p.strip() for p in str(src.get("lat_long")).split(",", 1)]
+                        if len(parts_ll) == 2:
+                            lat_val = lat_val or parts_ll[0]
+                            lon_val = lon_val or parts_ll[1]
+                    doc_key = {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id}
+                    qid = qids[idx] if idx < len(qids) else (qids[0] if qids else None)
+                    await db.fingerspot_logs.update_one(
+                        doc_key,
+                        {
+                            "$set": {
+                                "tanggal": dt.date().isoformat(),
+                                "jam": dt.strftime("%H:%M"),
+                                "verify": src.get("verify"),
+                                "status_scan": src.get("status_scan") if src.get("status_scan") is not None else src.get("status"),
+                                "latitude": lat_val,
+                                "longitude": lon_val,
+                                "address": str(src.get("address") or src.get("location") or "").strip(),
+                                "quee_id": qid,
+                                "synced_at": now_iso,
+                            },
+                            "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
+                        },
+                        upsert=True,
+                    )
+                    batch_fetched += 1
+                    total_fetched += 1
+
+                batch_acked = 0
+                should_ack_batch = auto_ack and qids and (
+                    batch_fetched > 0 or (batch_skipped > 0 and batch_blank_heartbeats == batch_skipped)
+                )
+                if should_ack_batch:
+                    for qid in dict.fromkeys(qids):
+                        ack_ok, ack_detail = await _fingerspot_ack(apikey, used_port, qid)
+                        if ack_ok:
+                            batch_acked += 1
+                            total_acked += 1
+                        else:
+                            last_ack_error = ack_detail
+
+                if last_skipped_sample:
+                    await db.settings.update_one(
+                        {"_id": "app"},
+                        {"$set": {
+                            "fingerspot_last_skipped_sample": last_skipped_sample,
+                            "fingerspot_last_skipped_quee_id": ",".join(qids) if qids else "",
+                            "fingerspot_last_skipped_payload_keys": payload_keys_str,
+                            "fingerspot_last_ack_error": last_ack_error,
+                        }},
+                        upsert=True,
+                    )
+                elif batch_fetched > 0:
                     await db.settings.update_one(
                         {"_id": "app"},
                         {"$set": {
@@ -6503,131 +6774,10 @@ async def _fingerspot_sync_once() -> dict:
                         }},
                         upsert=True,
                     )
-                break
 
-            qids = _extract_fps_qids(payload.get("quee_id"), payload=payload, items=attlog if isinstance(attlog, list) else None)
-            payload_keys_str = ", ".join(sorted([str(k) for k in payload.keys()])) if isinstance(payload, dict) else ""
-            batch_fetched = 0
-            batch_skipped = 0
-            batch_blank_heartbeats = 0
-            last_skipped_sample = ""
-            for idx, item in enumerate(attlog):
-                if not isinstance(item, dict):
-                    batch_skipped += 1
-                    total_skipped += 1
-                    batch_blank_heartbeats += 1
-                    last_skipped_sample = f"(non-dict {type(item).__name__}): {repr(item)[:400]}"
-                    await db.fingerspot_skipped_logs.insert_one({
-                        "id": str(uuid.uuid4()),
-                        "quee_id": qids[idx] if idx < len(qids) else (qids[0] if qids else None),
-                        "raw": item,
-                        "is_empty_packet": True,
-                        "synced_at": now_iso,
-                    })
-                    continue
-                item_type = str(item.get("type") or "").strip().lower()
-                if item_type and item_type not in ("attlog", "gps", "attlog_gps", "scanlog"):
-                    batch_skipped += 1
-                    total_skipped += 1
-                    batch_blank_heartbeats += 1
-                    import json as _json
-                    last_skipped_sample = _json.dumps(item, ensure_ascii=False, default=str)[:800]
-                    await db.fingerspot_skipped_logs.insert_one({
-                        "id": str(uuid.uuid4()),
-                        "quee_id": qids[idx] if idx < len(qids) else (qids[0] if qids else None),
-                        "raw": item,
-                        "is_empty_packet": True,
-                        "synced_at": now_iso,
-                    })
-                    continue
-                pin, attlog_str, dt, cloud_id = _extract_fps_item(item)
-                if not pin or not dt:
-                    batch_skipped += 1
-                    total_skipped += 1
-                    import json as _json
-                    last_skipped_sample = _json.dumps(item, ensure_ascii=False, default=str)[:800]
-                    is_empty_packet = (not pin) or (not attlog_str) or attlog_str.startswith("0000-00-00")
-                    if is_empty_packet:
-                        batch_blank_heartbeats += 1
-                    await db.fingerspot_skipped_logs.insert_one({
-                        "id": str(uuid.uuid4()),
-                        "quee_id": qids[idx] if idx < len(qids) else (qids[0] if qids else None),
-                        "raw": item,
-                        "is_empty_packet": is_empty_packet,
-                        "synced_at": now_iso,
-                    })
-                    continue
-
-                src = item.get("data") if isinstance(item.get("data"), dict) and not item.get("verify") and not item.get("status_scan") else item
-                lat_val = str(src.get("latitude") or "").strip()
-                lon_val = str(src.get("longitude") or "").strip()
-                if (not lat_val or not lon_val) and src.get("lat_long") and "," in str(src.get("lat_long")):
-                    parts_ll = [p.strip() for p in str(src.get("lat_long")).split(",", 1)]
-                    if len(parts_ll) == 2:
-                        lat_val = lat_val or parts_ll[0]
-                        lon_val = lon_val or parts_ll[1]
-                doc_key = {"pin": pin, "attlog": attlog_str, "cloud_id": cloud_id}
-                qid = qids[idx] if idx < len(qids) else (qids[0] if qids else None)
-                await db.fingerspot_logs.update_one(
-                    doc_key,
-                    {
-                        "$set": {
-                            "tanggal": dt.date().isoformat(),
-                            "jam": dt.strftime("%H:%M"),
-                            "verify": src.get("verify"),
-                            "status_scan": src.get("status_scan") if src.get("status_scan") is not None else src.get("status"),
-                            "latitude": lat_val,
-                            "longitude": lon_val,
-                            "address": str(src.get("address") or src.get("location") or "").strip(),
-                            "quee_id": qid,
-                            "synced_at": now_iso,
-                        },
-                        "$setOnInsert": {"id": str(uuid.uuid4()), "matched": False, "pegawai_id": ""},
-                    },
-                    upsert=True,
-                )
-                batch_fetched += 1
-                total_fetched += 1
-
-            batch_acked = 0
-            should_ack_batch = auto_ack and qids and (
-                batch_fetched > 0 or (batch_skipped > 0 and batch_blank_heartbeats == batch_skipped)
-            )
-            if should_ack_batch:
-                for qid in dict.fromkeys(qids):
-                    ack_ok, ack_detail = await _fingerspot_ack(apikey, used_port, qid)
-                    if ack_ok:
-                        batch_acked += 1
-                        total_acked += 1
-                    else:
-                        last_ack_error = ack_detail
-
-            if last_skipped_sample:
-                await db.settings.update_one(
-                    {"_id": "app"},
-                    {"$set": {
-                        "fingerspot_last_skipped_sample": last_skipped_sample,
-                        "fingerspot_last_skipped_quee_id": ",".join(qids) if qids else "",
-                        "fingerspot_last_skipped_payload_keys": payload_keys_str,
-                        "fingerspot_last_ack_error": last_ack_error,
-                    }},
-                    upsert=True,
-                )
-            elif batch_fetched > 0:
-                await db.settings.update_one(
-                    {"_id": "app"},
-                    {"$set": {
-                        "fingerspot_last_skipped_sample": "",
-                        "fingerspot_last_skipped_quee_id": "",
-                        "fingerspot_last_skipped_payload_keys": "",
-                        "fingerspot_last_ack_error": "",
-                    }},
-                    upsert=True,
-                )
-
-            # Continue draining if ACK succeeded on either valid logs or unblocking blank packets
-            if not auto_ack or not qids or batch_acked == 0 or (batch_fetched == 0 and batch_blank_heartbeats == 0):
-                break
+                # Continue draining if ACK succeeded on either valid logs or unblocking blank packets
+                if not auto_ack or not qids or batch_acked == 0 or (batch_fetched == 0 and batch_blank_heartbeats == 0):
+                    break
 
         # Optional Developer API (developer.fingerspot.io/api/get_attlog) recent-days sync when configured
         dev_fetched = 0
