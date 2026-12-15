@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useSettings, logoUrl } from "@/context/SettingsContext";
 import { api } from "@/lib/api";
 import AnnouncementBanner from "@/components/AnnouncementBanner";
-import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise, UsersThree, CheckCircle, ArrowRight } from "@phosphor-icons/react";
+import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise, UsersThree, CheckCircle, ArrowRight, Image as ImageIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -53,6 +53,12 @@ const appShortcuts = [
     href: "https://perpustakaan.thi.web.id",
     icon: Files,
     testid: "shortcut-thi-perpustakaan",
+  },
+  {
+    label: "Cloud Storage Foto & Video Kegiatan",
+    href: "https://storage.thi.web.id",
+    icon: ImageIcon,
+    testid: "shortcut-thi-storage",
   },
 ];
 
