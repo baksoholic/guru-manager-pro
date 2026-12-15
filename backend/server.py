@@ -2046,12 +2046,14 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
     if user.dashboard_scope == "unit":
         emp_q = {"unit": user.unit or "__none__"}
     docs = await db.employees.find(emp_q, {"_id": 0}).to_list(2000)
-    total = len(docs)
+    active_docs = [d for d in docs if (d.get("status_aktif") or "aktif").strip().lower() != "resign"]
+    total = len(active_docs)
+    resigned_count = len(docs) - total
     by_gender = {"L": 0, "P": 0}
     by_jabatan: dict = {}
     by_unit: dict = {}
     by_status: dict = {}
-    for d in docs:
+    for d in active_docs:
         by_gender[d.get("gender", "L")] = by_gender.get(d.get("gender", "L"), 0) + 1
         j = d.get("jabatan") or "-"
         u = d.get("unit") or "-"
@@ -2063,9 +2065,7 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
     today = datetime.now(timezone(timedelta(hours=7))).date()
     birthdays_this_month = []
     approaching_retirement = []
-    for d in docs:
-        if d.get("status_aktif") == "resign":
-            continue
+    for d in active_docs:
         dob = _parse_date_str(d.get("tanggal_lahir"))
         if not dob:
             continue
@@ -2121,8 +2121,8 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
         "scope": user.dashboard_scope,
         "unit_name": user.unit if user.dashboard_scope == "unit" else "",
         "total": total,
-        "total_aktif": sum(1 for d in docs if d.get("status_aktif") != "resign"),
-        "total_resign": sum(1 for d in docs if d.get("status_aktif") == "resign"),
+        "total_aktif": total,
+        "total_resign": resigned_count,
         "gender": [{"name": "Laki-laki", "value": by_gender.get("L", 0)},
                    {"name": "Perempuan", "value": by_gender.get("P", 0)}],
         "jabatan": [{"name": k, "value": v} for k, v in sorted(by_jabatan.items(), key=lambda x: -x[1])],
@@ -7980,7 +7980,9 @@ async def analytics_hr(user: UserOut = Depends(current_user)):
     if not user.can_view_analytics:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     now = datetime.now(timezone.utc)
-    emp_q = {"unit": user.unit or "__none__"} if user.dashboard_scope == "unit" else {}
+    emp_q: dict = {"status_aktif": {"$ne": "resign"}}
+    if user.dashboard_scope == "unit":
+        emp_q["unit"] = user.unit or "__none__"
     emps = await db.employees.find(emp_q, {"_id": 0}).to_list(5000)
     # Growth per year (hires)
     hires_per_year: dict = {}
