@@ -1330,6 +1330,15 @@ async def list_users(user: UserOut = Depends(require_superadmin)):
     return users
 
 
+@api_router.get("/users/employees-options")
+async def list_user_employee_options(user: UserOut = Depends(require_superadmin)):
+    """Lightweight employee projection for User Management dropdowns & bulk creation."""
+    return await db.employees.find(
+        {},
+        {"_id": 0, "id": 1, "nama": 1, "nip": 1, "email": 1, "unit": 1, "status_kepegawaian": 1, "status_aktif": 1},
+    ).sort("nama", 1).to_list(5000)
+
+
 @api_router.post("/users/{user_id}/reset-2fa")
 async def admin_reset_2fa(user_id: str, user: UserOut = Depends(require_superadmin)):
     res = await db.users.update_one(
