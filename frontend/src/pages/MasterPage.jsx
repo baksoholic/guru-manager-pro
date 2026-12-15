@@ -798,6 +798,7 @@ function ThiConnectSettings() {
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [testResult, setTestResult] = useState(null);
+  const [syncResult, setSyncResult] = useState(null);
 
   const loadConfig = async () => {
     setLoading(true);
@@ -862,14 +863,26 @@ function ThiConnectSettings() {
 
   const pushAllSync = async () => {
     setSyncing(true);
+    setSyncResult(null);
     try {
       const saved = await saveConfig(true);
       if (!saved) return;
       const { data } = await api.post("/integrations/dms/sync");
-      toast.success(data.message || `Batch sync selesai (${data.units_count} unit, ${data.users_count} user)`);
+      setSyncResult(data);
+      if (data.ok) {
+        toast.success(data.message || `Batch sync selesai (${data.units_count} unit, ${data.users_count} user)`);
+      } else {
+        toast.error(data.message || "THI-Connect menolak batch sync");
+      }
       await loadConfig();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Gagal menjalankan batch sync");
+      const raw = e.response?.data;
+      let msg = raw?.detail || "Gagal menjalankan batch sync";
+      if (typeof raw === "string" && raw.toLowerCase().includes("cloudflare")) {
+        msg = "Server HRIS/THI-Connect mengembalikan respons tidak lengkap ke Cloudflare (Error 520). Periksa log server atau coba lagi.";
+      }
+      setSyncResult({ ok: false, message: msg });
+      toast.error(msg);
       await loadConfig();
     } finally {
       setSyncing(false);
@@ -976,6 +989,32 @@ function ThiConnectSettings() {
                 {testResult.endpoint && (
                   <p className="text-xs font-mono opacity-80 mt-0.5 break-all">
                     Endpoint: {testResult.endpoint} {testResult.status_code ? `(HTTP ${testResult.status_code})` : ""}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {syncResult && (
+            <div
+              data-testid="dms-sync-result"
+              className={`p-3.5 rounded-sm border text-sm flex items-start gap-2.5 ${
+                syncResult.ok
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                  : "bg-red-50 border-red-200 text-red-900"
+              }`}
+            >
+              {syncResult.ok ? (
+                <CheckCircle size={18} weight="bold" className="text-emerald-700 mt-0.5 flex-shrink-0" />
+              ) : (
+                <WarningCircle size={18} weight="bold" className="text-red-700 mt-0.5 flex-shrink-0" />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="font-medium break-words">{syncResult.message}</p>
+                {(syncResult.units_count !== undefined || syncResult.users_count !== undefined) && (
+                  <p className="text-xs font-mono opacity-80 mt-0.5">
+                    Payload dikirim: {syncResult.units_count ?? 0} unit · {syncResult.users_count ?? 0} user
+                    {syncResult.status_code ? ` (HTTP ${syncResult.status_code})` : ""}
                   </p>
                 )}
               </div>

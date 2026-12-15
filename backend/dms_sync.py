@@ -1,4 +1,5 @@
 ﻿import os
+import re
 import time
 import asyncio
 import logging
@@ -14,6 +15,29 @@ logger = logging.getLogger("dms_sync")
 _db_ref = None
 
 VALID_UNIT_CATEGORIES = ("UNIT", "BIDANG", "SATGAS")
+
+
+def _summarize_upstream_error(status_code: Optional[int], body_text: str) -> str:
+    """Turn raw HTTP/HTML error bodies (including Cloudflare 520/524 pages) into a concise message."""
+    raw = (body_text or "").strip()
+    lower = raw.lower()
+    if "<html" in lower or "<!doctype html" in lower or "cloudflare" in lower:
+        if "520" in raw or "invalid or incomplete response" in lower:
+            return (
+                "Server tujuan (THI-Connect) mengembalikan Cloudflare Error 520 "
+                "(origin web server gagal/memutus koneksi sebelum mengirim respons lengkap)."
+            )
+        if "524" in raw or "timeout occurred" in lower:
+            return (
+                "Server tujuan (THI-Connect) mengalami Cloudflare Error 524 "
+                "(timeout karena server memproses permintaan terlalu lama)."
+            )
+        if "521" in raw or "web server is down" in lower:
+            return "Server tujuan (THI-Connect) sedang down (Cloudflare Error 521)."
+        cleaned = re.sub(r"<[^>]+>", " ", raw)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()[:250]
+        return f"THI-Connect mengembalikan respons HTML error (HTTP {status_code}): {cleaned}"
+    return raw[:400]
 
 
 def _normalize_base_url(raw_url: str) -> str:
@@ -161,13 +185,13 @@ async def _post_webhook_with_result(event: str, data: Any, db=None) -> Dict[str,
         headers["x-api-key"] = api_key
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 webhook_url,
                 json={"event": event, "data": data},
                 headers=headers,
             )
-            body_preview = (resp.text or "")[:300]
+            body_preview = _summarize_upstream_error(resp.status_code, resp.text or "")
             try:
                 parsed = resp.json()
             except Exception:
@@ -479,7 +503,7 @@ def create_dms_router(
         }
         now_iso = datetime.now(timezone.utc).isoformat()
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=60.0) as client:
                 resp = await client.post(
                     cfg["webhook_url"],
                     json={
@@ -488,18 +512,34 @@ def create_dms_router(
                     },
                     headers=headers,
                 )
-            body_preview = (resp.text or "")[:300]
+            body_preview = _summarize_upstream_error(resp.status_code, resp.text or "")
             try:
                 parsed = resp.json()
             except Exception:
                 parsed = body_preview
 
             ok = resp.status_code < 400
-            msg = (
-                f"Batch sync berhasil: {len(unit_payload)} unit & {len(user_payload)} akun pengguna dikirim ke THI-Connect."
-                if ok
-                else f"THI-Connect menolak batch sync (HTTP {resp.status_code}): {body_preview}"
-            )
+            if ok:
+                msg = (
+                    f"Batch sync berhasil: {len(unit_payload)} unit & "
+                    f"{len(user_payload)} akun pengguna dikirim ke THI-Connect."
+                )
+            else:
+                msg = f"THI-Connect menolak batch sync (HTTP {resp.status_code}): {body_preview}"
+                if (
+                    isinstance(parsed, dict)
+                    and isinstance(parsed.get("units"), dict)
+                    and isinstance(parsed.get("users"), dict)
+                    and parsed["units"].get("total") == 0
+                    and parsed["users"].get("total") == 0
+                    and (len(unit_payload) > 0 or len(user_payload) > 0)
+                ):
+                    msg += (
+                        f" — Catatan: HRIS sudah mengirim {len(unit_payload)} unit & "
+                        f"{len(user_payload)} user di payload, tetapi endpoint webhook THI-Connect "
+                        "membaca total=0. Periksa handler batch.sync di THI-Connect."
+                    )
+
             await db.settings.update_one(
                 {"_id": "app"},
                 {
@@ -515,10 +555,8 @@ def create_dms_router(
                 },
                 upsert=True,
             )
-            if not ok:
-                raise HTTPException(status_code=502, detail=msg)
             return {
-                "ok": True,
+                "ok": ok,
                 "units_count": len(unit_payload),
                 "users_count": len(user_payload),
                 "status_code": resp.status_code,
@@ -541,7 +579,14 @@ def create_dms_router(
                 },
                 upsert=True,
             )
-            raise HTTPException(status_code=502, detail=msg)
+            return {
+                "ok": False,
+                "units_count": len(unit_payload),
+                "users_count": len(user_payload),
+                "status_code": None,
+                "synced_at": now_iso,
+                "message": msg,
+            }
 
     @router.get("/employees/{emp_id}/dms-documents")
     async def get_employee_dms_documents(
@@ -603,7 +648,7 @@ def create_dms_router(
             if resp.status_code >= 400:
                 return {
                     "configured": True,
-                    "error": f"THI-Connect mengembalikan HTTP {resp.status_code}: {(resp.text or '')[:200]}",
+                    "error": f"THI-Connect mengembalikan HTTP {resp.status_code}: {_summarize_upstream_error(resp.status_code, resp.text or '')}",
                     "documents": [],
                     "dms_base_url": cfg["base_url"],
                 }
