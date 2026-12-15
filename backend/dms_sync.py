@@ -653,17 +653,27 @@ def create_dms_router(
                     "dms_base_url": cfg["base_url"],
                 }
             data = resp.json()
+            docs = []
             if isinstance(data, list):
                 docs = data
             elif isinstance(data, dict):
-                docs = (
+                candidate = (
                     data.get("documents")
-                    or data.get("data")
+                    or data.get("letters")
                     or data.get("items")
+                    or data.get("data")
                     or []
                 )
-            else:
-                docs = []
+                if isinstance(candidate, dict):
+                    candidate = (
+                        candidate.get("documents")
+                        or candidate.get("letters")
+                        or candidate.get("items")
+                        or []
+                    )
+                if isinstance(candidate, list):
+                    docs = candidate
+            docs = [d for d in docs if isinstance(d, dict)]
             return {
                 "configured": True,
                 "documents": docs,

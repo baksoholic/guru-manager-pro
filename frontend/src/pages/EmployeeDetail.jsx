@@ -57,6 +57,42 @@ function SectionEmpty({ label }) {
   return <p className="text-sm text-slate-400 py-8 text-center font-mono">Belum ada data {label}.</p>;
 }
 
+function toDisplayText(val, fallback = "") {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === "string") return val;
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  if (Array.isArray(val)) {
+    return val.map((item) => toDisplayText(item)).filter(Boolean).join(", ") || fallback;
+  }
+  if (typeof val === "object") {
+    return (
+      toDisplayText(val.name) ||
+      toDisplayText(val.nama) ||
+      toDisplayText(val.title) ||
+      toDisplayText(val.label) ||
+      toDisplayText(val.code) ||
+      toDisplayText(val.email) ||
+      toDisplayText(val.id) ||
+      fallback
+    );
+  }
+  return fallback;
+}
+
+function formatDmsDate(rawDate) {
+  const str = toDisplayText(rawDate).trim();
+  if (!str) return "";
+  const parsed = Date.parse(str);
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed).toLocaleDateString("id-ID", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+  }
+  return str;
+}
+
 function SectionEditHeader({ title, sectionKey, canEdit, editing, saving, onEdit, onCancel, onSave }) {
   return (
     <div className="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-slate-100">
@@ -130,7 +166,7 @@ export default function EmployeeDetail() {
     dmsBaseUrl: "",
   });
 
-  const loadDmsDocuments = async (targetId = id) => {
+  const loadDmsDocuments = async (targetId = emp?.id || id) => {
     setDmsState((prev) => ({ ...prev, loading: true, error: "" }));
     try {
       const { data } = await api.get(`/employees/${targetId}/dms-documents`);
@@ -138,10 +174,10 @@ export default function EmployeeDetail() {
         loaded: true,
         loading: false,
         configured: data.configured !== false,
-        documents: Array.isArray(data.documents) ? data.documents : [],
-        error: data.error || "",
-        message: data.message || "",
-        dmsBaseUrl: data.dms_base_url || "",
+        documents: Array.isArray(data.documents) ? data.documents.filter((d) => d && typeof d === "object") : [],
+        error: toDisplayText(data.error),
+        message: toDisplayText(data.message),
+        dmsBaseUrl: typeof data.dms_base_url === "string" ? data.dms_base_url : "",
       });
     } catch (err) {
       setDmsState({
@@ -149,7 +185,7 @@ export default function EmployeeDetail() {
         loading: false,
         configured: true,
         documents: [],
-        error: err.response?.data?.detail || "Gagal memuat dokumen dinas dari THI-Connect",
+        error: toDisplayText(err.response?.data?.detail, "Gagal memuat dokumen dinas dari THI-Connect"),
         message: "",
         dmsBaseUrl: "",
       });
@@ -497,7 +533,7 @@ export default function EmployeeDetail() {
         onValueChange={(val) => {
           if (editSection) cancelEditSection();
           if (val === "dokumen" && !dmsState.loaded && !dmsState.loading) {
-            loadDmsDocuments(id);
+            loadDmsDocuments(emp?.id || id);
           }
         }}
         className="w-full"
@@ -933,7 +969,7 @@ export default function EmployeeDetail() {
                 variant="outline"
                 size="sm"
                 data-testid="refresh-dms-docs-btn"
-                onClick={() => loadDmsDocuments(id)}
+                onClick={() => loadDmsDocuments(emp?.id || id)}
                 disabled={dmsState.loading}
                 className="rounded-sm h-8 text-xs no-print"
               >
@@ -950,7 +986,7 @@ export default function EmployeeDetail() {
               <div className="p-4 rounded-sm bg-slate-50 border border-slate-200 text-sm text-slate-600">
                 <p className="font-medium text-slate-800">Integrasi THI-Connect belum aktif</p>
                 <p className="text-xs text-slate-500 mt-1">
-                  {dmsState.message || "Admin/Kabid SDM dapat mengaktifkan integrasi melalui menu Data Master → Integrasi THI-Connect."}
+                  {toDisplayText(dmsState.message, "Admin/Kabid SDM dapat mengaktifkan integrasi melalui menu Data Master → Integrasi THI-Connect.")}
                 </p>
               </div>
             ) : dmsState.error ? (
@@ -958,33 +994,30 @@ export default function EmployeeDetail() {
                 <WarningCircle size={18} weight="bold" className="text-red-700 mt-0.5 flex-shrink-0" />
                 <div>
                   <p className="font-medium">Gagal mengambil dokumen dari THI-Connect</p>
-                  <p className="text-xs mt-1">{dmsState.error}</p>
+                  <p className="text-xs mt-1">{toDisplayText(dmsState.error)}</p>
                 </div>
               </div>
             ) : dmsState.documents.length === 0 ? (
               <p className="text-sm text-slate-400 py-8 text-center font-mono">
-                {dmsState.message || "Belum ada surat atau dokumen dinas yang terkait dengan pegawai ini di THI-Connect."}
+                {toDisplayText(dmsState.message, "Belum ada surat atau dokumen dinas yang terkait dengan pegawai ini di THI-Connect.")}
               </p>
             ) : (
               <div className="space-y-3">
                 {dmsState.documents.map((doc, idx) => {
-                  const title = doc.title || doc.subject || doc.perihal || doc.judul || doc.name || "Dokumen Dinas";
-                  const number = doc.letterNumber || doc.nomorSurat || doc.nomor_surat || doc.number || doc.code || "";
-                  const category = doc.type || doc.category || doc.jenis || doc.classification || "";
-                  const rawDate = doc.date || doc.letterDate || doc.tanggal || doc.issuedAt || doc.createdAt || "";
-                  let dateStr = rawDate;
-                  if (rawDate && !Number.isNaN(Date.parse(rawDate))) {
-                    dateStr = new Date(rawDate).toLocaleDateString("id-ID", {
-                      day: "2-digit",
-                      month: "short",
-                      year: "numeric",
-                    });
-                  }
-                  const docStatus = doc.status || doc.state || "";
-                  const docUrl = doc.url || doc.fileUrl || doc.downloadUrl || doc.documentUrl || doc.link || "";
+                  const title = toDisplayText(doc.title ?? doc.subject ?? doc.perihal ?? doc.judul ?? doc.name, "Dokumen Dinas");
+                  const number = toDisplayText(doc.letterNumber ?? doc.nomorSurat ?? doc.nomor_surat ?? doc.number ?? doc.code);
+                  const category = toDisplayText(doc.type ?? doc.category ?? doc.jenis ?? doc.classification);
+                  const dateStr = formatDmsDate(doc.date ?? doc.letterDate ?? doc.tanggal ?? doc.issuedAt ?? doc.createdAt);
+                  const docStatus = toDisplayText(doc.status ?? doc.state);
+                  const unitOrSender = toDisplayText(doc.unit ?? doc.sender ?? doc.pengirim ?? doc.department);
+                  const rawDocUrl = toDisplayText(doc.url ?? doc.fileUrl ?? doc.downloadUrl ?? doc.documentUrl ?? doc.link).trim();
+                  const docUrl =
+                    rawDocUrl && rawDocUrl.startsWith("/") && dmsState.dmsBaseUrl
+                      ? `${dmsState.dmsBaseUrl.replace(/\/+$/, "")}${rawDocUrl}`
+                      : rawDocUrl;
                   return (
                     <div
-                      key={doc.id || doc.externalId || idx}
+                      key={toDisplayText(doc.id ?? doc.externalId) || idx}
                       className="p-4 rounded-sm border border-slate-200 hover:border-emerald-300 transition-colors flex flex-wrap items-center justify-between gap-3"
                     >
                       <div className="space-y-1 min-w-0 flex-1">
@@ -1008,9 +1041,7 @@ export default function EmployeeDetail() {
                         <p className="font-medium text-slate-900">{title}</p>
                         <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 font-mono">
                           {dateStr && <span>Tanggal: {dateStr}</span>}
-                          {(doc.unit || doc.sender || doc.pengirim) && (
-                            <span>Asal/Unit: {doc.unit || doc.sender || doc.pengirim}</span>
-                          )}
+                          {unitOrSender && <span>Asal/Unit: {unitOrSender}</span>}
                         </div>
                       </div>
                       {docUrl && (
