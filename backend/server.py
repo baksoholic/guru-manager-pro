@@ -752,39 +752,27 @@ async def create_session(request: Request, response: Response):
     if resp.status_code != 200:
         raise HTTPException(status_code=401, detail="Invalid session_id")
     data = resp.json()
-    email = data["email"]
+    email = (data.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="Email Google tidak ditemukan")
 
-    existing = await db.users.find_one({"email": email}, {"_id": 0})
-    if existing:
-        user_id = existing["user_id"]
-        await db.users.update_one(
-            {"user_id": user_id},
-            {"$set": {"name": data.get("name", ""), "picture": data.get("picture", "")}}
+    existing = await db.users.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 0})
+    if not existing:
+        logger.warning(f"Blocked unregistered Google OAuth login attempt: {email}")
+        raise HTTPException(
+            status_code=403,
+            detail=f"Akun Google ({email}) belum terdaftar di sistem. Hubungi Kabid SDM / Admin untuk mendaftarkan akun Anda.",
         )
-        role = existing.get("role", "viewer")
-    else:
-        user_id = f"user_{uuid.uuid4().hex[:12]}"
-        count = await db.users.count_documents({})
-        # Auto-link to employee by email → pegawai role
-        emp = await db.employees.find_one({"email": email}, {"_id": 0})
-        if count == 0:
-            role = "admin"
-            employee_id = ""
-        elif emp:
-            role = "pegawai"
-            employee_id = emp["id"]
-        else:
-            role = "viewer"
-            employee_id = ""
-        await db.users.insert_one({
-            "user_id": user_id,
-            "email": email,
-            "name": data.get("name", ""),
-            "picture": data.get("picture", ""),
-            "role": role,
-            "employee_id": employee_id,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
+
+    user_id = existing["user_id"]
+    await db.users.update_one(
+        {"user_id": user_id},
+        {"$set": {
+            "name": existing.get("name") or data.get("name", ""),
+            "picture": data.get("picture", "") or existing.get("picture", ""),
+            "email_verified": True,
+        }}
+    )
 
     session_token = data["session_token"]
     expires_at = datetime.now(timezone.utc) + timedelta(days=7)
@@ -948,33 +936,22 @@ async def google_login(body: dict, request: Request, response: Response):
     if not email or not info.get("email_verified"):
         raise HTTPException(status_code=401, detail="Email Google belum terverifikasi")
 
-    existing = await db.users.find_one({"email": email}, {"_id": 0})
-    if existing:
-        user_id = existing["user_id"]
-        updates = {"email_verified": True}
-        if info.get("picture"):
-            updates["picture"] = info["picture"]
-        if info.get("name") and not existing.get("name"):
-            updates["name"] = info["name"]
-        await db.users.update_one({"user_id": user_id}, {"$set": updates})
-        u = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-    else:
-        user_id = f"user_{uuid.uuid4().hex[:12]}"
-        emp = await db.employees.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 0})
-        role = "pegawai" if emp else "viewer"
-        employee_id = emp["id"] if emp else ""
-        u = {
-            "user_id": user_id,
-            "email": email,
-            "name": info.get("name") or email.split("@")[0],
-            "picture": info.get("picture", ""),
-            "role": role,
-            "employee_id": employee_id,
-            "email_verified": True,
-            "totp_enabled": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        await db.users.insert_one(dict(u))
+    existing = await db.users.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}, {"_id": 0})
+    if not existing:
+        logger.warning(f"Blocked unregistered Google login attempt: {email}")
+        raise HTTPException(
+            status_code=403,
+            detail=f"Akun Google ({email}) belum terdaftar di sistem. Hubungi Kabid SDM / Admin untuk mendaftarkan akun Anda.",
+        )
+
+    user_id = existing["user_id"]
+    updates = {"email_verified": True}
+    if info.get("picture"):
+        updates["picture"] = info["picture"]
+    if info.get("name") and not existing.get("name"):
+        updates["name"] = info["name"]
+    await db.users.update_one({"user_id": user_id}, {"$set": updates})
+    u = await db.users.find_one({"user_id": user_id}, {"_id": 0})
 
     if u.get("totp_enabled") and u.get("totp_secret"):
         ctok = await _create_auth_challenge(u["user_id"], "2fa")
