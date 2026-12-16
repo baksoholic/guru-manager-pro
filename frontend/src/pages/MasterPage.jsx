@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, BACKEND_URL } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { useSettings, logoUrl } from "@/context/SettingsContext";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -13,12 +14,21 @@ import { Plus, Trash, FloppyDisk, Buildings, Briefcase, ListPlus, Gear, Image as
 import { toast } from "sonner";
 
 export default function MasterPage() {
+  const { user } = useAuth();
+  const isViewer = user?.role === "viewer";
   return (
     <div className="p-8 lg:p-12 max-w-[1400px]">
-      <div className="mb-8">
-        <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 007 — Konfigurasi</p>
-        <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Data Master</h1>
-        <p className="text-slate-600 mt-2">Kelola data referensi, kolom kustom pegawai, dan identitas institusi.</p>
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 007 — Konfigurasi</p>
+          <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Data Master</h1>
+          <p className="text-slate-600 mt-2">Kelola data referensi, kolom kustom pegawai, dan identitas institusi.</p>
+        </div>
+        {isViewer && (
+          <span className="px-3 py-1 rounded-sm border border-amber-300 bg-amber-50 text-amber-900 font-mono text-[11px] uppercase tracking-wider">
+            Mode Lihat Saja (Pengurus Yayasan)
+          </span>
+        )}
       </div>
       <Tabs defaultValue="institution" className="w-full">
         <TabsList className="bg-white rounded-sm border border-[#E4E4E7] p-1 h-auto flex-wrap">
@@ -38,17 +48,17 @@ export default function MasterPage() {
             <PaperPlaneTilt size={13} weight="bold" className="mr-1.5" /> Integrasi THI-Connect
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="institution" className="mt-6"><InstitutionSettings /></TabsContent>
-        <TabsContent value="units" className="mt-6"><MasterCRUD kind="units" label="Unit Kerja" /></TabsContent>
-        <TabsContent value="jabatans" className="mt-6"><MasterCRUD kind="jabatans" label="Jabatan" /></TabsContent>
-        <TabsContent value="fields" className="mt-6"><CustomFieldsEditor /></TabsContent>
-        <TabsContent value="dms" className="mt-6"><ThiConnectSettings /></TabsContent>
+        <TabsContent value="institution" className="mt-6"><InstitutionSettings isViewer={isViewer} /></TabsContent>
+        <TabsContent value="units" className="mt-6"><MasterCRUD kind="units" label="Unit Kerja" isViewer={isViewer} /></TabsContent>
+        <TabsContent value="jabatans" className="mt-6"><MasterCRUD kind="jabatans" label="Jabatan" isViewer={isViewer} /></TabsContent>
+        <TabsContent value="fields" className="mt-6"><CustomFieldsEditor isViewer={isViewer} /></TabsContent>
+        <TabsContent value="dms" className="mt-6"><ThiConnectSettings isViewer={isViewer} /></TabsContent>
       </Tabs>
     </div>
   );
 }
 
-function InstitutionSettings() {
+function InstitutionSettings({ isViewer = false }) {
   const { settings, refresh } = useSettings();
   const [form, setForm] = useState(settings);
   const [busy, setBusy] = useState(false);
@@ -170,13 +180,15 @@ function InstitutionSettings() {
               <ImageIcon size={24} weight="thin" className="text-slate-400" />
             </div>
           )}
-          <div>
-            <input ref={fileRef} type="file" accept="image/*" onChange={uploadLogo} className="hidden" data-testid="logo-file" />
-            <Button variant="outline" onClick={() => fileRef.current?.click()} className="rounded-sm">
-              <ImageIcon size={14} weight="bold" className="mr-2" /> Upload Logo
-            </Button>
-            <p className="text-xs font-mono text-slate-500 mt-1.5">PNG/JPG/SVG, disarankan 512×512px</p>
-          </div>
+          {!isViewer && (
+            <div>
+              <input ref={fileRef} type="file" accept="image/*" onChange={uploadLogo} className="hidden" data-testid="logo-file" />
+              <Button variant="outline" onClick={() => fileRef.current?.click()} className="rounded-sm">
+                <ImageIcon size={14} weight="bold" className="mr-2" /> Upload Logo
+              </Button>
+              <p className="text-xs font-mono text-slate-500 mt-1.5">PNG/JPG/SVG, disarankan 512×512px</p>
+            </div>
+          )}
         </div>
       </div>
       <div className="mb-6">
@@ -189,14 +201,16 @@ function InstitutionSettings() {
               <ImageIcon size={24} weight="thin" className="text-slate-400" />
             </div>
           )}
-          <div>
-            <input ref={qrisRef} type="file" accept="image/*" onChange={uploadQris} className="hidden" data-testid="qris-file" />
-            <Button variant="outline" onClick={() => qrisRef.current?.click()} className="rounded-sm" data-testid="qris-upload-btn">
-              <ImageIcon size={14} weight="bold" className="mr-2" /> Upload QR Code
-            </Button>
-            {settings.qris_path && <Button variant="ghost" onClick={removeQris} data-testid="qris-remove-btn" className="rounded-sm ml-2 text-[#DC2626] hover:bg-red-50"><Trash size={14} weight="bold" className="mr-1.5" />Hapus</Button>}
-            <p className="text-xs font-mono text-slate-500 mt-1.5">Tampil di slip gaji sebagai tanda pengesahan</p>
-          </div>
+          {!isViewer && (
+            <div>
+              <input ref={qrisRef} type="file" accept="image/*" onChange={uploadQris} className="hidden" data-testid="qris-file" />
+              <Button variant="outline" onClick={() => qrisRef.current?.click()} className="rounded-sm" data-testid="qris-upload-btn">
+                <ImageIcon size={14} weight="bold" className="mr-2" /> Upload QR Code
+              </Button>
+              {settings.qris_path && <Button variant="ghost" onClick={removeQris} data-testid="qris-remove-btn" className="rounded-sm ml-2 text-[#DC2626] hover:bg-red-50"><Trash size={14} weight="bold" className="mr-1.5" />Hapus</Button>}
+              <p className="text-xs font-mono text-slate-500 mt-1.5">Tampil di slip gaji sebagai tanda pengesahan</p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -250,37 +264,39 @@ function InstitutionSettings() {
 
           {/* Action & Guidance */}
           <div className="flex-1 space-y-3 w-full">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={bgRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={uploadBg}
-                className="hidden"
-                data-testid="bg-file-input"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => bgRef.current?.click()}
-                disabled={uploadingBg}
-                className="rounded-sm border-emerald-700 text-emerald-800 hover:bg-emerald-50"
-              >
-                <ImageIcon size={14} weight="bold" className="mr-2 text-emerald-700" />
-                {uploadingBg ? "Mengunggah..." : settings.login_bg_path ? "Ganti Foto Background" : "Upload Foto Background"}
-              </Button>
-
-              {settings.login_bg_path && (
+            {!isViewer && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={bgRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={uploadBg}
+                  className="hidden"
+                  data-testid="bg-file-input"
+                />
                 <Button
                   type="button"
-                  variant="ghost"
-                  onClick={removeBg}
-                  className="rounded-sm text-[#DC2626] hover:bg-red-50 hover:text-red-700"
+                  variant="outline"
+                  onClick={() => bgRef.current?.click()}
+                  disabled={uploadingBg}
+                  className="rounded-sm border-emerald-700 text-emerald-800 hover:bg-emerald-50"
                 >
-                  <Trash size={14} weight="bold" className="mr-1.5" /> Reset ke Default
+                  <ImageIcon size={14} weight="bold" className="mr-2 text-emerald-700" />
+                  {uploadingBg ? "Mengunggah..." : settings.login_bg_path ? "Ganti Foto Background" : "Upload Foto Background"}
                 </Button>
-              )}
-            </div>
+
+                {settings.login_bg_path && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={removeBg}
+                    className="rounded-sm text-[#DC2626] hover:bg-red-50 hover:text-red-700"
+                  >
+                    <Trash size={14} weight="bold" className="mr-1.5" /> Reset ke Default
+                  </Button>
+                )}
+              </div>
+            )}
 
             {/* Keterangan Ukuran Foto Ideal */}
             <div className="p-3.5 bg-white rounded-sm border border-emerald-200/90 text-slate-700 space-y-2">
@@ -458,20 +474,22 @@ function InstitutionSettings() {
             />
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200">
-          <Input
-            type="email"
-            value={testEmailTo}
-            onChange={e => setTestEmailTo(e.target.value)}
-            placeholder="Email tujuan uji coba (kosong = email Anda)"
-            className="max-w-xs rounded-sm bg-white text-xs h-9"
-          />
-          <Button type="button" variant="outline" size="sm" onClick={sendTestEmail} disabled={testingEmail} className="rounded-sm h-9">
-            <PaperPlaneTilt size={14} weight="bold" className="mr-1.5 text-[#047857]" />
-            {testingEmail ? "Mengirim..." : "Simpan & Uji Kirim Email"}
-          </Button>
-          <span className="text-[11px] text-slate-500">Pengaturan SMTP akan otomatis disimpan sebelum mengirim email uji coba.</span>
-        </div>
+        {!isViewer && (
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200">
+            <Input
+              type="email"
+              value={testEmailTo}
+              onChange={e => setTestEmailTo(e.target.value)}
+              placeholder="Email tujuan uji coba (kosong = email Anda)"
+              className="max-w-xs rounded-sm bg-white text-xs h-9"
+            />
+            <Button type="button" variant="outline" size="sm" onClick={sendTestEmail} disabled={testingEmail} className="rounded-sm h-9">
+              <PaperPlaneTilt size={14} weight="bold" className="mr-1.5 text-[#047857]" />
+              {testingEmail ? "Mengirim..." : "Simpan & Uji Kirim Email"}
+            </Button>
+            <span className="text-[11px] text-slate-500">Pengaturan SMTP akan otomatis disimpan sebelum mengirim email uji coba.</span>
+          </div>
+        )}
         {smtpTestMsg && (
           <div className={`p-3 rounded-sm text-xs border ${smtpTestMsg.ok ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-red-50 border-red-200 text-red-800"}`}>
             <strong>{smtpTestMsg.ok ? "Berhasil: " : "Detail Error SMTP: "}</strong>{smtpTestMsg.text}
@@ -532,14 +550,16 @@ function InstitutionSettings() {
         </p>
       </div>
 
-      <Button data-testid="save-settings" onClick={save} disabled={busy} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
-        <FloppyDisk size={14} weight="bold" className="mr-2" /> {busy ? "Menyimpan..." : "Simpan Perubahan"}
-      </Button>
+      {!isViewer && (
+        <Button data-testid="save-settings" onClick={save} disabled={busy} className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white">
+          <FloppyDisk size={14} weight="bold" className="mr-2" /> {busy ? "Menyimpan..." : "Simpan Perubahan"}
+        </Button>
+      )}
     </Card>
   );
 }
 
-function MasterCRUD({ kind, label }) {
+function MasterCRUD({ kind, label, isViewer = false }) {
   const isUnits = kind === "units";
   const [items, setItems] = useState([]);
   const [nama, setNama] = useState("");
@@ -599,6 +619,7 @@ function MasterCRUD({ kind, label }) {
   return (
     <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6">
       <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">{label}</p>
+      {!isViewer && (
       <div className="flex flex-wrap items-end gap-2 mb-6 pb-6 border-b border-slate-100">
         <div className="flex-1 min-w-[180px]">
           <Label className="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1.5 block">Nama {label}</Label>
@@ -631,6 +652,7 @@ function MasterCRUD({ kind, label }) {
           <Plus size={14} weight="bold" className="mr-1.5" /> Tambah
         </Button>
       </div>
+      )}
       <div className="overflow-x-auto">
         <Table>
           <TableHeader>
@@ -639,7 +661,7 @@ function MasterCRUD({ kind, label }) {
               {isUnits && <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Kode</TableHead>}
               {isUnits && <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Kategori</TableHead>}
               <TableHead className="font-mono text-[10px] tracking-[0.2em] uppercase text-slate-500">Keterangan</TableHead>
-              <TableHead className="w-24 text-right"></TableHead>
+              {!isViewer && <TableHead className="w-24 text-right"></TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -691,18 +713,20 @@ function MasterCRUD({ kind, label }) {
                       </TableCell>
                     )}
                     <TableCell className="text-sm text-slate-500">{it.keterangan || "-"}</TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        {isUnits && (
-                          <Button variant="ghost" size="icon" onClick={() => startEdit(it)} className="h-8 w-8 text-slate-400 hover:text-[#047857]" title="Edit Unit">
-                            <PencilSimple size={14} weight="bold" />
+                    {!isViewer && (
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          {isUnits && (
+                            <Button variant="ghost" size="icon" onClick={() => startEdit(it)} className="h-8 w-8 text-slate-400 hover:text-[#047857]" title="Edit Unit">
+                              <PencilSimple size={14} weight="bold" />
+                            </Button>
+                          )}
+                          <Button variant="ghost" size="icon" onClick={() => del(it.id)} className="h-8 w-8 text-slate-400 hover:text-[#DC2626]" title="Hapus">
+                            <Trash size={14} weight="bold" />
                           </Button>
-                        )}
-                        <Button variant="ghost" size="icon" onClick={() => del(it.id)} className="h-8 w-8 text-slate-400 hover:text-[#DC2626]" title="Hapus">
-                          <Trash size={14} weight="bold" />
-                        </Button>
-                      </div>
-                    </TableCell>
+                        </div>
+                      </TableCell>
+                    )}
                   </>
                 )}
               </TableRow>
@@ -714,7 +738,7 @@ function MasterCRUD({ kind, label }) {
   );
 }
 
-function CustomFieldsEditor() {
+function CustomFieldsEditor({ isViewer = false }) {
   const { settings, refresh } = useSettings();
   const [fields, setFields] = useState(settings.custom_employee_fields || []);
   useEffect(() => { setFields(settings.custom_employee_fields || []); }, [settings]);
@@ -740,7 +764,7 @@ function CustomFieldsEditor() {
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">Kolom Kustom Pegawai</p>
           <p className="text-xs text-slate-500 mt-1">Tambahkan kolom isian khusus yang akan muncul di form data pegawai.</p>
         </div>
-        <Button variant="outline" onClick={add} className="rounded-sm" data-testid="add-field-btn"><Plus size={14} weight="bold" className="mr-1.5" /> Tambah Kolom</Button>
+        {!isViewer && <Button variant="outline" onClick={add} className="rounded-sm" data-testid="add-field-btn"><Plus size={14} weight="bold" className="mr-1.5" /> Tambah Kolom</Button>}
       </div>
       <div className="space-y-2 mb-4">
         {fields.length === 0 && <p className="text-xs text-slate-400 font-mono py-6 text-center">Belum ada kolom kustom. Klik "Tambah Kolom".</p>}
@@ -748,15 +772,15 @@ function CustomFieldsEditor() {
           <div key={i} className="grid grid-cols-12 gap-2 items-end p-3 border border-slate-100 rounded-sm">
             <div className="col-span-3">
               <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Key (id)</Label>
-              <Input value={f.key} onChange={e => upd(i, "key", e.target.value)} className="rounded-sm h-9 font-mono text-sm" placeholder="nik_ktp" />
+              <Input disabled={isViewer} value={f.key} onChange={e => upd(i, "key", e.target.value)} className="rounded-sm h-9 font-mono text-sm" placeholder="nik_ktp" />
             </div>
             <div className="col-span-5">
               <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Label Tampilan</Label>
-              <Input value={f.label} onChange={e => upd(i, "label", e.target.value)} className="rounded-sm h-9" placeholder="NIK KTP" />
+              <Input disabled={isViewer} value={f.label} onChange={e => upd(i, "label", e.target.value)} className="rounded-sm h-9" placeholder="NIK KTP" />
             </div>
             <div className="col-span-3">
               <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">Tipe</Label>
-              <Select value={f.type || "text"} onValueChange={v => upd(i, "type", v)}>
+              <Select disabled={isViewer} value={f.type || "text"} onValueChange={v => upd(i, "type", v)}>
                 <SelectTrigger className="rounded-sm h-9"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="text">Teks</SelectItem>
@@ -766,20 +790,24 @@ function CustomFieldsEditor() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="col-span-1">
-              <Button variant="ghost" size="icon" onClick={() => del(i)} className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"><Trash size={14} weight="bold" /></Button>
-            </div>
+            {!isViewer && (
+              <div className="col-span-1">
+                <Button variant="ghost" size="icon" onClick={() => del(i)} className="h-9 w-9 text-slate-400 hover:text-[#DC2626]"><Trash size={14} weight="bold" /></Button>
+              </div>
+            )}
           </div>
         ))}
       </div>
-      <Button data-testid="save-fields" onClick={save} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
-        <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Kolom Kustom
-      </Button>
+      {!isViewer && (
+        <Button data-testid="save-fields" onClick={save} className="rounded-sm bg-[#047857] hover:bg-[#065F46]">
+          <FloppyDisk size={14} weight="bold" className="mr-2" /> Simpan Kolom Kustom
+        </Button>
+      )}
     </Card>
   );
 }
 
-function ThiConnectSettings() {
+function ThiConnectSettings({ isViewer = false }) {
   const [cfg, setCfg] = useState({
     dms_enabled: true,
     dms_base_url: "",
@@ -1021,6 +1049,7 @@ function ThiConnectSettings() {
             </div>
           )}
 
+          {!isViewer && (
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <Button
               data-testid="dms-save-btn"
@@ -1056,6 +1085,7 @@ function ThiConnectSettings() {
               {syncing ? "Mengirim Data..." : "Push All Sync (Batch)"}
             </Button>
           </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100">
             <div className="p-4 rounded-sm border border-slate-200 bg-slate-50/70">

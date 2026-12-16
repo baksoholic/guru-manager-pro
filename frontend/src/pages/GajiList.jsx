@@ -131,7 +131,7 @@ export default function GajiList() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const isFinance = ["keuangan", "kabid_sdm"].includes(user?.role);
-  const isFinanceView = ["keuangan", "kabid_keuangan", "kabid_sdm"].includes(user?.role);
+  const isFinanceView = ["keuangan", "kabid_keuangan", "kabid_sdm", "viewer"].includes(user?.role);
   const isPegawai = user?.role === "pegawai";
   const canApprove = user?.role === "kabid_sdm";
   const isOwnView = !isFinanceView;

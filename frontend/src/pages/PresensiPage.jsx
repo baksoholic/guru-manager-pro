@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, BACKEND_URL } from "@/lib/api";
 import { useSettings } from "@/context/SettingsContext";
+import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1235,6 +1236,8 @@ function ManualCard({ onDone }) {
 }
 
 export default function PresensiPage() {
+  const { user } = useAuth();
+  const isViewer = user?.role === "viewer";
   const [bulan, setBulan] = useState(new Date().toISOString().slice(0, 7));
   const [items, setItems] = useState([]);
   const [edit, setEdit] = useState(null);
@@ -1265,11 +1268,15 @@ export default function PresensiPage() {
         </div>
         <Input data-testid="presensi-bulan" type="month" value={bulan} onChange={e => e.target.value && setBulan(e.target.value)} className="rounded-sm h-10 w-44 font-mono bg-white" />
       </div>
-      <FingerspotPushCard onSynced={load} refreshKey={tick} />
-      <PinPresensiCard onPinSaved={load} />
-      <ImportCard onDone={load} />
-      <JamMasukCard />
-      <ManualCard onDone={load} />
+      {!isViewer && (
+        <>
+          <FingerspotPushCard onSynced={load} refreshKey={tick} />
+          <PinPresensiCard onPinSaved={load} />
+          <ImportCard onDone={load} />
+          <JamMasukCard />
+          <ManualCard onDone={load} />
+        </>
+      )}
       <KehadiranBulananCard bulan={bulan} reloadKey={tick} />
       <RekapTerlambatCard bulan={bulan} />
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-x-auto">
@@ -1280,12 +1287,13 @@ export default function PresensiPage() {
           <TableHeader>
             <TableRow className="bg-slate-50/80">
               <TableHead>Tanggal</TableHead><TableHead>Pegawai</TableHead><TableHead>Unit</TableHead>
-              <TableHead>Masuk</TableHead><TableHead>Pulang</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Aksi</TableHead>
+              <TableHead>Masuk</TableHead><TableHead>Pulang</TableHead><TableHead>Status</TableHead>
+              {!isViewer && <TableHead className="text-right">Aksi</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {items.length === 0 ? (
-              <TableRow><TableCell colSpan={7} className="text-center py-8 text-slate-400 font-mono text-xs">Belum ada data presensi di bulan ini.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={isViewer ? 6 : 7} className="text-center py-8 text-slate-400 font-mono text-xs">Belum ada data presensi di bulan ini.</TableCell></TableRow>
             ) : items.map(p => {
               const ed = edit?.id === p.id;
               return (
@@ -1304,19 +1312,21 @@ export default function PresensiPage() {
                     </span>
                     {p.lokasi && <span className="block text-[9px] text-slate-500 truncate max-w-[200px]" title={p.lokasi}>{p.lokasi}</span>}
                   </TableCell>
-                  <TableCell className="text-right whitespace-nowrap">
-                    {ed ? (
-                      <>
-                        <Button size="sm" variant="ghost" onClick={saveEdit} data-testid="edit-save" className="h-7 text-[#16A34A]"><FloppyDisk size={12} weight="bold" /></Button>
-                        <Button size="sm" variant="ghost" onClick={() => setEdit(null)} data-testid="edit-cancel" className="h-7 text-slate-500"><X size={12} weight="bold" /></Button>
-                      </>
-                    ) : (
-                      <>
-                        <Button size="sm" variant="ghost" onClick={() => setEdit({ id: p.id, jam_masuk: p.jam_masuk, jam_pulang: p.jam_pulang })} data-testid={`presensi-edit-${p.id}`} className="h-7 text-slate-500 hover:text-[#047857]"><PencilSimple size={12} weight="bold" /></Button>
-                        <Button size="sm" variant="ghost" onClick={() => remove(p.id)} data-testid={`presensi-delete-${p.id}`} className="h-7 text-slate-500 hover:text-[#DC2626]"><Trash size={12} weight="bold" /></Button>
-                      </>
-                    )}
-                  </TableCell>
+                  {!isViewer && (
+                    <TableCell className="text-right whitespace-nowrap">
+                      {ed ? (
+                        <>
+                          <Button size="sm" variant="ghost" onClick={saveEdit} data-testid="edit-save" className="h-7 text-[#16A34A]"><FloppyDisk size={12} weight="bold" /></Button>
+                          <Button size="sm" variant="ghost" onClick={() => setEdit(null)} data-testid="edit-cancel" className="h-7 text-slate-500"><X size={12} weight="bold" /></Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button size="sm" variant="ghost" onClick={() => setEdit({ id: p.id, jam_masuk: p.jam_masuk, jam_pulang: p.jam_pulang })} data-testid={`presensi-edit-${p.id}`} className="h-7 text-slate-500 hover:text-[#047857]"><PencilSimple size={12} weight="bold" /></Button>
+                          <Button size="sm" variant="ghost" onClick={() => remove(p.id)} data-testid={`presensi-delete-${p.id}`} className="h-7 text-slate-500 hover:text-[#DC2626]"><Trash size={12} weight="bold" /></Button>
+                        </>
+                      )}
+                    </TableCell>
+                  )}
                 </TableRow>
               );
             })}

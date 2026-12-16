@@ -23,7 +23,9 @@ const STATUS = {
 export default function CutiPage() {
   const { user } = useAuth();
   const isPegawai = user?.role === "pegawai";
+  const isViewer = user?.role === "viewer";
   const canApproveKabid = ["admin", "kabid_sdm"].includes(user?.role);
+  const canExportKehadiran = ["admin", "kabid_sdm", "viewer"].includes(user?.role);
   const [items, setItems] = useState([]);
   const [pendingAtasan, setPendingAtasan] = useState([]);
   const [kuotaInfo, setKuotaInfo] = useState(null);
@@ -161,7 +163,7 @@ export default function CutiPage() {
           <p className="text-xs font-mono tracking-[0.3em] uppercase text-[#047857] mb-2">/ 009 — Cuti & Izin</p>
           <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Cuti & Izin</h1>
         </div>
-        {canApproveKabid && (
+        {canExportKehadiran && (
           <div className="flex items-center gap-2">
             <Input data-testid="kehadiran-tahun" type="number" value={tahun} onChange={e => setTahun(e.target.value)} className="rounded-sm h-9 w-24 font-mono" />
             <Button data-testid="export-kehadiran-btn" onClick={exportKehadiran} variant="outline" className="rounded-sm h-9 border-[#16A34A] text-[#16A34A] hover:bg-green-50">
@@ -171,7 +173,7 @@ export default function CutiPage() {
         )}
       </div>
 
-      {(isPegawai || user?.employee_id) && (
+      {!isViewer && (isPegawai || user?.employee_id) && (
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Ajukan Cuti / Izin</p>
           {kuotaInfo && kuotaInfo.berhak_cuti_tahunan === false && (

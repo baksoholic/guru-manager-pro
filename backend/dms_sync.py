@@ -272,6 +272,7 @@ async def _collect_sync_data(db) -> Tuple[List[Dict[str, Any]], List[Dict[str, A
 def create_dms_router(
     db,
     require_superadmin=None,
+    require_superadmin_or_viewer=None,
     get_current_user=None,
     check_emp_view_access=None,
 ) -> APIRouter:
@@ -298,6 +299,15 @@ def create_dms_router(
         user=Depends(require_superadmin) if require_superadmin else None,
     ):
         if require_superadmin is None:
+            raise HTTPException(status_code=500, detail="Auth dependency missing")
+        return user
+
+    _superadmin_or_viewer = require_superadmin_or_viewer or require_superadmin
+
+    async def _require_superadmin_or_viewer_dep(
+        user=Depends(_superadmin_or_viewer) if _superadmin_or_viewer else None,
+    ):
+        if _superadmin_or_viewer is None:
             raise HTTPException(status_code=500, detail="Auth dependency missing")
         return user
 
@@ -362,7 +372,7 @@ def create_dms_router(
         }
 
     @router.get("/integrations/dms/config")
-    async def get_dms_config_endpoint(user=Depends(_require_superadmin_dep)):
+    async def get_dms_config_endpoint(user=Depends(_require_superadmin_or_viewer_dep)):
         cfg = await get_effective_dms_config(db)
         return {
             "dms_enabled": cfg["enabled"],

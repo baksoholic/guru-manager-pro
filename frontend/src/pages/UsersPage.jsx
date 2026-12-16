@@ -58,6 +58,7 @@ const NATIVE_SELECT_CLS =
 const UserRow = memo(function UserRow({
   u,
   isMe,
+  readOnly,
   linkedEmp,
   pegawai,
   pegawaiByEmail,
@@ -131,135 +132,143 @@ const UserRow = memo(function UserRow({
         {ROLE_LABEL[u.role] || u.role}
       </Badge>
 
-      {/* Role Selector */}
-      <div className="w-40">
-        <select
-          aria-label={`Role ${u.name}`}
-          data-testid={`role-select-${u.email}`}
-          value={u.role}
-          onChange={(e) => {
-            const v = e.target.value;
-            if (v === "pegawai") {
-              const emp = pegawaiByEmail.get((u.email || "").trim().toLowerCase());
-              onChangeRole(u.user_id, v, emp?.id || u.employee_id || "");
-            } else {
-              onChangeRole(u.user_id, v, u.employee_id || "");
-            }
-          }}
-          className={NATIVE_SELECT_CLS}
-        >
-          <option value="admin">Admin</option>
-          <option value="kabid_sdm">Kabid SDM</option>
-          <option value="keuangan">Admin Keuangan</option>
-          <option value="kabid_keuangan">Kabid Keuangan</option>
-          <option value="pegawai">Pegawai</option>
-          <option value="viewer">Viewer</option>
-        </select>
-      </div>
-
-      {/* Link to Employee Selector */}
-      <div className="w-56">
-        {u.role !== "viewer" ? (
-          <select
-            aria-label={`Tautkan pegawai ${u.name}`}
-            data-testid={`link-select-${u.email}`}
-            value={u.employee_id || "none"}
-            onChange={(e) => {
-              const v = e.target.value;
-              onChangeRole(u.user_id, u.role, v === "none" ? "" : v);
-            }}
-            className={NATIVE_SELECT_CLS}
-          >
-            <option value="none">-- Tanpa Tautan --</option>
-            {pegawai.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.nama} ({p.nip || "-"})
-              </option>
-            ))}
-          </select>
-        ) : (
-          <div className="h-9 flex items-center px-3 text-xs text-slate-400 italic">
-            Viewer (tanpa tautan)
+      {!readOnly ? (
+        <>
+          {/* Role Selector */}
+          <div className="w-40">
+            <select
+              aria-label={`Role ${u.name}`}
+              data-testid={`role-select-${u.email}`}
+              value={u.role}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "pegawai") {
+                  const emp = pegawaiByEmail.get((u.email || "").trim().toLowerCase());
+                  onChangeRole(u.user_id, v, emp?.id || u.employee_id || "");
+                } else {
+                  onChangeRole(u.user_id, v, u.employee_id || "");
+                }
+              }}
+              className={NATIVE_SELECT_CLS}
+            >
+              <option value="admin">Admin</option>
+              <option value="kabid_sdm">Kabid SDM</option>
+              <option value="keuangan">Admin Keuangan</option>
+              <option value="kabid_keuangan">Kabid Keuangan</option>
+              <option value="pegawai">Pegawai</option>
+              <option value="viewer">Viewer</option>
+            </select>
           </div>
-        )}
-      </div>
 
-      {/* Action Buttons */}
-      <div className="flex items-center gap-1">
-        {u.role !== "kabid_sdm" && (
-          <Button
-            variant={u.is_pengelola_upa ? "default" : "outline"}
-            size="sm"
-            onClick={() => onTogglePengelolaUpa(u)}
-            title="Tunjuk / Cabut kewenangan Pengelola UPA"
-            data-testid={`pengelola-upa-user-${u.email}`}
-            className={
-              u.is_pengelola_upa
-                ? "h-8 text-[10px] font-mono rounded-sm bg-[#7C3AED] hover:bg-[#6D28D9] text-white"
-                : "h-8 text-[10px] font-mono rounded-sm"
-            }
-          >
-            {u.is_pengelola_upa ? "Pengelola UPA ✓" : "+ Pengelola UPA"}
-          </Button>
-        )}
-        {!u.email_verified && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => onVerifyEmail(u)}
-            title="Verifikasi Email Manual"
-            data-testid={`verify-email-user-${u.email}`}
-            className="h-9 w-9 text-amber-600 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
-          >
-            <EnvelopeSimple size={16} weight="bold" />
-          </Button>
-        )}
+          {/* Link to Employee Selector */}
+          <div className="w-56">
+            {u.role !== "viewer" ? (
+              <select
+                aria-label={`Tautkan pegawai ${u.name}`}
+                data-testid={`link-select-${u.email}`}
+                value={u.employee_id || "none"}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  onChangeRole(u.user_id, u.role, v === "none" ? "" : v);
+                }}
+                className={NATIVE_SELECT_CLS}
+              >
+                <option value="none">-- Tanpa Tautan --</option>
+                {pegawai.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.nama} ({p.nip || "-"})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="h-9 flex items-center px-3 text-xs text-slate-400 italic">
+                Viewer (tanpa tautan)
+              </div>
+            )}
+          </div>
 
-        {u.totp_enabled && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => onReset2fa(u)}
-            title="Reset 2FA Authenticator"
-            data-testid={`reset-2fa-user-${u.email}`}
-            className="h-9 w-9 text-purple-600 hover:text-red-600 hover:bg-red-50 rounded-sm"
-          >
-            <ArrowCounterClockwise size={16} weight="bold" />
-          </Button>
-        )}
+          {/* Action Buttons */}
+          <div className="flex items-center gap-1">
+            {u.role !== "kabid_sdm" && (
+              <Button
+                variant={u.is_pengelola_upa ? "default" : "outline"}
+                size="sm"
+                onClick={() => onTogglePengelolaUpa(u)}
+                title="Tunjuk / Cabut kewenangan Pengelola UPA"
+                data-testid={`pengelola-upa-user-${u.email}`}
+                className={
+                  u.is_pengelola_upa
+                    ? "h-8 text-[10px] font-mono rounded-sm bg-[#7C3AED] hover:bg-[#6D28D9] text-white"
+                    : "h-8 text-[10px] font-mono rounded-sm"
+                }
+              >
+                {u.is_pengelola_upa ? "Pengelola UPA ✓" : "+ Pengelola UPA"}
+              </Button>
+            )}
+            {!u.email_verified && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => onVerifyEmail(u)}
+                title="Verifikasi Email Manual"
+                data-testid={`verify-email-user-${u.email}`}
+                className="h-9 w-9 text-amber-600 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
+              >
+                <EnvelopeSimple size={16} weight="bold" />
+              </Button>
+            )}
 
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => onOpenEdit(u)}
-          title="Ubah Nama & Email (Username)"
-          data-testid={`edit-user-${u.email}`}
-          className="h-9 w-9 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
-        >
-          <PencilSimple size={16} weight="bold" />
-        </Button>
+            {u.totp_enabled && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => onReset2fa(u)}
+                title="Reset 2FA Authenticator"
+                data-testid={`reset-2fa-user-${u.email}`}
+                className="h-9 w-9 text-purple-600 hover:text-red-600 hover:bg-red-50 rounded-sm"
+              >
+                <ArrowCounterClockwise size={16} weight="bold" />
+              </Button>
+            )}
 
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => onOpenReset(u)}
-          title="Ganti / Reset Kata Sandi"
-          className="h-9 w-9 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
-        >
-          <Key size={16} weight="bold" />
-        </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => onOpenEdit(u)}
+              title="Ubah Nama & Email (Username)"
+              data-testid={`edit-user-${u.email}`}
+              className="h-9 w-9 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
+            >
+              <PencilSimple size={16} weight="bold" />
+            </Button>
 
-        <Button
-          variant="ghost"
-          size="icon"
-          disabled={isMe}
-          onClick={() => onDelete(u)}
-          title={isMe ? "Tidak dapat menghapus akun sendiri" : "Hapus Pengguna"}
-          className="h-9 w-9 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-sm disabled:opacity-30"
-        >
-          <Trash size={16} weight="bold" />
-        </Button>
-      </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => onOpenReset(u)}
+              title="Ganti / Reset Kata Sandi"
+              className="h-9 w-9 text-slate-500 hover:text-[#047857] hover:bg-emerald-50 rounded-sm"
+            >
+              <Key size={16} weight="bold" />
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={isMe}
+              onClick={() => onDelete(u)}
+              title={isMe ? "Tidak dapat menghapus akun sendiri" : "Hapus Pengguna"}
+              className="h-9 w-9 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-sm disabled:opacity-30"
+            >
+              <Trash size={16} weight="bold" />
+            </Button>
+          </div>
+        </>
+      ) : (
+        <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 px-2">
+          Hanya Baca
+        </span>
+      )}
     </div>
   );
 });
@@ -804,6 +813,7 @@ function BulkUsersDialog({ open, onOpenChange, users, pegawai, smtpConfigured, o
 
 export default function UsersPage() {
   const { user: currentUser, refresh: refreshAuth } = useAuth();
+  const isViewer = currentUser?.role === "viewer";
   const [users, setUsers] = useState([]);
   const [pegawai, setPegawai] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -952,24 +962,26 @@ export default function UsersPage() {
             Tambah pengguna baru, atur hak akses/role, tautkan ke data pegawai, atau hapus akun pengguna.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setOpenBulk(true)}
-            className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10 px-4"
-            data-testid="bulk-users-btn"
-          >
-            <UsersThree size={16} weight="bold" className="mr-2" /> Buat Akun Pegawai (Bulk)
-          </Button>
-          <Button
-            onClick={() => setOpenCreate(true)}
-            className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-10 px-4"
-            data-testid="add-user-btn"
-          >
-            <UserPlus size={16} weight="bold" className="mr-2" /> Tambah Pengguna
-          </Button>
-        </div>
+        {!isViewer && (
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOpenBulk(true)}
+              className="rounded-sm border-[#047857] text-[#047857] hover:bg-emerald-50 h-10 px-4"
+              data-testid="bulk-users-btn"
+            >
+              <UsersThree size={16} weight="bold" className="mr-2" /> Buat Akun Pegawai (Bulk)
+            </Button>
+            <Button
+              onClick={() => setOpenCreate(true)}
+              className="rounded-sm bg-[#047857] hover:bg-[#065F46] text-white h-10 px-4"
+              data-testid="add-user-btn"
+            >
+              <UserPlus size={16} weight="bold" className="mr-2" /> Tambah Pengguna
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Filter & Search Bar */}
@@ -1017,6 +1029,7 @@ export default function UsersPage() {
               key={u.user_id}
               u={u}
               isMe={u.user_id === currentUser?.user_id}
+              readOnly={isViewer}
               linkedEmp={pegawaiById.get(u.employee_id)}
               pegawai={pegawai}
               pegawaiByEmail={pegawaiByEmail}

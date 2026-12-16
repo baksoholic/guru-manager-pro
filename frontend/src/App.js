@@ -55,16 +55,16 @@ function AppRouter() {
         <Route path="/gaji/baru" element={<ProtectedRoute roles={["keuangan", "kabid_sdm"]}><GajiForm /></ProtectedRoute>} />
         <Route path="/gaji/:id" element={<GajiDetail />} />
         <Route path="/gaji/:id/edit" element={<ProtectedRoute roles={["keuangan", "kabid_sdm"]}><GajiForm /></ProtectedRoute>} />
-        <Route path="/rekap" element={<ProtectedRoute roles={["keuangan", "kabid_sdm", "kabid_keuangan"]}><RekapPage /></ProtectedRoute>} />
+        <Route path="/rekap" element={<ProtectedRoute roles={["keuangan", "kabid_sdm", "kabid_keuangan", "viewer"]}><RekapPage /></ProtectedRoute>} />
         <Route path="/pengumuman" element={<AnnouncementsPage />} />
-        <Route path="/cuti" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan"]}><CutiPage /></ProtectedRoute>} />
+        <Route path="/cuti" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "viewer"]}><CutiPage /></ProtectedRoute>} />
         <Route path="/penilaian" element={<ProtectedRoute roles={["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin", "viewer"]}><PenilaianPage /></ProtectedRoute>} />
-        <Route path="/upa" element={<ProtectedRoute allowUpaAccess><UpaPage /></ProtectedRoute>} />
-        <Route path="/presensi" element={<ProtectedRoute roles={["admin", "kabid_sdm"]}><PresensiPage /></ProtectedRoute>} />
-        <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm", "kabid_keuangan"]} allowAnalytics><AnalyticsPage /></ProtectedRoute>} />
-        <Route path="/master" element={<ProtectedRoute roles={["kabid_sdm"]}><MasterPage /></ProtectedRoute>} />
-        <Route path="/pengguna" element={<ProtectedRoute roles={["kabid_sdm"]}><UsersPage /></ProtectedRoute>} />
-        <Route path="/aktivitas" element={<ProtectedRoute roles={["kabid_sdm"]}><ActivityLogsPage /></ProtectedRoute>} />
+        <Route path="/upa" element={<ProtectedRoute roles={["viewer"]} allowUpaAccess><UpaPage /></ProtectedRoute>} />
+        <Route path="/presensi" element={<ProtectedRoute roles={["admin", "kabid_sdm", "viewer"]}><PresensiPage /></ProtectedRoute>} />
+        <Route path="/analytics" element={<ProtectedRoute roles={["kabid_sdm", "kabid_keuangan", "viewer"]} allowAnalytics><AnalyticsPage /></ProtectedRoute>} />
+        <Route path="/master" element={<ProtectedRoute roles={["kabid_sdm", "viewer"]}><MasterPage /></ProtectedRoute>} />
+        <Route path="/pengguna" element={<ProtectedRoute roles={["kabid_sdm", "viewer"]}><UsersPage /></ProtectedRoute>} />
+        <Route path="/aktivitas" element={<ProtectedRoute roles={["kabid_sdm", "viewer"]}><ActivityLogsPage /></ProtectedRoute>} />
         <Route path="/keamanan" element={<SecurityPage />} />
         <Route path="/kalender" element={<CalendarPage />} />
       </Route>

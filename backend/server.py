@@ -594,7 +594,9 @@ def _compute_user_access(role: str, jabatan: str, unit: str) -> tuple[str, str, 
         d_scope, d_unit, d_ana = "unit", clean_unit, True
     elif role == "admin":
         d_scope, d_unit, d_ana = "all", "", True
-    elif role in ("keuangan", "viewer"):
+    elif role == "viewer":
+        d_scope, d_unit, d_ana = "all", "", True
+    elif role == "keuangan":
         d_scope, d_unit, d_ana = "all", "", False
     else:
         d_scope, d_unit, d_ana = "none", "", False
@@ -695,9 +697,22 @@ async def require_upa_manager(user: UserOut = Depends(current_user)) -> UserOut:
     return user
 
 
+async def require_admin_or_viewer(user: UserOut = Depends(current_user)) -> UserOut:
+    if user.role not in ("admin", "kabid_sdm", "viewer"):
+        raise HTTPException(status_code=403, detail="Admin/Viewer access required")
+    return user
+
+
+async def require_superadmin_or_viewer(user: UserOut = Depends(current_user)) -> UserOut:
+    if user.role not in ("kabid_sdm", "viewer"):
+        raise HTTPException(status_code=403, detail="Super Admin/Viewer access required")
+    return user
+
+
 HR_ROLES = ("admin", "kabid_sdm")
 # Admin removed: Admin SDM cannot see other employees' salary (only own slip)
 GAJI_ROLES = ("keuangan", "kabid_keuangan", "kabid_sdm")
+GAJI_VIEW_ROLES = ("keuangan", "kabid_keuangan", "kabid_sdm", "viewer")
 GAJI_APPROVER_ROLES = ("kabid_sdm",)
 
 
@@ -1418,7 +1433,7 @@ class UserCreate(BaseModel):
 
 
 @api_router.get("/users")
-async def list_users(user: UserOut = Depends(require_superadmin)):
+async def list_users(user: UserOut = Depends(require_superadmin_or_viewer)):
     users = await db.users.find({}, {
         "_id": 0, "password_hash": 0, "totp_secret": 0, "totp_pending_secret": 0,
         "totp_backup_codes": 0, "email_verification_code": 0, "email_verification_expires": 0
@@ -1427,7 +1442,7 @@ async def list_users(user: UserOut = Depends(require_superadmin)):
 
 
 @api_router.get("/users/employees-options")
-async def list_user_employee_options(user: UserOut = Depends(require_superadmin)):
+async def list_user_employee_options(user: UserOut = Depends(require_superadmin_or_viewer)):
     """Lightweight employee projection for User Management dropdowns & bulk creation."""
     return await db.employees.find(
         {},
@@ -1848,11 +1863,7 @@ async def list_employees(
     for d in docs:
         if not d.get("status_aktif"):
             d["status_aktif"] = "aktif"
-        if user.role not in GAJI_ROLES:
-            d.pop("gaji_template", None)
-        if user.role == "viewer" and not user.can_edit_employees:
-            # Projection for viewer: hide sensitive financial and personal family data
-            d.pop("keluarga", None)
+        if user.role not in GAJI_VIEW_ROLES:
             d.pop("gaji_template", None)
     return docs
 
@@ -1882,10 +1893,7 @@ async def get_employee(emp_id: str, user: UserOut = Depends(current_user)):
     await _check_emp_view_access(user, emp_id, doc)
     if not doc.get("status_aktif"):
         doc["status_aktif"] = "aktif"
-    if user.role not in GAJI_ROLES:
-        doc.pop("gaji_template", None)
-    if user.role == "viewer" and user.employee_id != emp_id and not user.can_edit_employees:
-        doc.pop("keluarga", None)
+    if user.role not in GAJI_VIEW_ROLES:
         doc.pop("gaji_template", None)
     return doc
 
@@ -3216,7 +3224,7 @@ async def bulk_approve(body: dict, background: BackgroundTasks, user: UserOut = 
 
 @api_router.get("/gaji/{gaji_id}/audit")
 async def get_audit(gaji_id: str, user: UserOut = Depends(current_user)):
-    if user.role not in GAJI_ROLES:
+    if user.role not in GAJI_VIEW_ROLES:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     logs = await db.gaji_audit.find({"gaji_id": gaji_id}, {"_id": 0}).sort("timestamp", -1).to_list(200)
     return logs
@@ -3232,7 +3240,7 @@ async def monthly_summary(
     jenis: Optional[str] = None,
     user: UserOut = Depends(current_user),
 ):
-    if user.role not in GAJI_ROLES:
+    if user.role not in GAJI_VIEW_ROLES:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     tahun = tahun or datetime.now(timezone.utc).year
     emp_q = {}
@@ -3351,7 +3359,7 @@ async def export_rekap(
     jenis: Optional[str] = None,
     user: UserOut = Depends(current_user),
 ):
-    if user.role not in GAJI_ROLES:
+    if user.role not in GAJI_VIEW_ROLES:
         raise HTTPException(status_code=403, detail="Tidak berhak")
     summary = await monthly_summary(tahun, bulan, unit, jabatan, status_slip, jenis, user)
     from openpyxl import Workbook
@@ -3444,7 +3452,7 @@ async def list_gaji(pegawai_id: Optional[str] = None, tahun: Optional[int] = Non
                      bulan: Optional[int] = None, jenis: Optional[str] = None,
                      user: UserOut = Depends(current_user)):
     q: dict = {}
-    if user.role not in GAJI_ROLES:
+    if user.role not in GAJI_VIEW_ROLES:
         if not user.employee_id:
             return []
         q["pegawai_id"] = user.employee_id
@@ -3864,9 +3872,9 @@ async def get_gaji(gaji_id: str, user: UserOut = Depends(current_user)):
     doc = await db.gaji.find_one({"id": gaji_id}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Tidak ditemukan")
-    if user.role not in GAJI_ROLES and doc["pegawai_id"] != user.employee_id:
+    if user.role not in GAJI_VIEW_ROLES and doc["pegawai_id"] != user.employee_id:
         raise HTTPException(status_code=403, detail="Tidak berhak")
-    if user.role not in GAJI_ROLES and doc.get("status") != "approved":
+    if user.role not in GAJI_VIEW_ROLES and doc.get("status") != "approved":
         raise HTTPException(status_code=403, detail="Slip belum disetujui")
     _normalize_gaji(doc)
     emp = await db.employees.find_one({"id": doc["pegawai_id"]}, {"_id": 0})
@@ -5038,7 +5046,7 @@ async def list_cuti(pegawai_id: Optional[str] = None, status: Optional[str] = No
     q: dict = {}
     if user.role == "pegawai":
         q["pegawai_id"] = user.employee_id
-    elif user.role in HR_ROLES:
+    elif user.role in (*HR_ROLES, "viewer"):
         if pegawai_id: q["pegawai_id"] = pegawai_id
     else:
         subs = [e["id"] for e in await db.employees.find({"atasan_langsung": user.employee_id or "-"}, {"_id": 0, "id": 1}).to_list(1000)]
@@ -5258,7 +5266,7 @@ async def get_kehadiran(emp_id: str, tahun: Optional[int] = None, user: UserOut 
 
 
 @api_router.get("/reports/kehadiran/export")
-async def export_kehadiran(tahun: Optional[int] = None, user: UserOut = Depends(require_approver)):
+async def export_kehadiran(tahun: Optional[int] = None, user: UserOut = Depends(require_admin_or_viewer)):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     tahun = tahun or datetime.now(timezone.utc).year
@@ -5468,7 +5476,7 @@ def _triwulan_dates(triwulan: str, tahun: int) -> tuple[str, str]:
 async def list_penilaian_targets(user: UserOut = Depends(current_user)):
     """Pegawai yang dapat dipilih pada Penilaian Baru & Penilai Tier 2."""
     proj = {"_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1, "atasan_langsung": 1, "penilai_tier2": 1, "status_aktif": 1}
-    if user.role == "kabid_sdm":
+    if user.role in ("kabid_sdm", "viewer"):
         docs = await db.employees.find({}, proj).sort("nama", 1).to_list(2000)
         for d in docs:
             d["is_direct"] = bool(user.employee_id and d.get("atasan_langsung") == user.employee_id)
@@ -5665,7 +5673,7 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
                          tahun: Optional[int] = None, triwulan: Optional[str] = None,
                          user: UserOut = Depends(current_user)):
     q = {}
-    if user.role != "kabid_sdm":
+    if user.role not in ("kabid_sdm", "viewer"):
         visible = {user.employee_id} if user.employee_id else set()
         if user.employee_id:
             direct, indirect, assigned = await _penilaian_visible_emp_ids(user.employee_id)
@@ -5683,7 +5691,7 @@ async def list_penilaian(pegawai_id: Optional[str] = None, periode: Optional[str
     if triwulan:
         q["triwulan"] = triwulan.strip().upper()
     docs = await db.penilaian.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
-    if user.role != "kabid_sdm" and user.employee_id:
+    if user.role not in ("kabid_sdm", "viewer") and user.employee_id:
         docs = [d for d in docs if not (d.get("pegawai_id") == user.employee_id and not _is_penilaian_approved(d))]
     emp_ids = list({d["pegawai_id"] for d in docs})
     emps = {e["id"]: e for e in await db.employees.find({"id": {"$in": emp_ids}}, {"_id": 0}).to_list(2000)}
@@ -6042,7 +6050,7 @@ async def import_presensi(
 
 # ==================== PIN PRESENSI MANAGEMENT (FINGERSPOT) ====================
 @api_router.get("/employees-pins")
-async def list_employee_pins(user: UserOut = Depends(require_admin)):
+async def list_employee_pins(user: UserOut = Depends(require_admin_or_viewer)):
     """List all employees with current PIN Presensi (Fingerspot) for inline editing."""
     emps = await db.employees.find({}, {
         "_id": 0, "id": 1, "nip": 1, "nama": 1, "jabatan": 1, "unit": 1, "status_kepegawaian": 1, "pin_presensi": 1
@@ -6238,7 +6246,7 @@ async def edit_presensi(pid: str, body: dict, user: UserOut = Depends(require_ap
 async def list_presensi(bulan: Optional[str] = None, pegawai_id: Optional[str] = None,
                         user: UserOut = Depends(current_user)):
     q: dict = {}
-    if user.role not in ("admin", "kabid_sdm"):
+    if user.role not in ("admin", "kabid_sdm", "viewer"):
         q["pegawai_id"] = user.employee_id or "-"
     elif pegawai_id:
         q["pegawai_id"] = pegawai_id
@@ -7048,7 +7056,7 @@ async def _fingerspot_sync_loop():
 
 
 @api_router.get("/presensi/fingerspot/config")
-async def get_fingerspot_config(user: UserOut = Depends(require_admin)):
+async def get_fingerspot_config(user: UserOut = Depends(require_admin_or_viewer)):
     st = await db.settings.find_one({"_id": "app"}) or {}
     apikey = (st.get("fingerspot_api_key") or FINGERSPOT_API_KEY or "").strip()
     total_logs = await db.fingerspot_logs.count_documents({})
@@ -7355,7 +7363,7 @@ async def reprocess_fingerspot(user: UserOut = Depends(require_admin)):
 async def list_fingerspot_logs(
     limit: int = Query(100, ge=1, le=500),
     source: str = Query("all"),
-    user: UserOut = Depends(require_admin),
+    user: UserOut = Depends(require_admin_or_viewer),
 ):
     q_log: dict = {}
     if source == "gps":
@@ -7380,7 +7388,7 @@ async def list_fingerspot_logs(
 
 
 @api_router.get("/reports/lateness-monthly")
-async def lateness_monthly(bulan: str, user: UserOut = Depends(require_approver)):
+async def lateness_monthly(bulan: str, user: UserOut = Depends(require_admin_or_viewer)):
     """Monthly lateness ranking per unit (and top late employees) to spot attendance issues."""
     tahun, bl = _parse_bulan(bulan)
     emps = {e["id"]: e for e in await db.employees.find(
@@ -7423,7 +7431,7 @@ async def lateness_monthly(bulan: str, user: UserOut = Depends(require_approver)
 
 
 @api_router.get("/reports/lateness-monthly/export")
-async def lateness_export(bulan: str, user: UserOut = Depends(require_approver)):
+async def lateness_export(bulan: str, user: UserOut = Depends(require_admin_or_viewer)):
     rec = await lateness_monthly(bulan, user)
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -7936,7 +7944,7 @@ async def penilaian_recap(periode: Optional[str] = None, tahun: Optional[int] = 
                           triwulan: Optional[str] = None, user: UserOut = Depends(current_user)):
     """Rekap penilaian: Kabid SDM melihat seluruh pegawai; penilai hanya melihat bawahan langsung & tidak langsung yang ditetapkan."""
     proj = {"_id": 0, "id": 1, "nama": 1, "nip": 1, "unit": 1, "jabatan": 1}
-    if user.role == "kabid_sdm":
+    if user.role in ("kabid_sdm", "viewer"):
         emps = await db.employees.find({}, proj).sort("nama", 1).to_list(5000)
         scope = "all"
     elif user.employee_id:
@@ -8490,7 +8498,7 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
 async def gaji_pdf(gaji_id: str, user: UserOut = Depends(current_user)):
     g = await db.gaji.find_one({"id": gaji_id}, {"_id": 0})
     if not g: raise HTTPException(status_code=404, detail="Tidak ditemukan")
-    if user.role not in GAJI_ROLES and (g["pegawai_id"] != user.employee_id or g.get("status") != "approved"):
+    if user.role not in GAJI_VIEW_ROLES and (g["pegawai_id"] != user.employee_id or g.get("status") != "approved"):
         raise HTTPException(status_code=403, detail="Tidak berhak")
     emp = await db.employees.find_one({"id": g["pegawai_id"]}, {"_id": 0}) or {}
     inst = (await db.settings.find_one({"_id": "app"})) or {}
@@ -9024,7 +9032,7 @@ async def list_activity_logs(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     limit: int = Query(150, ge=1, le=500),
-    user: UserOut = Depends(require_superadmin),
+    user: UserOut = Depends(require_superadmin_or_viewer),
 ):
     flt: dict = {}
     if user_id and user_id != "all":
@@ -9062,7 +9070,7 @@ async def export_activity_logs(
     q: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
-    user: UserOut = Depends(require_superadmin),
+    user: UserOut = Depends(require_superadmin_or_viewer),
 ):
     flt: dict = {}
     if user_id and user_id != "all":
@@ -9245,7 +9253,8 @@ def _enrich_upa_group_for_user(g: dict, emp_map: dict, user: UserOut) -> dict:
     is_anggota = bool(emp_id and emp_id in a_ids)
     can_manage_group = is_mgr
     can_input_presensi = is_mgr or is_pembina
-    can_view_muasyirot = is_mgr or is_pembina
+    can_view_muasyirot = is_mgr or is_pembina or user.role == "viewer"
+    can_view_members = can_input_presensi or user.role == "viewer"
 
     def _brief(eid: str, include_jenjang: bool = False) -> dict:
         e = emp_map.get(eid) or {}
@@ -9260,10 +9269,10 @@ def _enrich_upa_group_for_user(g: dict, emp_map: dict, user: UserOut) -> dict:
             d["jenjang"] = _normalize_upa_jenjang(raw_aj.get(eid), group_jenjang)
         return d
 
-    anggota_out = [_brief(x, True) for x in a_ids] if can_input_presensi else ([_brief(emp_id, True)] if is_anggota else [])
+    anggota_out = [_brief(x, True) for x in a_ids] if can_view_members else ([_brief(emp_id, True)] if is_anggota else [])
     anggota_jenjang_out = (
         {eid: _normalize_upa_jenjang(val, group_jenjang) for eid, val in raw_aj.items() if eid in a_ids}
-        if can_input_presensi
+        if can_view_members
         else {}
     )
     return {
@@ -9274,14 +9283,14 @@ def _enrich_upa_group_for_user(g: dict, emp_map: dict, user: UserOut) -> dict:
         "aktif": bool(g.get("aktif", True)),
         "pembina_ids": p_ids,
         "pembina": [_brief(x) for x in p_ids],
-        "anggota_ids": a_ids if can_input_presensi else ([emp_id] if is_anggota else []),
+        "anggota_ids": a_ids if can_view_members else ([emp_id] if is_anggota else []),
         "anggota": anggota_out,
         "anggota_jenjang": anggota_jenjang_out,
         "jumlah_anggota": len(a_ids),
         "can_manage_group": can_manage_group,
         "can_input_presensi": can_input_presensi,
         "can_view_muasyirot": can_view_muasyirot,
-        "my_role": "pengelola" if is_mgr else ("pembina" if is_pembina else ("anggota" if is_anggota else "none")),
+        "my_role": "pengelola" if is_mgr else ("pembina" if is_pembina else ("viewer" if user.role == "viewer" else ("anggota" if is_anggota else "none"))),
         "created_at": g.get("created_at") or "",
         "updated_at": g.get("updated_at") or "",
     }
@@ -9290,7 +9299,7 @@ def _enrich_upa_group_for_user(g: dict, emp_map: dict, user: UserOut) -> dict:
 async def _load_visible_upa_groups(user: UserOut) -> tuple[list[dict], dict]:
     is_mgr = _is_upa_manager(user)
     emp_id = user.employee_id or ""
-    if is_mgr:
+    if is_mgr or user.role == "viewer":
         raw_groups = await db.upa_groups.find({}, {"_id": 0}).sort("kode_upa", 1).to_list(1000)
     elif emp_id:
         raw_groups = await db.upa_groups.find(
@@ -9317,7 +9326,7 @@ async def get_upa_context(user: UserOut = Depends(current_user)):
     groups, _ = await _load_visible_upa_groups(user)
     is_pembina = any(g.get("can_input_presensi") and not is_mgr for g in groups) or bool(user.is_upa_pembina)
     is_anggota = any(g.get("my_role") == "anggota" for g in groups) or bool(user.is_upa_anggota)
-    can_see_indikator = is_mgr or is_pembina
+    can_see_indikator = is_mgr or is_pembina or user.role == "viewer"
     indikator_by_jenjang = await _get_upa_indikator_by_jenjang() if can_see_indikator else {}
     indikator = indikator_by_jenjang.get("Muda", []) if can_see_indikator else []
     employees_list = []
@@ -9781,6 +9790,7 @@ app.include_router(api_router)
 app.include_router(create_dms_router(
     db,
     require_superadmin=require_superadmin,
+    require_superadmin_or_viewer=require_superadmin_or_viewer,
     get_current_user=current_user,
     check_emp_view_access=_check_emp_view_access,
 ))
