@@ -16,7 +16,7 @@ const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 const DEFAULT_PRESET_PENDAPATAN = [
   "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
   "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas",
-  "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
+  "Honor Ekskul", "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
   "Tunjangan Hari Raya",
 ].map((nama) => ({ nama, default_jumlah: 0 }));
 const DEFAULT_PRESET_POTONGAN = [
@@ -63,12 +63,30 @@ function Field({ label, children, required }) {
   );
 }
 
+const isEkskulItem = (nama) => /honor\s*ekskul|honor\s*ekstrakurikuler/i.test(nama || "");
+
 function ComponentSection({ title, items, setItems, presets, testPrefix, colorClass }) {
   const [pick, setPick] = useState("");
+  const mergedPresets = (() => {
+    const names = new Set((presets || []).map((p) => (typeof p === "string" ? p : p.nama).toLowerCase()));
+    const out = [...(presets || [])];
+    if (!names.has("honor ekskul")) {
+      out.push({ nama: "Honor Ekskul", default_jumlah: 0 });
+    }
+    return out;
+  })();
 
   const add = (presetOrName = "") => {
     if (presetOrName && typeof presetOrName === "object") {
-      setItems([...items, { nama: presetOrName.nama || "", jumlah: parseFloat(presetOrName.default_jumlah) || 0 }]);
+      const nm = presetOrName.nama || "";
+      const def = parseFloat(presetOrName.default_jumlah) || 0;
+      if (isEkskulItem(nm)) {
+        setItems([...items, { nama: nm, qty: 1, tarif: def, jumlah: def }]);
+      } else {
+        setItems([...items, { nama: nm, jumlah: def }]);
+      }
+    } else if (isEkskulItem(presetOrName)) {
+      setItems([...items, { nama: presetOrName, qty: 1, tarif: 0, jumlah: 0 }]);
     } else {
       setItems([...items, { nama: presetOrName, jumlah: 0 }]);
     }
@@ -76,7 +94,22 @@ function ComponentSection({ title, items, setItems, presets, testPrefix, colorCl
   const remove = (i) => setItems(items.filter((_, idx) => idx !== i));
   const update = (i, k, v) => {
     const arr = [...items];
-    arr[i] = { ...arr[i], [k]: k === "jumlah" ? (parseFloat(v) || 0) : v };
+    const cur = { ...arr[i] };
+    if (k === "qty" || k === "tarif") {
+      cur[k] = parseFloat(v) || 0;
+      const q = parseFloat(cur.qty) || 0;
+      const t = parseFloat(cur.tarif) || 0;
+      cur.jumlah = Math.round(q * t);
+    } else if (k === "jumlah") {
+      cur.jumlah = parseFloat(v) || 0;
+    } else {
+      cur[k] = v;
+      if (k === "nama" && isEkskulItem(v) && cur.qty === undefined) {
+        cur.qty = 1;
+        cur.tarif = parseFloat(cur.jumlah) || 0;
+      }
+    }
+    arr[i] = cur;
     setItems(arr);
   };
 
@@ -88,7 +121,7 @@ function ComponentSection({ title, items, setItems, presets, testPrefix, colorCl
         <p className={`text-[10px] font-mono tracking-[0.2em] uppercase ${colorClass}`}>{title}</p>
         <div className="flex items-center gap-2">
           <Select value={pick} onValueChange={(v) => {
-            const found = presets.find((p) => (typeof p === "string" ? p : p.nama) === v);
+            const found = mergedPresets.find((p) => (typeof p === "string" ? p : p.nama) === v);
             add(found || v);
             setPick("");
           }}>
@@ -96,7 +129,7 @@ function ComponentSection({ title, items, setItems, presets, testPrefix, colorCl
               <SelectValue placeholder="Pilih dari preset..." />
             </SelectTrigger>
             <SelectContent>
-              {presets.map((p) => {
+              {mergedPresets.map((p) => {
                 const name = typeof p === "string" ? p : p.nama;
                 const defAmt = typeof p === "object" ? (parseFloat(p.default_jumlah) || 0) : 0;
                 return (
@@ -126,35 +159,76 @@ function ComponentSection({ title, items, setItems, presets, testPrefix, colorCl
         </p>
       ) : (
         <div className="space-y-2">
-          {items.map((it, i) => (
-            <div key={i} className="grid grid-cols-12 gap-2 items-center" data-testid={`${testPrefix}-row-${i}`}>
-              <Input
-                placeholder="Nama komponen"
-                value={it.nama}
-                onChange={e => update(i, "nama", e.target.value)}
-                className="col-span-7 rounded-sm h-9"
-                data-testid={`${testPrefix}-nama-${i}`}
-              />
-              <Input
-                type="number"
-                placeholder="0"
-                value={it.jumlah}
-                onChange={e => update(i, "jumlah", e.target.value)}
-                className="col-span-4 rounded-sm h-9 font-mono text-right"
-                data-testid={`${testPrefix}-jumlah-${i}`}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => remove(i)}
-                className="col-span-1 rounded-sm h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50"
-                data-testid={`${testPrefix}-remove-${i}`}
-              >
-                <Trash size={14} weight="bold" />
-              </Button>
-            </div>
-          ))}
+          {items.map((it, i) => {
+            const ekskulMode = testPrefix === "pendapatan" && isEkskulItem(it.nama);
+            const qtyVal = it.qty ?? (ekskulMode ? 1 : 0);
+            const tarifVal = it.tarif ?? (ekskulMode ? (parseFloat(it.jumlah) || 0) : 0);
+            return ekskulMode ? (
+              <div key={i} className="p-2.5 rounded-sm border border-emerald-200 bg-emerald-50/30 space-y-2" data-testid={`${testPrefix}-row-${i}`}>
+                <div className="grid grid-cols-12 gap-2 items-center">
+                  <Input
+                    placeholder="Nama komponen"
+                    value={it.nama}
+                    onChange={e => update(i, "nama", e.target.value)}
+                    className="col-span-7 rounded-sm h-9 bg-white"
+                    data-testid={`${testPrefix}-nama-${i}`}
+                  />
+                  <Input
+                    readOnly
+                    value={`Rp ${rupiah(it.jumlah)}`}
+                    className="col-span-4 rounded-sm h-9 font-mono text-right bg-slate-50 font-semibold text-[#047857]"
+                    data-testid={`${testPrefix}-jumlah-${i}`}
+                  />
+                  <Button type="button" variant="ghost" size="icon" onClick={() => remove(i)} className="col-span-1 h-9 w-9 text-slate-400 hover:text-[#DC2626]"><Trash size={14} weight="bold" /></Button>
+                </div>
+                <div className="grid grid-cols-12 gap-2 items-center text-xs">
+                  <div className="col-span-5">
+                    <span className="text-[10px] font-mono uppercase text-slate-500 block mb-0.5">Jml Kehadiran Ekskul</span>
+                    <Input
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={qtyVal}
+                      onChange={e => update(i, "qty", e.target.value)}
+                      className="rounded-sm h-8 font-mono bg-white"
+                      data-testid={`${testPrefix}-ekskul-qty-${i}`}
+                    />
+                  </div>
+                  <div className="col-span-1 text-center font-mono text-slate-400 pt-4">×</div>
+                  <div className="col-span-6">
+                    <span className="text-[10px] font-mono uppercase text-slate-500 block mb-0.5">Honor / Kehadiran (Rp)</span>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={tarifVal}
+                      onChange={e => update(i, "tarif", e.target.value)}
+                      className="rounded-sm h-8 font-mono text-right bg-white"
+                      data-testid={`${testPrefix}-ekskul-tarif-${i}`}
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div key={i} className="grid grid-cols-12 gap-2 items-center" data-testid={`${testPrefix}-row-${i}`}>
+                <Input
+                  placeholder="Nama komponen"
+                  value={it.nama}
+                  onChange={e => update(i, "nama", e.target.value)}
+                  className="col-span-7 rounded-sm h-9"
+                  data-testid={`${testPrefix}-nama-${i}`}
+                />
+                <Input
+                  type="number"
+                  placeholder="0"
+                  value={it.jumlah}
+                  onChange={e => update(i, "jumlah", e.target.value)}
+                  className="col-span-4 rounded-sm h-9 font-mono text-right"
+                  data-testid={`${testPrefix}-jumlah-${i}`}
+                />
+                <Button type="button" variant="ghost" size="icon" onClick={() => remove(i)} data-testid={`${testPrefix}-remove-${i}`} className="col-span-1 h-9 w-9 text-slate-400 hover:text-[#DC2626]"><Trash size={14} weight="bold" /></Button>
+              </div>
+            );
+          })}
           <div className="flex justify-between pt-2 border-t border-slate-100 text-xs">
             <span className="font-mono tracking-wider uppercase text-slate-500">Subtotal</span>
             <span className="font-mono tabular font-semibold">Rp {rupiah(total)}</span>
@@ -203,7 +277,7 @@ export default function GajiForm() {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
   const num = (k, v) => set(k, parseFloat(v) || 0);
 
-  const [info, setInfo] = useState({ label_pokok: "Gaji Pokok", hari_hadir: 0, hari_presensi: 0, jam_mengajar: 0, manual: false, prefill_source: "none", prev_periode: "", periode_awal: "", periode_akhir: "" });
+  const [info, setInfo] = useState({ label_pokok: "Gaji/Tunjangan Pokok", hari_hadir: 0, hari_presensi: 0, jam_mengajar: 0, manual: false, prefill_source: "none", prev_periode: "", periode_awal: "", periode_akhir: "" });
   const lastPrefillKey = useRef("");
   const isBulanan = (form.jenis || "bulanan") === "bulanan";
   useEffect(() => {
@@ -380,7 +454,7 @@ export default function GajiForm() {
               {isTM ? (
                 <Field label={`Tarif Tatap Muka / Jam (× ${effJam} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
               ) : (
-                <Field label={isBulanan ? (info.label_pokok || "Gaji Pokok") : (form.jenis === "thr" ? "Nominal THR Pokok" : "Nominal Bonus Pokok")}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
+                <Field label={isBulanan ? (info.label_pokok || "Gaji/Tunjangan Pokok") : (form.jenis === "thr" ? "Nominal THR Pokok" : "Nominal Bonus Pokok")}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
               )}
               <Field label="Total Tunjangan Tetap (otomatis)"><Input data-testid="input-tunjangan-tetap" readOnly value={`Rp ${rupiah(tetapBreakdownTotal)}`} className="rounded-sm font-mono bg-slate-50" /></Field>
             </div>
@@ -491,7 +565,7 @@ export default function GajiForm() {
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Ringkasan Real-time</p>
           <div className="space-y-3">
             <div className="flex justify-between text-sm">
-              <span className="text-slate-600">{info.label_pokok || "Gaji Pokok"}</span>
+              <span className="text-slate-600">{info.label_pokok || "Gaji/Tunjangan Pokok"}</span>
               <span className="font-mono tabular text-slate-900" data-testid="pokok-preview">Rp {rupiah(pokokEff)}</span>
             </div>
             <div className="flex justify-between text-sm">

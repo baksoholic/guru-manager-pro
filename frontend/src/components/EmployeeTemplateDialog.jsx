@@ -66,7 +66,7 @@ function DynamicList({ items, setItems, presets, testPrefix, color }) {
 
 export default function EmployeeTemplateDialog({ empId, empName, status, onDone }) {
   const isTM = /PTTY/i.test(status || "");
-  const labelPokok = /PKWT|FREELANCE/i.test(status || "") ? "Tunjangan Pokok" : "Gaji Pokok";
+  const labelPokok = /PKWT|FREELANCE/i.test(status || "") ? "Tunjangan Pokok" : "Gaji/Tunjangan Pokok";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [presets, setPresets] = useState({ insentif: DEFAULT_PRESET_PENDAPATAN, potongan: DEFAULT_PRESET_POTONGAN });

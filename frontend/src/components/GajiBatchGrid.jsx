@@ -457,7 +457,7 @@ export default function GajiBatchGrid({ onSaved }) {
                     Data Pegawai
                   </th>
                   <th colSpan={showTetapCols ? 5 : 1} className="bg-emerald-50 text-[#047857] px-2 py-1.5 text-center border-r border-slate-300">
-                    Gaji Pokok &amp; Tunjangan Tetap
+                    Gaji/Tunjangan Pokok &amp; Tunjangan Tetap
                   </th>
                   {showPresensiCols && (
                     <th colSpan={4} className="bg-sky-50 text-[#0284c7] px-2 py-1.5 text-center border-r border-slate-300">
@@ -486,7 +486,7 @@ export default function GajiBatchGrid({ onSaved }) {
                     Pegawai (Unit / Status)
                   </th>
                   <th className="px-2 py-2 text-center border-r border-slate-300 min-w-[96px]">Status</th>
-                  <th className="px-2 py-2 text-right border-r border-slate-200 min-w-[125px] bg-emerald-50/40">Gaji Pokok</th>
+                  <th className="px-2 py-2 text-right border-r border-slate-200 min-w-[125px] bg-emerald-50/40">Gaji/Tunjangan Pokok</th>
                   {showTetapCols && (
                     <>
                       <th className="px-2 py-2 text-right border-r border-slate-200 min-w-[115px] bg-emerald-50/40">Tunj. Jabatan</th>

@@ -536,6 +536,8 @@ class GajiTemplate(BaseModel):
 class KomponenGaji(BaseModel):
     nama: str
     jumlah: float = 0
+    qty: Optional[float] = None
+    tarif: Optional[float] = None
 
 
 class GajiBase(BaseModel):
@@ -827,7 +829,7 @@ async def logout(request: Request, response: Response):
 
 def _sanitize_user(u: dict) -> dict:
     res = dict(u or {})
-    for k in ("_id", "password_hash", "totp_secret", "totp_pending_secret", "totp_backup_codes", "email_verification_code", "email_verification_expires"):
+    for k in ("_id", "password_hash", "totp_secret", "totp_pending_secret", "totp_backup_codes", "email_verification_code", "email_verification_expires", "reset_password_code", "reset_password_expires", "reset_password_attempts", "_challenge_remember_me"):
         res.pop(k, None)
     res.setdefault("email_verified", False)
     res.setdefault("totp_enabled", False)
@@ -836,14 +838,15 @@ def _sanitize_user(u: dict) -> dict:
     return res
 
 
-async def _issue_login_session(u: dict, request: Request, response: Response) -> dict:
+async def _issue_login_session(u: dict, request: Request, response: Response, remember_me: bool = False) -> dict:
     now = datetime.now(timezone.utc)
     token = secrets.token_urlsafe(32)
+    ttl_days = 30 if remember_me else 7
     await db.user_sessions.insert_one({
         "user_id": u["user_id"], "session_token": token,
-        "expires_at": (now + timedelta(days=7)).isoformat(), "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(days=ttl_days)).isoformat(), "created_at": now.isoformat(),
     })
-    response.set_cookie(key="session_token", value=token, max_age=7 * 24 * 3600,
+    response.set_cookie(key="session_token", value=token, max_age=ttl_days * 24 * 3600,
                         httponly=True, secure=is_request_secure(request), samesite="lax", path="/")
     await _record_activity_log(
         user_doc=u,
@@ -882,12 +885,13 @@ async def _send_verification_otp(user_doc: dict) -> str:
     return code
 
 
-async def _create_auth_challenge(user_id: str, kind: str) -> str:
+async def _create_auth_challenge(user_id: str, kind: str, remember_me: bool = False) -> str:
     ctok = secrets.token_urlsafe(32)
     await db.auth_challenges.insert_one({
         "token": ctok,
         "user_id": user_id,
         "kind": kind,
+        "remember_me": bool(remember_me),
         "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
@@ -907,6 +911,7 @@ async def _pop_valid_challenge(ctok: str, expected_kind: str) -> dict:
     u = await db.users.find_one({"user_id": ch["user_id"]}, {"_id": 0})
     if not u:
         raise HTTPException(status_code=401, detail="Pengguna tidak ditemukan")
+    u["_challenge_remember_me"] = bool(ch.get("remember_me"))
     return u
 
 
@@ -981,6 +986,7 @@ async def google_login(body: dict, request: Request, response: Response):
 async def password_login(body: dict, request: Request, response: Response):
     email = (body.get("email") or "").strip().lower()
     password = body.get("password") or ""
+    remember_me = bool(body.get("remember_me", False))
     ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
     ident = f"{ip}:{email}"
     now = datetime.now(timezone.utc)
@@ -1003,7 +1009,7 @@ async def password_login(body: dict, request: Request, response: Response):
         if not await _email_configured():
             raise HTTPException(status_code=400, detail="Verifikasi email diperlukan pada login pertama, tetapi SMTP belum dikonfigurasi oleh Admin.")
         await _send_verification_otp(u)
-        ctok = await _create_auth_challenge(u["user_id"], "verify_email")
+        ctok = await _create_auth_challenge(u["user_id"], "verify_email", remember_me=remember_me)
         return {
             "challenge": "email_verification",
             "requires_email_verification": True,
@@ -1013,7 +1019,7 @@ async def password_login(body: dict, request: Request, response: Response):
         }
 
     if u.get("must_change_password"):
-        ctok = await _create_auth_challenge(u["user_id"], "change_password")
+        ctok = await _create_auth_challenge(u["user_id"], "change_password", remember_me=remember_me)
         return {
             "challenge": "change_password",
             "requires_password_change": True,
@@ -1023,10 +1029,121 @@ async def password_login(body: dict, request: Request, response: Response):
         }
 
     if u.get("totp_enabled") and u.get("totp_secret"):
-        ctok = await _create_auth_challenge(u["user_id"], "2fa")
+        ctok = await _create_auth_challenge(u["user_id"], "2fa", remember_me=remember_me)
         return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok, "email": u["email"]}
 
-    return await _issue_login_session(u, request, response)
+    return await _issue_login_session(u, request, response, remember_me=remember_me)
+
+
+@api_router.post("/auth/forgot-password")
+async def forgot_password(body: dict, request: Request):
+    email = (body.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="Masukkan alamat email yang valid")
+    if not await _email_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="Layanan email SMTP belum dikonfigurasi. Silakan hubungi Admin / Kabid SDM untuk reset kata sandi.",
+        )
+
+    ip = _client_ip(request)
+    ident = f"forgot:{ip}:{email}"
+    now = datetime.now(timezone.utc)
+    att = await db.login_attempts.find_one({"identifier": ident}, {"_id": 0})
+    if att and att.get("count", 0) >= 5 and att.get("locked_until") and datetime.fromisoformat(att["locked_until"]) > now:
+        raise HTTPException(status_code=429, detail="Terlalu banyak permintaan reset kata sandi. Coba lagi 15 menit lagi.")
+    await db.login_attempts.update_one(
+        {"identifier": ident},
+        {"$set": {
+            "count": (att or {}).get("count", 0) + 1,
+            "locked_until": (now + timedelta(minutes=15)).isoformat() if ((att or {}).get("count", 0) + 1) >= 5 else "",
+        }},
+        upsert=True,
+    )
+
+    u = await db.users.find_one({"email": email}, {"_id": 0})
+    if u:
+        code = f"{secrets.randbelow(900000) + 100000:06d}"
+        expires = (now + timedelta(minutes=15)).isoformat()
+        await db.users.update_one(
+            {"user_id": u["user_id"]},
+            {"$set": {
+                "reset_password_code": code,
+                "reset_password_expires": expires,
+                "reset_password_attempts": 0,
+            }},
+        )
+        inst = await db.settings.find_one({"_id": "app"}) or {}
+        inst_name = inst.get("institution_name") or EMAIL_FROM_NAME
+        html = f'''<table role="presentation" width="100%" style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#F4F4F5">
+<tr><td style="padding:24px"><table role="presentation" width="100%" style="background:#fff;border:1px solid #E4E4E7">
+<tr><td style="padding:24px;border-bottom:2px solid #047857"><p style="margin:0;font-size:11px;letter-spacing:2px;color:#64748B;text-transform:uppercase">Reset Kata Sandi</p><h1 style="margin:4px 0 0;font-size:20px;color:#0F172A">{escape(inst_name)}</h1></td></tr>
+<tr><td style="padding:24px;color:#334155;line-height:1.7">
+  <p style="margin:0 0 12px">Halo <strong>{escape(u.get("name") or u["email"])}</strong>,</p>
+  <p style="margin:0 0 16px">Kami menerima permintaan untuk mengatur ulang kata sandi akun HRMS Anda. Masukkan kode OTP berikut (berlaku 15 menit):</p>
+  <div style="background:#ECFDF5;border:1px solid #A7F3D0;padding:16px;text-align:center;font-size:28px;font-weight:800;letter-spacing:6px;color:#047857;font-family:monospace">{code}</div>
+  <p style="margin:16px 0 0;font-size:12px;color:#64748B">Abaikan email ini jika Anda tidak meminta pengaturan ulang kata sandi.</p>
+</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">Email otomatis dari {escape(inst_name)}.</td></tr>
+</table></td></tr></table>'''
+        await send_email(to=u["email"], subject=f"Kode Reset Kata Sandi — {inst_name}", html=html)
+
+    return {
+        "ok": True,
+        "message": f"Jika email {email} terdaftar, kode OTP 6 digit untuk reset kata sandi telah dikirimkan.",
+    }
+
+
+@api_router.post("/auth/reset-password")
+async def reset_password_with_otp(body: dict, request: Request):
+    email = (body.get("email") or "").strip().lower()
+    code = re.sub(r"\s+", "", str(body.get("code") or ""))
+    new_pwd = (body.get("new_password") or "").strip()
+    confirm_pwd = body.get("confirm_password")
+    if not email or not code:
+        raise HTTPException(status_code=400, detail="Email dan kode OTP wajib diisi")
+    if len(new_pwd) < 6:
+        raise HTTPException(status_code=400, detail="Kata sandi baru minimal 6 karakter")
+    if confirm_pwd is not None and str(confirm_pwd).strip() != new_pwd:
+        raise HTTPException(status_code=400, detail="Konfirmasi kata sandi tidak cocok")
+
+    u = await db.users.find_one({"email": email}, {"_id": 0})
+    if not u or not u.get("reset_password_code") or not u.get("reset_password_expires"):
+        raise HTTPException(status_code=400, detail="Kode reset tidak valid atau belum diminta")
+    if int(u.get("reset_password_attempts") or 0) >= 5:
+        raise HTTPException(status_code=429, detail="Terlalu banyak percobaan kode salah. Minta kode OTP baru.")
+    exp = datetime.fromisoformat(u["reset_password_expires"])
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Kode OTP reset sudah kedaluwarsa. Silakan minta kode baru.")
+    if not hmac.compare_digest(str(u["reset_password_code"]), code):
+        await db.users.update_one({"user_id": u["user_id"]}, {"$inc": {"reset_password_attempts": 1}})
+        raise HTTPException(status_code=400, detail="Kode OTP reset kata sandi salah")
+
+    pwd_hash = bcrypt.hashpw(new_pwd.encode(), bcrypt.gensalt()).decode()
+    await db.users.update_one(
+        {"user_id": u["user_id"]},
+        {"$set": {
+            "password_hash": pwd_hash,
+            "must_change_password": False,
+            "reset_password_code": "",
+            "reset_password_expires": "",
+            "reset_password_attempts": 0,
+            "password_changed_at": datetime.now(timezone.utc).isoformat(),
+        }},
+    )
+    await db.user_sessions.delete_many({"user_id": u["user_id"]})
+    await _record_activity_log(
+        user_doc=u,
+        category="auth",
+        method="POST",
+        path="/api/auth/reset-password",
+        summary=f"Reset kata sandi via Lupa Kata Sandi ({email})",
+        status_code=200,
+        ip=_client_ip(request),
+    )
+    return {"ok": True, "message": "Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru Anda."}
 
 
 @api_router.post("/auth/login/verify-email")
@@ -1048,7 +1165,7 @@ async def verify_login_email(body: dict, request: Request, response: Response):
     u["email_verified"] = True
     u["must_verify_email"] = False
     if u.get("must_change_password"):
-        ctok_pwd = await _create_auth_challenge(u["user_id"], "change_password")
+        ctok_pwd = await _create_auth_challenge(u["user_id"], "change_password", remember_me=bool(u.get("_challenge_remember_me")))
         return {
             "challenge": "change_password",
             "requires_password_change": True,
@@ -1057,9 +1174,9 @@ async def verify_login_email(body: dict, request: Request, response: Response):
             "message": "Email terverifikasi! Sekarang buat kata sandi baru Anda (wajib).",
         }
     if u.get("totp_enabled") and u.get("totp_secret"):
-        ctok2 = await _create_auth_challenge(u["user_id"], "2fa")
+        ctok2 = await _create_auth_challenge(u["user_id"], "2fa", remember_me=bool(u.get("_challenge_remember_me")))
         return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok2, "email": u["email"]}
-    return await _issue_login_session(u, request, response)
+    return await _issue_login_session(u, request, response, remember_me=bool(u.get("_challenge_remember_me")))
 
 
 @api_router.post("/auth/login/change-password")
@@ -1087,9 +1204,9 @@ async def forced_change_password(body: dict, request: Request, response: Respons
     )
     u["must_change_password"] = False
     if u.get("totp_enabled") and u.get("totp_secret"):
-        ctok2 = await _create_auth_challenge(u["user_id"], "2fa")
+        ctok2 = await _create_auth_challenge(u["user_id"], "2fa", remember_me=bool(u.get("_challenge_remember_me")))
         return {"challenge": "2fa", "requires_2fa": True, "challenge_token": ctok2, "email": u["email"]}
-    return await _issue_login_session(u, request, response)
+    return await _issue_login_session(u, request, response, remember_me=bool(u.get("_challenge_remember_me")))
 
 
 @api_router.post("/auth/change-password")
@@ -1145,7 +1262,7 @@ async def verify_login_2fa(body: dict, request: Request, response: Response):
     await db.auth_challenges.delete_one({"token": ctok})
     if used_backup:
         await db.users.update_one({"user_id": u["user_id"]}, {"$pull": {"totp_backup_codes": used_backup}})
-    return await _issue_login_session(u, request, response)
+    return await _issue_login_session(u, request, response, remember_me=bool(u.get("_challenge_remember_me")))
 
 
 @api_router.get("/auth/security")
@@ -2243,7 +2360,7 @@ DEFAULT_GAJI_PRESET_INSENTIF = [
     for n in [
         "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
         "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas",
-        "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
+        "Honor Ekskul", "Honor Ekstrakurikuler", "Honor Lembur", "Insentif Kinerja",
         "Tunjangan Hari Raya",
     ]
 ]
@@ -2319,7 +2436,7 @@ def _status_code(status: str) -> str:
 
 def _label_pokok(status: str) -> str:
     c = _status_code(status)
-    return TATAP_MUKA if c == "PTTY" else ("Tunjangan Pokok" if c in ("PKWT", "Freelance") else "Gaji Pokok")
+    return TATAP_MUKA if c == "PTTY" else ("Tunjangan Pokok" if c in ("PKWT", "Freelance") else "Gaji/Tunjangan Pokok")
 
 
 def _normalize_aspek_map(umum_raw, khusus_raw) -> tuple[list[str], dict[str, list[str]]]:
@@ -3798,11 +3915,14 @@ async def _send_slip_email(emp: dict, gaji: dict, to_email: Optional[str] = None
     if gaji.get("periode_awal") and gaji.get("periode_akhir"):
         p_range = f" <span style='color:#64748B;font-size:13px'>({escape(gaji['periode_awal'])} s/d {escape(gaji['periode_akhir'])})</span>"
     subject = f"{slip_title} {periode_txt} — {inst_name}"
-    rows_pendapatan = f'<tr><td style="padding:6px 0;color:#64748B">{escape(gaji.get("label_pokok") or "Gaji Pokok")}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(gaji.get("gaji_pokok",0))}</td></tr>'
+    rows_pendapatan = f'<tr><td style="padding:6px 0;color:#64748B">{escape(gaji.get("label_pokok") or "Gaji/Tunjangan Pokok")}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(gaji.get("gaji_pokok",0))}</td></tr>'
     for label, val in _tetap_breakdown_rows(gaji):
         rows_pendapatan += f'<tr><td style="padding:6px 0;color:#64748B">{escape(label)}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(val)}</td></tr>'
     for k in (gaji.get("pendapatan_lain") or []):
-        rows_pendapatan += f'<tr><td style="padding:6px 0;color:#64748B">{escape(str(k.get("nama","")))}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(k.get("jumlah",0))}</td></tr>'
+        k_nama = str(k.get("nama", ""))
+        if k.get("qty") and k.get("tarif"):
+            k_nama = f"{k_nama} ({int(k['qty']) if float(k['qty']).is_integer() else k['qty']} × {_rupiah(k['tarif'])})"
+        rows_pendapatan += f'<tr><td style="padding:6px 0;color:#64748B">{escape(k_nama)}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(k.get("jumlah",0))}</td></tr>'
     rows_potongan = ""
     for k in (gaji.get("potongan") or []):
         rows_potongan += f'<tr><td style="padding:6px 0;color:#64748B">{escape(str(k.get("nama","")))}</td><td style="padding:6px 0;text-align:right;color:#DC2626">− {_rupiah(k.get("jumlah",0))}</td></tr>'
@@ -3816,7 +3936,7 @@ async def _send_slip_email(emp: dict, gaji: dict, to_email: Optional[str] = None
       <h1 style="margin:4px 0 0;font-size:24px;color:#0F172A">{escape(periode_txt)}</h1>
     </td></tr>
     <tr><td style="padding:24px">
-      <p style="margin:0 0 8px;color:#0F172A">Halo <strong>{escape(emp.get('nama',''))}</strong>,</p>
+      <p style="margin:0 0 8px;color:#0F172A">Assalamu'alaikum <strong>{escape(emp.get('nama',''))}</strong>,</p>
       <p style="margin:0 0 20px;color:#334155;line-height:1.6">Berikut rincian {escape(slip_title.lower())} Anda untuk periode <strong>{escape(periode_txt)}</strong>{p_range}:</p>
       <p style="margin:16px 0 6px;font-size:11px;letter-spacing:2px;color:#047857;text-transform:uppercase;border-bottom:1px solid #047857;padding-bottom:4px">Pendapatan</p>
       <table role="presentation" width="100%" style="border-collapse:collapse">{rows_pendapatan}
@@ -3832,7 +3952,9 @@ async def _send_slip_email(emp: dict, gaji: dict, to_email: Optional[str] = None
           <p style="margin:4px 0 0;font-size:28px;font-weight:800">{_rupiah(gaji['gaji_bersih'])}</p>
         </td></tr>
       </table>
-      <p style="margin:24px 0 0;color:#64748B;font-size:13px;line-height:1.6">Buka akun Anda pada aplikasi {escape(inst_name)} untuk melihat rincian lengkap.</p>
+      <p style="margin:24px 0 12px;color:#64748B;font-size:13px;line-height:1.6">Buka akun Anda pada aplikasi {escape(inst_name)} untuk melihat rincian lengkap:</p>
+      <p style="margin:0 0 8px"><a href="https://hrms.thi.web.id" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#047857;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:10px 18px;border-radius:4px">Buka Aplikasi HRMS (hrms.thi.web.id)</a></p>
+      <p style="margin:6px 0 0;font-size:12px;color:#64748B">Atau akses langsung: <a href="https://hrms.thi.web.id" style="color:#047857">https://hrms.thi.web.id</a></p>
     </td></tr>
     <tr><td style="padding:16px 24px;border-top:1px solid #E4E4E7;font-size:12px;color:#94A3B8">
       Email otomatis dari {escape(inst_name)}. Kami tidak pernah meminta password atau data kartu melalui email.
@@ -8253,11 +8375,14 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
     col_widths = [57 * mm, half_w - 57 * mm]
 
     # Pendapatan table (left column)
-    rows = [["Pendapatan", "Jumlah"], [gaji.get("label_pokok") or "Gaji Pokok", f"Rp {int(gaji.get('gaji_pokok',0)):,}".replace(",", ".")]]
+    rows = [["Pendapatan", "Jumlah"], [gaji.get("label_pokok") or "Gaji/Tunjangan Pokok", f"Rp {int(gaji.get('gaji_pokok',0)):,}".replace(",", ".")]]
     for label, val in _tetap_breakdown_rows(gaji):
         rows.append([label, f"Rp {int(val):,}".replace(",", ".")])
     for k in (gaji.get("pendapatan_lain") or []):
-        rows.append([k.get("nama", ""), f"Rp {int(k.get('jumlah',0)):,}".replace(",", ".")])
+        k_nama = k.get("nama", "")
+        if k.get("qty") and k.get("tarif"):
+            k_nama = f"{k_nama} ({int(k['qty']) if float(k['qty']).is_integer() else k['qty']}x)"
+        rows.append([k_nama, f"Rp {int(k.get('jumlah',0)):,}".replace(",", ".")])
     rows.append(["TOTAL PENDAPATAN", f"Rp {int(gaji['total_pendapatan']):,}".replace(",", ".")])
     t = Table(rows, colWidths=col_widths)
     t.setStyle(TableStyle([
