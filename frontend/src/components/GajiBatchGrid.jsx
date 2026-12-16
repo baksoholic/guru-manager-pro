@@ -406,7 +406,7 @@ export default function GajiBatchGrid({ onSaved }) {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Semua Unit</SelectItem>
-                {units.map(u => (
+                {(units || []).filter(Boolean).map(u => (
                   <SelectItem key={u} value={u}>{u}</SelectItem>
                 ))}
               </SelectContent>
@@ -502,7 +502,7 @@ export default function GajiBatchGrid({ onSaved }) {
             </label>
             <label className="inline-flex items-center gap-1 cursor-pointer">
               <input type="checkbox" checked={showInsentifCols} onChange={e => setShowInsentifCols(e.target.checked)} className="rounded border-slate-300 text-[#047857]" />
-              Insentif ({insCols.length})
+              Insentif ({INSENTIF_SLOTS.length})
             </label>
             <label className="inline-flex items-center gap-1 cursor-pointer">
               <input type="checkbox" checked={showPotonganCols} onChange={e => setShowPotonganCols(e.target.checked)} className="rounded border-slate-300 text-[#047857]" />
