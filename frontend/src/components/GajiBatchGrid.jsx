@@ -11,6 +11,28 @@ import { toast } from "sonner";
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 
+const INSENTIF_SLOTS = [0, 1, 2, 3, 4, 5];
+const isEkskulName = (nama) => /honor\s*ekskul|honor\s*ekstrakurikuler/i.test(nama || "");
+
+const normalizeInsentifSlots = (rawRow) => {
+  const srcList = Array.isArray(rawRow.pendapatan_lain) ? rawRow.pendapatan_lain : [];
+  const slots = INSENTIF_SLOTS.map((idx) => {
+    const it = srcList[idx];
+    if (!it || !it.nama) return { nama: "", jumlah: 0 };
+    const slot = { nama: String(it.nama), jumlah: Number(it.jumlah || 0) };
+    if (it.qty !== undefined && it.tarif !== undefined) {
+      slot.qty = Number(it.qty || 0);
+      slot.tarif = Number(it.tarif || 0);
+    } else if (isEkskulName(slot.nama)) {
+      slot.qty = 1;
+      slot.tarif = slot.jumlah;
+    }
+    return slot;
+  });
+  const extra = srcList.slice(INSENTIF_SLOTS.length);
+  return { ...rawRow, insentif_slots: slots, extra_pendapatan: extra };
+};
+
 const recomputeRowTotals = (row) => {
   const jab = Number(row.tunjangan_jabatan || 0);
   const kes = Number(row.tunjangan_kesehatan || 0);
@@ -25,7 +47,13 @@ const recomputeRowTotals = (row) => {
 
   const pokok = row.is_tatap_muka ? Math.round(jam * tj) : Number(row.gaji_pokok || 0);
   const transTotal = th > 0 && hari > 0 ? Math.round(hari * th) : 0;
-  const insTotal = Object.values(row.pendapatan_map || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+  const slotsTotal = Array.isArray(row.insentif_slots)
+    ? row.insentif_slots.reduce((s, it) => s + (it?.nama ? Number(it.jumlah || 0) : 0), 0)
+    : Object.values(row.pendapatan_map || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+  const extraTotal = Array.isArray(row.extra_pendapatan)
+    ? row.extra_pendapatan.reduce((s, it) => s + (Number(it?.jumlah) || 0), 0)
+    : 0;
+  const insTotal = slotsTotal + extraTotal;
   const potTotal = Object.values(row.potongan_map || {}).reduce((s, v) => s + (Number(v) || 0), 0);
   const totPend = pokok + tetap + transTotal + insTotal;
   const bersih = totPend - potTotal;
@@ -52,7 +80,7 @@ export default function GajiBatchGrid({ onSaved }) {
 
   const [periode, setPeriode] = useState(null);
   const [units, setUnits] = useState([]);
-  const [insCols, setInsCols] = useState([]);
+  const [insentifPresets, setInsentifPresets] = useState([]);
   const [potCols, setPotCols] = useState([]);
   const [rows, setRows] = useState([]);
   const [dirtyIds, setDirtyIds] = useState(new Set());
@@ -72,9 +100,9 @@ export default function GajiBatchGrid({ onSaved }) {
       const { data } = await api.get("/gaji/grid", { params });
       setPeriode(data.periode || null);
       setUnits(data.units || []);
-      setInsCols(data.insentif_columns || []);
+      setInsentifPresets(data.insentif_presets || []);
       setPotCols(data.potongan_columns || []);
-      setRows((data.rows || []).map(recomputeRowTotals));
+      setRows((data.rows || []).map((r) => recomputeRowTotals(normalizeInsentifSlots(r))));
       setDirtyIds(new Set());
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal memuat tabel input gaji");
@@ -157,6 +185,52 @@ export default function GajiBatchGrid({ onSaved }) {
     markDirty(pid);
   };
 
+  const updateInsentifSlotPreset = (pid, slotIdx, presetName) => {
+    setRows(prev =>
+      prev.map(r => {
+        if (r.pegawai_id !== pid || r.status === "approved") return r;
+        const nextSlots = [...(r.insentif_slots || INSENTIF_SLOTS.map(() => ({ nama: "", jumlah: 0 })))];
+        if (!presetName) {
+          nextSlots[slotIdx] = { nama: "", jumlah: 0 };
+        } else {
+          const found = insentifPresets.find(p => p.nama === presetName);
+          const defAmt = Number(found?.default_jumlah || 0);
+          if (isEkskulName(presetName)) {
+            const qty = found?.qty !== undefined ? Number(found.qty || 0) : 1;
+            const tarif = found?.tarif !== undefined ? Number(found.tarif || 0) : defAmt;
+            nextSlots[slotIdx] = { nama: presetName, qty, tarif, jumlah: Math.round(qty * tarif) };
+          } else {
+            nextSlots[slotIdx] = { nama: presetName, jumlah: defAmt };
+          }
+        }
+        return recomputeRowTotals({ ...r, insentif_slots: nextSlots });
+      })
+    );
+    markDirty(pid);
+  };
+
+  const updateInsentifSlotValue = (pid, slotIdx, field, rawVal) => {
+    const val = rawVal === "" ? 0 : parseFloat(rawVal) || 0;
+    setRows(prev =>
+      prev.map(r => {
+        if (r.pegawai_id !== pid || r.status === "approved") return r;
+        const nextSlots = [...(r.insentif_slots || INSENTIF_SLOTS.map(() => ({ nama: "", jumlah: 0 })))];
+        const cur = { ...(nextSlots[slotIdx] || { nama: "", jumlah: 0 }) };
+        if (field === "qty" || field === "tarif") {
+          cur[field] = val;
+          const q = Number(cur.qty || 0);
+          const t = Number(cur.tarif || 0);
+          cur.jumlah = Math.round(q * t);
+        } else {
+          cur.jumlah = val;
+        }
+        nextSlots[slotIdx] = cur;
+        return recomputeRowTotals({ ...r, insentif_slots: nextSlots });
+      })
+    );
+    markDirty(pid);
+  };
+
   // Excel-like keyboard navigation (Enter / ArrowUp / ArrowDown across rows in same column)
   const handleCellKeyDown = (e, rowIdx, colKey) => {
     if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -206,7 +280,10 @@ export default function GajiBatchGrid({ onSaved }) {
           hari_hadir: r.hari_hadir,
           tarif_jam: r.tarif_jam,
           jam_mengajar: r.jam_mengajar,
-          pendapatan_map: r.pendapatan_map || {},
+          pendapatan_lain: [
+            ...(r.insentif_slots || []).filter(s => s && s.nama && ((Number(s.jumlah) || 0) !== 0 || Number(s.qty) > 0 || Number(s.tarif) > 0)),
+            ...(r.extra_pendapatan || []),
+          ],
           potongan_map: r.potongan_map || {},
           catatan: r.catatan || "",
         })),
@@ -235,7 +312,7 @@ export default function GajiBatchGrid({ onSaved }) {
       total_pendapatan: 0,
       total_potongan: 0,
       gaji_bersih: 0,
-      ins: Object.fromEntries(insCols.map(c => [c, 0])),
+      ins: INSENTIF_SLOTS.map(() => 0),
       pot: Object.fromEntries(potCols.map(c => [c, 0])),
     };
     for (const r of filteredRows) {
@@ -247,11 +324,14 @@ export default function GajiBatchGrid({ onSaved }) {
       acc.total_pendapatan += Number(r.total_pendapatan || 0);
       acc.total_potongan += Number(r.total_potongan || 0);
       acc.gaji_bersih += Number(r.gaji_bersih || 0);
-      for (const c of insCols) acc.ins[c] += Number(r.pendapatan_map?.[c] || 0);
+      for (const idx of INSENTIF_SLOTS) {
+        const sl = r.insentif_slots?.[idx];
+        acc.ins[idx] += sl?.nama ? Number(sl.jumlah || 0) : 0;
+      }
       for (const c of potCols) acc.pot[c] += Number(r.potongan_map?.[c] || 0);
     }
     return acc;
-  }, [filteredRows, insCols, potCols]);
+  }, [filteredRows, potCols]);
 
   const editableVisibleCount = useMemo(
     () => filteredRows.filter(r => r.status !== "approved").length,
@@ -464,9 +544,9 @@ export default function GajiBatchGrid({ onSaved }) {
                       Kehadiran, Transport &amp; Mengajar
                     </th>
                   )}
-                  {showInsentifCols && insCols.length > 0 && (
-                    <th colSpan={insCols.length} className="bg-teal-50 text-teal-800 px-2 py-1.5 text-center border-r border-slate-300">
-                      Gaji Tidak Tetap / Insentif
+                  {showInsentifCols && (
+                    <th colSpan={INSENTIF_SLOTS.length} className="bg-teal-50 text-teal-800 px-2 py-1.5 text-center border-r border-slate-300">
+                      Gaji Tidak Tetap / Insentif (Kolom 1–6)
                     </th>
                   )}
                   {showPotonganCols && potCols.length > 0 && (
@@ -503,9 +583,9 @@ export default function GajiBatchGrid({ onSaved }) {
                       <th className="px-2 py-2 text-right border-r border-slate-300 min-w-[105px] bg-sky-50/40">Tarif/Jam</th>
                     </>
                   )}
-                  {showInsentifCols && insCols.map(c => (
-                    <th key={`ih-${c}`} className="px-2 py-2 text-right border-r border-slate-200 min-w-[120px] bg-teal-50/40 whitespace-nowrap">
-                      {c}
+                  {showInsentifCols && INSENTIF_SLOTS.map(idx => (
+                    <th key={`ih-${idx}`} className="px-2 py-2 text-center border-r border-slate-200 min-w-[175px] bg-teal-50/40 whitespace-nowrap font-mono">
+                      #{idx + 1}
                     </th>
                   ))}
                   {showPotonganCols && potCols.map(c => (
@@ -676,20 +756,69 @@ export default function GajiBatchGrid({ onSaved }) {
                         </>
                       )}
 
-                      {showInsentifCols && insCols.map((c, cIdx) => (
-                        <td key={`ic-${r.pegawai_id}-${c}`} className="p-0 border-r border-slate-200">
-                          <Input
-                            type="number"
-                            disabled={isApproved}
-                            value={r.pendapatan_map?.[c] || 0}
-                            onFocus={e => e.target.select()}
-                            onChange={e => updateDynamicCell(r.pegawai_id, "pendapatan_map", c, e.target.value)}
-                            onKeyDown={e => handleCellKeyDown(e, rIdx, `ins_${cIdx}`)}
-                            data-cell={`${rIdx}:ins_${cIdx}`}
-                            className={cellInputCls}
-                          />
-                        </td>
-                      ))}
+                      {showInsentifCols && INSENTIF_SLOTS.map((slotIdx) => {
+                        const slot = r.insentif_slots?.[slotIdx] || { nama: "", jumlah: 0 };
+                        const ekskul = isEkskulName(slot.nama);
+                        const hasCustomName = slot.nama && !insentifPresets.some(p => p.nama === slot.nama);
+                        return (
+                          <td key={`ic-${r.pegawai_id}-${slotIdx}`} className="p-1 border-r border-slate-200 align-top">
+                            <select
+                              disabled={isApproved}
+                              value={slot.nama || ""}
+                              onChange={e => updateInsentifSlotPreset(r.pegawai_id, slotIdx, e.target.value)}
+                              data-testid={`excel-ins-preset-${r.pegawai_id}-${slotIdx}`}
+                              className="w-full h-6 px-1 text-[10px] rounded-sm border border-slate-200 bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#047857] mb-1"
+                            >
+                              <option value="">-- Pilih Preset --</option>
+                              {hasCustomName && <option value={slot.nama}>{slot.nama}</option>}
+                              {insentifPresets.map(p => (
+                                <option key={p.nama} value={p.nama}>{p.nama}</option>
+                              ))}
+                            </select>
+                            {ekskul ? (
+                              <div className="space-y-0.5">
+                                <div className="flex items-center gap-1">
+                                  <Input
+                                    type="number"
+                                    min={0}
+                                    disabled={isApproved}
+                                    value={slot.qty ?? 1}
+                                    onFocus={e => e.target.select()}
+                                    onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "qty", e.target.value)}
+                                    title="Jumlah Kehadiran Ekskul"
+                                    className="w-12 h-6 px-1 text-right font-mono text-[11px] bg-white rounded-sm border-slate-200"
+                                  />
+                                  <span className="text-[10px] text-slate-400">×</span>
+                                  <Input
+                                    type="number"
+                                    min={0}
+                                    disabled={isApproved}
+                                    value={slot.tarif ?? 0}
+                                    onFocus={e => e.target.select()}
+                                    onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "tarif", e.target.value)}
+                                    title="Honor per Kehadiran"
+                                    className="flex-1 h-6 px-1 text-right font-mono text-[11px] bg-white rounded-sm border-slate-200"
+                                  />
+                                </div>
+                                <div className="text-[10px] font-mono text-right text-[#047857] font-semibold">
+                                  Rp {rupiah(slot.jumlah)}
+                                </div>
+                              </div>
+                            ) : (
+                              <Input
+                                type="number"
+                                disabled={isApproved || !slot.nama}
+                                value={slot.nama ? (slot.jumlah || 0) : 0}
+                                onFocus={e => e.target.select()}
+                                onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "jumlah", e.target.value)}
+                                onKeyDown={e => handleCellKeyDown(e, rIdx, `ins_${slotIdx}`)}
+                                data-cell={`${rIdx}:ins_${slotIdx}`}
+                                className="w-full h-7 px-1.5 text-right font-mono text-xs bg-transparent border border-slate-200 rounded-sm focus:outline-none focus:bg-amber-50 focus:ring-1 focus:ring-[#047857]"
+                              />
+                            )}
+                          </td>
+                        );
+                      })}
 
                       {showPotonganCols && potCols.map((c, cIdx) => (
                         <td key={`pc-${r.pegawai_id}-${c}`} className="p-0 border-r border-slate-200">
@@ -748,8 +877,8 @@ export default function GajiBatchGrid({ onSaved }) {
                     </>
                   )}
                   {showPresensiCols && <td colSpan={4} className="px-2 py-2 text-center border-r border-slate-300 text-slate-400">—</td>}
-                  {showInsentifCols && insCols.map(c => (
-                    <td key={`it-${c}`} className="px-2 py-2 text-right border-r border-slate-200">{rupiah(totals.ins[c])}</td>
+                  {showInsentifCols && INSENTIF_SLOTS.map(idx => (
+                    <td key={`it-${idx}`} className="px-2 py-2 text-right border-r border-slate-200">{rupiah(totals.ins[idx])}</td>
                   ))}
                   {showPotonganCols && potCols.map(c => (
                     <td key={`pt-${c}`} className="px-2 py-2 text-right border-r border-slate-200 text-[#DC2626]">{rupiah(totals.pot[c])}</td>

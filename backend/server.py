@@ -2359,6 +2359,8 @@ def _normalize_gaji_presets(raw_list, fallback: list[dict]) -> list[dict]:
     out = []
     seen = set()
     for item in raw_list:
+        qty_v = None
+        tarif_v = None
         if isinstance(item, str):
             nama, val = item.strip(), 0.0
         elif isinstance(item, dict):
@@ -2367,12 +2369,24 @@ def _normalize_gaji_presets(raw_list, fallback: list[dict]) -> list[dict]:
                 val = max(0.0, float(item.get("default_jumlah") or 0))
             except (TypeError, ValueError):
                 val = 0.0
+            if item.get("qty") is not None or item.get("tarif") is not None:
+                try:
+                    qty_v = max(0.0, float(item.get("qty") or 0))
+                    tarif_v = max(0.0, float(item.get("tarif") or 0))
+                    if qty_v > 0 or tarif_v > 0:
+                        val = round(qty_v * tarif_v, 2)
+                except (TypeError, ValueError):
+                    qty_v, tarif_v = None, None
         else:
             continue
         if not nama or nama.lower() in seen:
             continue
         seen.add(nama.lower())
-        out.append({"nama": nama, "default_jumlah": round(val, 2)})
+        entry = {"nama": nama, "default_jumlah": round(val, 2)}
+        if qty_v is not None and tarif_v is not None:
+            entry["qty"] = round(qty_v, 2)
+            entry["tarif"] = round(tarif_v, 2)
+        out.append(entry)
     return out
 
 
@@ -3689,6 +3703,7 @@ async def get_gaji_grid(
             "jam_mengajar": jam_mengajar,
             "tarif_jam": tj,
             "pendapatan_map": pend_map,
+            "pendapatan_lain": pend_list,
             "potongan_map": pot_map,
             "catatan": cur.get("catatan", "") if cur else "",
             "total_pendapatan": float(cur["total_pendapatan"]) if cur else tot_pend,
@@ -3709,6 +3724,7 @@ async def get_gaji_grid(
         "periode": per,
         "units": units,
         "insentif_columns": ins_cols,
+        "insentif_presets": ins_presets,
         "potongan_columns": pot_cols,
         "rows": rows,
     }
@@ -3755,14 +3771,34 @@ async def bulk_save_gaji_grid(body: dict, user: UserOut = Depends(require_financ
             skipped_approved += 1
             continue
 
-        pend_map = r.get("pendapatan_map") if isinstance(r.get("pendapatan_map"), dict) else {}
-        pot_map = r.get("potongan_map") if isinstance(r.get("potongan_map"), dict) else {}
         pend_list = []
-        for k, v in pend_map.items():
-            nm = str(k or "").strip()
-            amt = round(float(v or 0), 2)
-            if nm and not nm.startswith(TRANSPORT_PREFIX) and amt != 0:
-                pend_list.append({"nama": nm, "jumlah": amt})
+        if isinstance(r.get("pendapatan_lain"), list):
+            for it in r["pendapatan_lain"]:
+                if not isinstance(it, dict):
+                    continue
+                nm = str(it.get("nama") or "").strip()
+                if not nm or nm.startswith(TRANSPORT_PREFIX):
+                    continue
+                qty_v = it.get("qty")
+                tarif_v = it.get("tarif")
+                if qty_v is not None and tarif_v is not None:
+                    qf = max(0.0, float(qty_v or 0))
+                    tf = max(0.0, float(tarif_v or 0))
+                    amt = round(qf * tf, 2)
+                    if amt != 0 or qf > 0 or tf > 0:
+                        pend_list.append({"nama": nm, "jumlah": amt, "qty": qf, "tarif": tf})
+                else:
+                    amt = round(float(it.get("jumlah") or 0), 2)
+                    if amt != 0:
+                        pend_list.append({"nama": nm, "jumlah": amt})
+        else:
+            pend_map = r.get("pendapatan_map") if isinstance(r.get("pendapatan_map"), dict) else {}
+            for k, v in pend_map.items():
+                nm = str(k or "").strip()
+                amt = round(float(v or 0), 2)
+                if nm and not nm.startswith(TRANSPORT_PREFIX) and amt != 0:
+                    pend_list.append({"nama": nm, "jumlah": amt})
+        pot_map = r.get("potongan_map") if isinstance(r.get("potongan_map"), dict) else {}
         pot_list = []
         for k, v in pot_map.items():
             nm = str(k or "").strip()

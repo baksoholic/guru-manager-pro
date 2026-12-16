@@ -9,11 +9,12 @@ import { FloppyDisk, Plus, Trash, Sliders, PlusCircle } from "@phosphor-icons/re
 import { toast } from "sonner";
 
 const DEFAULT_PRESET_PENDAPATAN = ["Tunjangan Transport", "Tunjangan Makan", "Tunjangan Kehadiran",
-  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas", "Honor Ekstrakurikuler"].map((nama) => ({ nama, default_jumlah: 0 }));
+  "Honor Mengajar (JP)", "Honor Piket", "Honor Wali Kelas", "Honor Ekskul", "Honor Ekstrakurikuler"].map((nama) => ({ nama, default_jumlah: 0 }));
 const DEFAULT_PRESET_POTONGAN = ["BPJS Kesehatan", "BPJS Ketenagakerjaan", "PPh21",
   "Pinjaman Koperasi", "Iuran Koperasi", "Kas Yayasan", "Zakat/Infak"].map((nama) => ({ nama, default_jumlah: 0 }));
 
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
+const isEkskulItem = (nama) => /honor\s*ekskul|honor\s*ekstrakurikuler/i.test(nama || "");
 
 function DynamicList({ items, setItems, presets, testPrefix, color }) {
   const [pick, setPick] = useState("");
@@ -25,7 +26,13 @@ function DynamicList({ items, setItems, presets, testPrefix, color }) {
         <Select value={pick} onValueChange={v => {
           const found = presets.find((p) => (typeof p === "string" ? p : p.nama) === v);
           const defAmt = typeof found === "object" ? (parseFloat(found.default_jumlah) || 0) : 0;
-          setItems([...items, { nama: v, jumlah: defAmt }]);
+          if (isEkskulItem(v)) {
+            const qty = typeof found === "object" && found.qty !== undefined ? (parseFloat(found.qty) || 0) : 1;
+            const tarif = typeof found === "object" && found.tarif !== undefined ? (parseFloat(found.tarif) || 0) : defAmt;
+            setItems([...items, { nama: v, qty, tarif, jumlah: Math.round(qty * tarif) }]);
+          } else {
+            setItems([...items, { nama: v, jumlah: defAmt }]);
+          }
           setPick("");
         }}>
           <SelectTrigger className="rounded-sm h-8 text-xs w-56" data-testid={`${testPrefix}-preset`}>
@@ -45,15 +52,47 @@ function DynamicList({ items, setItems, presets, testPrefix, color }) {
       </div>
       {items.length === 0 ? (
         <p className="text-xs text-slate-400 font-mono py-3 text-center border border-dashed border-slate-200 rounded-sm">Belum ada komponen</p>
-      ) : items.map((it, i) => (
-        <div key={i} className="grid grid-cols-12 gap-2">
-          <Input value={it.nama} onChange={e => { const a = [...items]; a[i].nama = e.target.value; setItems(a); }} placeholder="Nama" className="col-span-7 rounded-sm h-9 text-sm" />
-          <Input type="number" value={it.jumlah} onChange={e => { const a = [...items]; a[i].jumlah = parseFloat(e.target.value) || 0; setItems(a); }} className="col-span-4 rounded-sm h-9 font-mono text-right text-sm" />
-          <Button size="sm" variant="ghost" onClick={() => setItems(items.filter((_, idx) => idx !== i))} className="col-span-1 rounded-sm h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50">
-            <Trash size={14} weight="bold" />
-          </Button>
-        </div>
-      ))}
+      ) : items.map((it, i) => {
+        const ekskul = testPrefix === "tpl-pend" && isEkskulItem(it.nama);
+        const qtyVal = it.qty ?? 1;
+        const tarifVal = it.tarif ?? (parseFloat(it.jumlah) || 0);
+        return ekskul ? (
+          <div key={i} className="p-2 rounded-sm border border-emerald-200 bg-emerald-50/30 space-y-1.5">
+            <div className="grid grid-cols-12 gap-2 items-center">
+              <Input value={it.nama} onChange={e => { const a = [...items]; a[i] = { ...a[i], nama: e.target.value }; setItems(a); }} placeholder="Nama" className="col-span-7 rounded-sm h-8 text-sm bg-white" />
+              <Input readOnly value={`Rp ${rupiah(it.jumlah)}`} className="col-span-4 rounded-sm h-8 font-mono text-right text-sm bg-slate-50 font-semibold text-[#047857]" />
+              <Button size="sm" variant="ghost" onClick={() => setItems(items.filter((_, idx) => idx !== i))} className="col-span-1 rounded-sm h-8 w-8 p-0 text-[#DC2626] hover:bg-red-50">
+                <Trash size={14} weight="bold" />
+              </Button>
+            </div>
+            <div className="grid grid-cols-12 gap-2 items-center text-[11px]">
+              <Input type="number" min={0} value={qtyVal} onChange={e => {
+                const a = [...items];
+                const q = parseFloat(e.target.value) || 0;
+                const t = parseFloat(a[i].tarif ?? tarifVal) || 0;
+                a[i] = { ...a[i], qty: q, tarif: t, jumlah: Math.round(q * t) };
+                setItems(a);
+              }} placeholder="Hadir" className="col-span-5 rounded-sm h-7 font-mono bg-white" />
+              <span className="col-span-1 text-center font-mono text-slate-400">×</span>
+              <Input type="number" min={0} value={tarifVal} onChange={e => {
+                const a = [...items];
+                const t = parseFloat(e.target.value) || 0;
+                const q = parseFloat(a[i].qty ?? qtyVal) || 0;
+                a[i] = { ...a[i], qty: q, tarif: t, jumlah: Math.round(q * t) };
+                setItems(a);
+              }} placeholder="Honor/Hadir" className="col-span-6 rounded-sm h-7 font-mono text-right bg-white" />
+            </div>
+          </div>
+        ) : (
+          <div key={i} className="grid grid-cols-12 gap-2">
+            <Input value={it.nama} onChange={e => { const a = [...items]; a[i].nama = e.target.value; setItems(a); }} placeholder="Nama" className="col-span-7 rounded-sm h-9 text-sm" />
+            <Input type="number" value={it.jumlah} onChange={e => { const a = [...items]; a[i].jumlah = parseFloat(e.target.value) || 0; setItems(a); }} className="col-span-4 rounded-sm h-9 font-mono text-right text-sm" />
+            <Button size="sm" variant="ghost" onClick={() => setItems(items.filter((_, idx) => idx !== i))} className="col-span-1 rounded-sm h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50">
+              <Trash size={14} weight="bold" />
+            </Button>
+          </div>
+        );
+      })}
       {items.length > 0 && (
         <div className="flex justify-between pt-1 text-xs font-mono">
           <span className="tracking-wider uppercase text-slate-500">Subtotal</span>
