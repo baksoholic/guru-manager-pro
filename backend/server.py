@@ -3506,8 +3506,10 @@ async def get_gaji_grid(
     tahun: int,
     unit: Optional[str] = None,
     q: Optional[str] = None,
-    user: UserOut = Depends(require_finance),
+    user: UserOut = Depends(current_user),
 ):
+    if user.role not in GAJI_VIEW_ROLES:
+        raise HTTPException(status_code=403, detail="Tidak berhak mengakses grid gaji")
     if not (1 <= bulan <= 12) or tahun < 2000:
         raise HTTPException(status_code=400, detail="Bulan/Tahun tidak valid")
     per = await _get_payroll_period(bulan, tahun)
@@ -5491,7 +5493,7 @@ async def list_penilaian_targets(user: UserOut = Depends(current_user)):
         docs = await db.employees.find({}, proj).sort("nama", 1).to_list(2000)
         for d in docs:
             d["is_direct"] = bool(user.employee_id and d.get("atasan_langsung") == user.employee_id)
-            d["is_tier2"] = True
+            d["is_tier2"] = (user.role == "kabid_sdm")
         return docs
     if not user.employee_id:
         return []

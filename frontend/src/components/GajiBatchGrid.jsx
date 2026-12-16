@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +71,8 @@ const recomputeRowTotals = (row) => {
 };
 
 export default function GajiBatchGrid({ onSaved }) {
+  const { user } = useAuth();
+  const isViewer = user?.role === "viewer";
   const now = new Date();
   const [bulan, setBulan] = useState(now.getMonth() + 1);
   const [tahun, setTahun] = useState(now.getFullYear());
@@ -373,30 +376,34 @@ export default function GajiBatchGrid({ onSaved }) {
             >
               <ArrowsClockwise size={14} weight="bold" className="mr-1.5" /> Muat Ulang
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => saveRows("all_visible")}
-              disabled={loading || saving || editableVisibleCount === 0}
-              data-testid="excel-save-all-visible-btn"
-              className="rounded-sm h-9 text-xs border-[#047857] text-[#047857] hover:bg-emerald-50"
-              title="Simpan atau buat slip draft untuk seluruh baris tampil pada unit yang dipilih"
-            >
-              <CheckCircle size={14} weight="bold" className="mr-1.5" />
-              Simpan Semua Tampil ({editableVisibleCount})
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => saveRows("dirty")}
-              disabled={loading || saving || dirtyIds.size === 0}
-              data-testid="excel-save-dirty-btn"
-              className="rounded-sm h-9 text-xs bg-[#047857] hover:bg-[#065F46] text-white"
-            >
-              <FloppyDisk size={14} weight="bold" className="mr-1.5" />
-              {saving ? "Menyimpan..." : `Simpan Perubahan (${dirtyIds.size})`}
-            </Button>
+            {!isViewer && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => saveRows("all_visible")}
+                  disabled={loading || saving || editableVisibleCount === 0}
+                  data-testid="excel-save-all-visible-btn"
+                  className="rounded-sm h-9 text-xs border-[#047857] text-[#047857] hover:bg-emerald-50"
+                  title="Simpan atau buat slip draft untuk seluruh baris tampil pada unit yang dipilih"
+                >
+                  <CheckCircle size={14} weight="bold" className="mr-1.5" />
+                  Simpan Semua Tampil ({editableVisibleCount})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => saveRows("dirty")}
+                  disabled={loading || saving || dirtyIds.size === 0}
+                  data-testid="excel-save-dirty-btn"
+                  className="rounded-sm h-9 text-xs bg-[#047857] hover:bg-[#065F46] text-white"
+                >
+                  <FloppyDisk size={14} weight="bold" className="mr-1.5" />
+                  {saving ? "Menyimpan..." : `Simpan Perubahan (${dirtyIds.size})`}
+                </Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -610,6 +617,7 @@ export default function GajiBatchGrid({ onSaved }) {
               <tbody>
                 {filteredRows.map((r, rIdx) => {
                   const isApproved = r.status === "approved";
+                  const isRowLocked = isApproved || isViewer;
                   const isDirty = dirtyIds.has(r.pegawai_id);
                   const rowBg = isApproved ? "bg-emerald-50/30" : isDirty ? "bg-amber-50/40" : "bg-white hover:bg-slate-50/60";
                   return (
@@ -643,7 +651,7 @@ export default function GajiBatchGrid({ onSaved }) {
                       <td className="p-0 border-r border-slate-200">
                         <Input
                           type="number"
-                          disabled={isApproved || r.is_tatap_muka}
+                          disabled={isRowLocked || r.is_tatap_muka}
                           value={r.gaji_pokok || 0}
                           onFocus={e => e.target.select()}
                           onChange={e => updateCell(r.pegawai_id, "gaji_pokok", e.target.value)}
@@ -659,7 +667,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.tunjangan_jabatan || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tunjangan_jabatan", e.target.value)}
@@ -671,7 +679,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.tunjangan_kesehatan || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tunjangan_kesehatan", e.target.value)}
@@ -683,7 +691,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.tunjangan_keluarga || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tunjangan_keluarga", e.target.value)}
@@ -695,7 +703,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.tkj || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tkj", e.target.value)}
@@ -707,7 +715,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-300">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.tky || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tky", e.target.value)}
@@ -724,7 +732,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.hari_hadir ?? 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "hari_hadir", e.target.value)}
@@ -737,7 +745,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.transport_harian || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "transport_harian", e.target.value)}
@@ -749,7 +757,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.jam_mengajar || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "jam_mengajar", e.target.value)}
@@ -761,7 +769,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-300">
                             <Input
                               type="number"
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={r.tarif_jam || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tarif_jam", e.target.value)}
@@ -780,7 +788,7 @@ export default function GajiBatchGrid({ onSaved }) {
                         return (
                           <td key={`ic-${r.pegawai_id}-${slotIdx}`} className="p-1 border-r border-slate-200 align-top">
                             <select
-                              disabled={isApproved}
+                              disabled={isRowLocked}
                               value={slot.nama || ""}
                               onChange={e => updateInsentifSlotPreset(r.pegawai_id, slotIdx, e.target.value)}
                               data-testid={`excel-ins-preset-${r.pegawai_id}-${slotIdx}`}
@@ -798,7 +806,7 @@ export default function GajiBatchGrid({ onSaved }) {
                                   <Input
                                     type="number"
                                     min={0}
-                                    disabled={isApproved}
+                                    disabled={isRowLocked}
                                     value={slot.qty ?? 1}
                                     onFocus={e => e.target.select()}
                                     onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "qty", e.target.value)}
@@ -809,7 +817,7 @@ export default function GajiBatchGrid({ onSaved }) {
                                   <Input
                                     type="number"
                                     min={0}
-                                    disabled={isApproved}
+                                    disabled={isRowLocked}
                                     value={slot.tarif ?? 0}
                                     onFocus={e => e.target.select()}
                                     onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "tarif", e.target.value)}
@@ -824,7 +832,7 @@ export default function GajiBatchGrid({ onSaved }) {
                             ) : (
                               <Input
                                 type="number"
-                                disabled={isApproved || !slot.nama}
+                                disabled={isRowLocked || !slot.nama}
                                 value={slot.nama ? (slot.jumlah || 0) : 0}
                                 onFocus={e => e.target.select()}
                                 onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "jumlah", e.target.value)}
@@ -841,7 +849,7 @@ export default function GajiBatchGrid({ onSaved }) {
                         <td key={`pc-${r.pegawai_id}-${c}`} className="p-0 border-r border-slate-200">
                           <Input
                             type="number"
-                            disabled={isApproved}
+                            disabled={isRowLocked}
                             value={r.potongan_map?.[c] || 0}
                             onFocus={e => e.target.select()}
                             onChange={e => updateDynamicCell(r.pegawai_id, "potongan_map", c, e.target.value)}
@@ -855,7 +863,7 @@ export default function GajiBatchGrid({ onSaved }) {
                       <td className="p-0 border-r border-slate-300">
                         <Input
                           type="text"
-                          disabled={isApproved}
+                          disabled={isRowLocked}
                           value={r.catatan || ""}
                           onChange={e => updateCell(r.pegawai_id, "catatan", e.target.value)}
                           onKeyDown={e => handleCellKeyDown(e, rIdx, "catatan")}

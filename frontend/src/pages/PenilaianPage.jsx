@@ -184,6 +184,7 @@ export default function PenilaianPage() {
 
   const isKabidSDM = user?.role === "kabid_sdm";
   const isAdminSDM = ["admin", "kabid_sdm"].includes(user?.role);
+  const isViewer = user?.role === "viewer";
 
   const isPeriodLocked = (yr, tw) => {
     const tStr = String(tw || "CUSTOM").trim().toUpperCase();
@@ -1084,7 +1085,7 @@ export default function PenilaianPage() {
         </Card>
       )}
 
-      {(isKabidSDM || ratees.length > 0 || editingTier1Id) && (
+      {!isViewer && (isKabidSDM || ratees.length > 0 || editingTier1Id) && (
         <Card id="penilaian-tier1-card" className={`rounded-sm border shadow-none bg-white p-6 mb-6 ${editingTier1Id ? "border-[#047857] bg-emerald-50/30" : tier1LockedDoc ? "border-red-300 bg-red-50/20" : "border-[#E4E4E7]"}`}>
           <div className="flex items-center justify-between gap-2 flex-wrap mb-4">
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500">
@@ -1329,7 +1330,7 @@ export default function PenilaianPage() {
         </Card>
       )}
 
-      {(isKabidSDM || tier2Targets.length > 0 || tier2Form.id) && (
+      {!isViewer && (isKabidSDM || tier2Targets.length > 0 || tier2Form.id) && (
         <Card id="penilaian-tier2-card" data-testid="tier2-card" className="rounded-sm border border-[#0EA5E9] shadow-none bg-sky-50/70 p-6 mb-6">
           <div className="flex items-center justify-between gap-2 flex-wrap mb-4">
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#0284c7]">

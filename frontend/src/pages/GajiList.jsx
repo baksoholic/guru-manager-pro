@@ -22,7 +22,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
 const rupiah = (n) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0);
 
-function PayrollPeriodBar() {
+function PayrollPeriodBar({ readOnly = false }) {
   const now = new Date();
   const [bulan, setBulan] = useState(now.getMonth() + 1);
   const [tahun, setTahun] = useState(now.getFullYear());
@@ -92,19 +92,21 @@ function PayrollPeriodBar() {
             </div>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          {per?.is_custom && (
-            <Button size="sm" variant="ghost" onClick={resetDefault} disabled={saving} className="h-8 text-xs rounded-sm text-slate-500">
-              <ArrowCounterClockwise size={13} className="mr-1" /> Reset Default
+        {!readOnly && (
+          <div className="flex items-center gap-2">
+            {per?.is_custom && (
+              <Button size="sm" variant="ghost" onClick={resetDefault} disabled={saving} className="h-8 text-xs rounded-sm text-slate-500">
+                <ArrowCounterClockwise size={13} className="mr-1" /> Reset Default
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={() => setEditing(!editing)} className="h-8 text-xs rounded-sm">
+              {editing ? "Tutup" : "Atur Periode Kustom (mis. Idul Fitri)"}
             </Button>
-          )}
-          <Button size="sm" variant="outline" onClick={() => setEditing(!editing)} className="h-8 text-xs rounded-sm">
-            {editing ? "Tutup" : "Atur Periode Kustom (mis. Idul Fitri)"}
-          </Button>
-        </div>
+          </div>
+        )}
       </div>
 
-      {editing && (
+      {!readOnly && editing && (
         <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
           <div>
             <span className="text-[10px] font-mono uppercase text-slate-500 block mb-1">Tanggal Mulai Hitung</span>
@@ -275,7 +277,7 @@ export default function GajiList() {
 
   const slipsContent = (
     <>
-      {(isFinanceView || canApprove) && <PayrollPeriodBar />}
+      {(isFinanceView || canApprove) && <PayrollPeriodBar readOnly={!isFinance && !canApprove} />}
 
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
         {canApprove && selected.size > 0 && (
@@ -502,13 +504,13 @@ export default function GajiList() {
             >
               <Receipt size={16} weight="bold" className="mr-2" /> Daftar Slip Gaji
             </TabsTrigger>
-            {isFinance && (
+            {isFinanceView && (
               <TabsTrigger
                 value="batch-excel"
                 data-testid="tab-gaji-batch-excel"
                 className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
               >
-                <TableIcon size={16} weight="bold" className="mr-2" /> Input / Edit Tabel (Excel)
+                <TableIcon size={16} weight="bold" className="mr-2" /> {isFinance ? "Input / Edit Tabel (Excel)" : "Tabel Gaji (Excel)"}
               </TabsTrigger>
             )}
             <TabsTrigger
@@ -527,7 +529,7 @@ export default function GajiList() {
             </TabsTrigger>
           </TabsList>
           <TabsContent value="slips">{slipsContent}</TabsContent>
-          {isFinance && (
+          {isFinanceView && (
             <TabsContent value="batch-excel">
               <GajiBatchGrid onSaved={load} />
             </TabsContent>

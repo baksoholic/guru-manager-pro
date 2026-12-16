@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +26,8 @@ const isEkskulPreset = (nama) => /honor\s*ekskul|honor\s*ekstrakurikuler/i.test(
 const rupiah = (n) => new Intl.NumberFormat("id-ID").format(Math.round(n || 0));
 
 export default function GajiPresetManager({ kind }) {
+  const { user } = useAuth();
+  const isViewer = user?.role === "viewer";
   const isInsentif = kind === "insentif";
   const [items, setItems] = useState([]);
   const [newNama, setNewNama] = useState("");
@@ -152,33 +155,36 @@ export default function GajiPresetManager({ kind }) {
             Nominal default bersifat opsional (isi 0 jika nominal ditentukan manual per slip).
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={resetDefault}
-            disabled={saving}
-            className="rounded-sm h-9 text-xs"
-            data-testid={`preset-reset-${kind}`}
-          >
-            <ArrowCounterClockwise size={14} weight="bold" className="mr-1.5" /> Reset Default
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => save()}
-            disabled={saving || loading}
-            className="rounded-sm h-9 text-xs bg-[#047857] hover:bg-[#065F46] text-white"
-            data-testid={`preset-save-${kind}`}
-          >
-            <FloppyDisk size={14} weight="bold" className="mr-1.5" />
-            {saving ? "Menyimpan..." : "Simpan Preset"}
-          </Button>
-        </div>
+        {!isViewer && (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetDefault}
+              disabled={saving}
+              className="rounded-sm h-9 text-xs"
+              data-testid={`preset-reset-${kind}`}
+            >
+              <ArrowCounterClockwise size={14} weight="bold" className="mr-1.5" /> Reset Default
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => save()}
+              disabled={saving || loading}
+              className="rounded-sm h-9 text-xs bg-[#047857] hover:bg-[#065F46] text-white"
+              data-testid={`preset-save-${kind}`}
+            >
+              <FloppyDisk size={14} weight="bold" className="mr-1.5" />
+              {saving ? "Menyimpan..." : "Simpan Preset"}
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Form Tambah Preset */}
+      {!isViewer && (
       <form onSubmit={addItem} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end p-4 rounded-sm bg-slate-50/70 border border-slate-200 mb-5">
         <div className="sm:col-span-6">
           <Label className="text-[10px] font-mono uppercase text-slate-500 mb-1 block">
@@ -236,6 +242,7 @@ export default function GajiPresetManager({ kind }) {
           </Button>
         </div>
       </form>
+      )}
 
       {/* List Preset */}
       {loading ? (
@@ -250,7 +257,7 @@ export default function GajiPresetManager({ kind }) {
             <span className="col-span-1">#</span>
             <span className="col-span-6">Nama Komponen</span>
             <span className="col-span-4 text-right">Default Nominal (Rp)</span>
-            <span className="col-span-1 text-right">Hapus</span>
+            {!isViewer && <span className="col-span-1 text-right">Hapus</span>}
           </div>
           {items.map((it, idx) => {
             const ekskul = isInsentif && isEkskulPreset(it.nama);
@@ -261,6 +268,7 @@ export default function GajiPresetManager({ kind }) {
                 <span className="hidden sm:block sm:col-span-1 font-mono text-xs text-slate-400">{String(idx + 1).padStart(2, "0")}</span>
                 <div className={ekskul ? "sm:col-span-4" : "sm:col-span-6"}>
                   <Input
+                    disabled={isViewer}
                     value={it.nama}
                     onChange={(e) => updateItem(idx, "nama", e.target.value)}
                     className="rounded-sm h-9 text-sm"
@@ -271,6 +279,7 @@ export default function GajiPresetManager({ kind }) {
                   <>
                     <div className="sm:col-span-2">
                       <Input
+                        disabled={isViewer}
                         type="number"
                         min={0}
                         value={qtyVal}
@@ -283,6 +292,7 @@ export default function GajiPresetManager({ kind }) {
                     </div>
                     <div className="sm:col-span-2">
                       <Input
+                        disabled={isViewer}
                         type="number"
                         min={0}
                         value={tarifVal}
@@ -300,6 +310,7 @@ export default function GajiPresetManager({ kind }) {
                 ) : (
                   <div className="sm:col-span-4">
                     <Input
+                      disabled={isViewer}
                       type="number"
                       min={0}
                       value={it.default_jumlah}
@@ -309,18 +320,20 @@ export default function GajiPresetManager({ kind }) {
                     />
                   </div>
                 )}
-                <div className="sm:col-span-1 flex justify-end">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => removeItem(idx)}
-                    className="rounded-sm h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50"
-                    data-testid={`preset-del-${kind}-${idx}`}
-                  >
-                    <Trash size={14} weight="bold" />
-                  </Button>
-                </div>
+                {!isViewer && (
+                  <div className="sm:col-span-1 flex justify-end">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => removeItem(idx)}
+                      className="rounded-sm h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50"
+                      data-testid={`preset-del-${kind}-${idx}`}
+                    >
+                      <Trash size={14} weight="bold" />
+                    </Button>
+                  </div>
+                )}
               </div>
             );
           })}
