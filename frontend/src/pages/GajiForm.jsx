@@ -70,10 +70,12 @@ const isEkskulItem = (nama) => /honor\s*ekskul|honor\s*ekstrakurikuler/i.test(na
 function ComponentSection({ title, items, setItems, presets, testPrefix, colorClass }) {
   const [pick, setPick] = useState("");
   const mergedPresets = (() => {
-    const names = new Set((presets || []).map((p) => (typeof p === "string" ? p : p.nama).toLowerCase()));
     const out = [...(presets || [])];
-    if (!names.has("honor ekskul")) {
-      out.push({ nama: "Honor Ekskul", default_jumlah: 0 });
+    if (testPrefix === "pendapatan") {
+      const names = new Set(out.map((p) => (typeof p === "string" ? p : p.nama).toLowerCase()));
+      if (!names.has("honor ekskul") && !names.has("honor ekstrakurikuler")) {
+        out.push({ nama: "Honor Ekskul", qty: 1, tarif: 0, default_jumlah: 0 });
+      }
     }
     return out;
   })();
@@ -82,12 +84,14 @@ function ComponentSection({ title, items, setItems, presets, testPrefix, colorCl
     if (presetOrName && typeof presetOrName === "object") {
       const nm = presetOrName.nama || "";
       const def = parseFloat(presetOrName.default_jumlah) || 0;
-      if (isEkskulItem(nm)) {
-        setItems([...items, { nama: nm, qty: 1, tarif: def, jumlah: def }]);
+      if (testPrefix === "pendapatan" && isEkskulItem(nm)) {
+        const qty = presetOrName.qty !== undefined ? (parseFloat(presetOrName.qty) || 0) : 1;
+        const tarif = presetOrName.tarif !== undefined ? (parseFloat(presetOrName.tarif) || 0) : def;
+        setItems([...items, { nama: nm, qty, tarif, jumlah: Math.round(qty * tarif) }]);
       } else {
         setItems([...items, { nama: nm, jumlah: def }]);
       }
-    } else if (isEkskulItem(presetOrName)) {
+    } else if (testPrefix === "pendapatan" && isEkskulItem(presetOrName)) {
       setItems([...items, { nama: presetOrName, qty: 1, tarif: 0, jumlah: 0 }]);
     } else {
       setItems([...items, { nama: presetOrName, jumlah: 0 }]);

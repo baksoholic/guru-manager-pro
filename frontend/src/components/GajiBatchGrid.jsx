@@ -104,7 +104,9 @@ export default function GajiBatchGrid({ onSaved }) {
       const { data } = await api.get("/gaji/grid", { params });
       setPeriode(data.periode || null);
       setUnits(data.units || []);
-      setInsentifPresets(data.insentif_presets || []);
+      const rawIns = data.insentif_presets || [];
+      const hasEkskul = rawIns.some(p => isEkskulName(p.nama));
+      setInsentifPresets(hasEkskul ? rawIns : [...rawIns, { nama: "Honor Ekskul", qty: 1, tarif: 0, default_jumlah: 0 }]);
       setPotCols(data.potongan_columns || []);
       setRows((data.rows || []).map((r) => recomputeRowTotals(normalizeInsentifSlots(r))));
       setDirtyIds(new Set());

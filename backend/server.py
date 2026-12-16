@@ -2318,7 +2318,7 @@ async def get_settings(response: Response, user: UserOut = Depends(current_user)
         "cuti_tahunan_policy": s.get("cuti_tahunan_policy") or "jabatan_tertentu",
         "jabatan_cuti_tahunan": s.get("jabatan_cuti_tahunan") or [],
         "cuti_tahunan_policy_configured": bool(s.get("cuti_tahunan_policy_configured", False)),
-        "gaji_preset_insentif": _normalize_gaji_presets(s.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF),
+        "gaji_preset_insentif": _ensure_ekskul_insentif_preset(_normalize_gaji_presets(s.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF)),
         "gaji_preset_potongan": _normalize_gaji_presets(s.get("gaji_preset_potongan"), DEFAULT_GAJI_PRESET_POTONGAN),
     }
 
@@ -2400,11 +2400,18 @@ def _normalize_gaji_presets(raw_list, fallback: list[dict]) -> list[dict]:
     return out
 
 
+def _ensure_ekskul_insentif_preset(presets: list[dict]) -> list[dict]:
+    names = {str(p.get("nama") or "").strip().lower() for p in presets}
+    if "honor ekskul" not in names and "honor ekstrakurikuler" not in names:
+        presets.append({"nama": "Honor Ekskul", "qty": 1, "tarif": 0, "default_jumlah": 0})
+    return presets
+
+
 @api_router.get("/gaji/presets")
 async def get_gaji_presets(user: UserOut = Depends(current_user)):
     s = await db.settings.find_one({"_id": "app"}) or {}
     return {
-        "insentif": _normalize_gaji_presets(s.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF),
+        "insentif": _ensure_ekskul_insentif_preset(_normalize_gaji_presets(s.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF)),
         "potongan": _normalize_gaji_presets(s.get("gaji_preset_potongan"), DEFAULT_GAJI_PRESET_POTONGAN),
     }
 
@@ -3514,7 +3521,7 @@ async def get_gaji_grid(
         raise HTTPException(status_code=400, detail="Bulan/Tahun tidak valid")
     per = await _get_payroll_period(bulan, tahun)
     s_app = await db.settings.find_one({"_id": "app"}) or {}
-    ins_presets = _normalize_gaji_presets(s_app.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF)
+    ins_presets = _ensure_ekskul_insentif_preset(_normalize_gaji_presets(s_app.get("gaji_preset_insentif"), DEFAULT_GAJI_PRESET_INSENTIF))
     pot_presets = _normalize_gaji_presets(s_app.get("gaji_preset_potongan"), DEFAULT_GAJI_PRESET_POTONGAN)
 
     all_emps = await db.employees.find(
