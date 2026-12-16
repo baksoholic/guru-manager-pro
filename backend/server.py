@@ -8278,6 +8278,382 @@ async def update_penilaian_disiplin_kabid(pid: str, body: dict, user: UserOut = 
     return {"ok": True, "nilai_disiplin_kabid": nilai, "rata_akhir": scores["rata_akhir"]}
 
 
+def _resolve_penilaian_period(tahun: int, triwulan: str, t_mulai: str = "", t_selesai: str = "", periode: str = ""):
+    tw = str(triwulan or "TW1").strip().upper()
+    if tw in ("1", "2", "3", "4", "Q1", "Q2", "Q3", "Q4"):
+        tw = f"TW{tw[-1]}"
+    if tw in ("TW1", "TW2", "TW3", "TW4"):
+        d1, d2 = _triwulan_dates(tw, tahun)
+        if not t_mulai:
+            t_mulai = d1
+        if not t_selesai:
+            t_selesai = d2
+        default_periode = f"TA {tahun}/{tahun + 1} - {tw}"
+    else:
+        tw = "CUSTOM"
+        default_periode = f"TA {tahun}/{tahun + 1}"
+    eff_periode = (str(periode or "").strip()) or default_periode
+    return tw, t_mulai, t_selesai, eff_periode
+
+
+@api_router.get("/penilaian/grid")
+async def get_penilaian_grid(
+    tahun: Optional[int] = None,
+    triwulan: str = "TW1",
+    mode: str = "tier1",
+    user: UserOut = Depends(current_user),
+):
+    now_utc = datetime.now(timezone.utc)
+    default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
+    yr = int(tahun or default_acad_year)
+    tw, t_mulai, t_selesai, periode = _resolve_penilaian_period(yr, triwulan)
+    mode_norm = (mode or "tier1").strip().lower()
+    if mode_norm not in ("tier1", "tier2", "disiplin"):
+        raise HTTPException(status_code=400, detail="Mode grid harus tier1, tier2, atau disiplin")
+    if mode_norm == "disiplin" and user.role not in ("kabid_sdm", "viewer"):
+        raise HTTPException(status_code=403, detail="Mode Kedisiplinan Grid khusus Kabid SDM / Viewer")
+
+    st = await db.settings.find_one({"_id": "app"}) or {}
+    aspek_umum = st.get("aspek_penilaian") or DEFAULT_ASPEK
+    aspek_khusus_jabatan = st.get("aspek_khusus_jabatan") or {}
+    b_u, b_k = _penilaian_weights(st)
+    b_t1, b_t2 = _penilaian_tier_weights(st)
+    locked_periods = await _locked_period_keys()
+    period_locked = (yr, tw) in locked_periods
+
+    proj = {
+        "_id": 0, "id": 1, "nama": 1, "nip": 1, "jabatan": 1, "unit": 1,
+        "atasan_langsung": 1, "penilai_tier2": 1, "status_aktif": 1,
+    }
+    if user.role in ("kabid_sdm", "viewer"):
+        emp_docs = await db.employees.find({}, proj).sort("nama", 1).to_list(2000)
+        for d in emp_docs:
+            d["is_direct"] = bool(user.employee_id and d.get("atasan_langsung") == user.employee_id)
+            d["is_tier2"] = True
+    elif user.employee_id:
+        direct, indirect, assigned = await _penilaian_visible_emp_ids(user.employee_id)
+        direct_set = set(direct)
+        tier2_set = set(indirect) | set(assigned)
+        target_ids = sorted(direct_set if mode_norm == "tier1" else tier2_set)
+        emp_docs = await db.employees.find({"id": {"$in": target_ids}}, proj).sort("nama", 1).to_list(2000) if target_ids else []
+        for d in emp_docs:
+            d["is_direct"] = d["id"] in direct_set
+            d["is_tier2"] = d["id"] in tier2_set
+    else:
+        emp_docs = []
+
+    pen_docs = await db.penilaian.find({"periode": periode}, {"_id": 0}).to_list(3000)
+    pen_by_emp = {p.get("pegawai_id"): p for p in pen_docs if p.get("pegawai_id")}
+
+    is_viewer = user.role == "viewer"
+    is_kabid = user.role == "kabid_sdm"
+    rows = []
+    units_set = set()
+    jabatans_set = set()
+    for emp in emp_docs:
+        eid = emp.get("id")
+        p = pen_by_emp.get(eid)
+        if emp.get("status_aktif") == "resign" and not p:
+            continue
+        jab = (emp.get("jabatan") or "Lainnya").strip() or "Lainnya"
+        unit = (emp.get("unit") or "-").strip() or "-"
+        units_set.add(unit)
+        jabatans_set.add(jab)
+
+        row_locked = period_locked or (bool(p) and _is_penilaian_locked(p, locked_periods))
+        row_approved = bool(p) and _is_penilaian_approved(p)
+        if is_viewer or row_locked or row_approved:
+            can_edit = False
+        elif mode_norm == "tier1":
+            can_edit = is_kabid or bool(emp.get("is_direct"))
+        elif mode_norm == "tier2":
+            can_edit = is_kabid or bool(emp.get("is_tier2"))
+        else:
+            can_edit = is_kabid
+
+        rows.append({
+            "pegawai_id": eid,
+            "nama": emp.get("nama") or "-",
+            "nip": emp.get("nip") or "-",
+            "unit": unit,
+            "jabatan": jab,
+            "is_direct": bool(emp.get("is_direct")),
+            "is_tier2": bool(emp.get("is_tier2")),
+            "penilaian_id": p.get("id") if p else None,
+            "status": (p.get("status") if p else "") or "belum_dinilai",
+            "is_approved": row_approved,
+            "is_locked": row_locked,
+            "can_edit": can_edit,
+            "aspek_atasan": (p.get("aspek_atasan") if p else None) or [],
+            "aspek_atasan_tidak_langsung": (p.get("aspek_atasan_tidak_langsung") if p else None) or [],
+            "nilai_disiplin_kabid": float(p.get("nilai_disiplin_kabid") or 0) if p else 0.0,
+            "catatan_atasan": (p.get("catatan_atasan") if p else "") or "",
+            "catatan_atasan_tidak_langsung": (p.get("catatan_atasan_tidak_langsung") if p else "") or "",
+            "catatan_disiplin_kabid": (p.get("catatan_disiplin_kabid") if p else "") or "",
+            "rata_umum": float(p.get("rata_umum") or 0) if p else 0.0,
+            "rata_khusus": float(p.get("rata_khusus") or 0) if p else 0.0,
+            "rata_akhir": float(p.get("rata_akhir") or 0) if p else 0.0,
+        })
+
+    return {
+        "periode": periode,
+        "tahun": yr,
+        "triwulan": tw,
+        "tanggal_mulai": t_mulai,
+        "tanggal_selesai": t_selesai,
+        "mode": mode_norm,
+        "is_period_locked": period_locked,
+        "aspek_umum": aspek_umum,
+        "aspek_khusus_jabatan": aspek_khusus_jabatan,
+        "bobot_umum": b_u,
+        "bobot_khusus": b_k,
+        "bobot_tier1": b_t1,
+        "bobot_tier2": b_t2,
+        "units": sorted(u for u in units_set if u and u != "-"),
+        "jabatans": sorted(jabatans_set),
+        "rows": rows,
+    }
+
+
+@api_router.post("/penilaian/batch")
+async def save_penilaian_batch(body: dict, user: UserOut = Depends(current_user)):
+    if user.role == "viewer":
+        raise HTTPException(status_code=403, detail="Akun Pengurus Yayasan hanya memiliki akses lihat saja")
+
+    mode_norm = str(body.get("mode") or "tier1").strip().lower()
+    if mode_norm not in ("tier1", "tier2", "disiplin"):
+        raise HTTPException(status_code=400, detail="Mode batch harus tier1, tier2, atau disiplin")
+    if mode_norm == "disiplin" and user.role != "kabid_sdm":
+        raise HTTPException(status_code=403, detail="Mode Kedisiplinan Grid khusus Kabid SDM")
+
+    now_utc = datetime.now(timezone.utc)
+    default_acad_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
+    yr = int(body.get("tahun") or default_acad_year)
+    tw, t_mulai, t_selesai, periode = _resolve_penilaian_period(
+        yr,
+        body.get("triwulan") or "TW1",
+        str(body.get("tanggal_mulai") or "").strip(),
+        str(body.get("tanggal_selesai") or "").strip(),
+        str(body.get("periode") or "").strip(),
+    )
+
+    locked_periods = await _locked_period_keys()
+    if (yr, tw) in locked_periods:
+        raise HTTPException(status_code=403, detail=f"Masa penilaian {periode} sudah dikunci oleh Kabid SDM")
+
+    items = body.get("items") or []
+    if not isinstance(items, list) or not items:
+        raise HTTPException(status_code=400, detail="Daftar item penilaian kosong")
+
+    is_kabid = user.role == "kabid_sdm"
+    saved = 0
+    errors: list[dict] = []
+
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        pid_emp = it.get("pegawai_id")
+        if not pid_emp:
+            continue
+        emp = await db.employees.find_one({"id": pid_emp}, {"_id": 0})
+        if not emp:
+            errors.append({"pegawai_id": pid_emp, "detail": "Pegawai tidak ditemukan"})
+            continue
+        emp_name = emp.get("nama") or pid_emp
+        try:
+            existing = await db.penilaian.find_one({"pegawai_id": pid_emp, "periode": periode}, {"_id": 0})
+            if existing:
+                if _is_penilaian_locked(existing, locked_periods):
+                    raise HTTPException(status_code=403, detail="Penilaian terkunci")
+                if _is_penilaian_approved(existing):
+                    raise HTTPException(status_code=403, detail="Penilaian sudah Approved")
+
+            if mode_norm == "disiplin":
+                try:
+                    disc_val = float(it.get("nilai_disiplin") or 0)
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=400, detail="Nilai kedisiplinan harus angka")
+                if not 1 <= disc_val <= 10:
+                    raise HTTPException(status_code=400, detail="Nilai kedisiplinan wajib skala 1-10")
+                cat_disc = str(it.get("catatan") or "").strip()
+                now_iso = datetime.now(timezone.utc).isoformat()
+                if existing:
+                    synced_t2 = _sync_tier2_disiplin_from_kabid(existing.get("aspek_atasan_tidak_langsung"), disc_val)
+                    merged = {
+                        **existing,
+                        "nilai_disiplin_kabid": disc_val,
+                        "catatan_disiplin_kabid": cat_disc,
+                        "disiplin_by": user.user_id,
+                        "disiplin_name": user.name,
+                        "disiplin_at": now_iso,
+                    }
+                    if synced_t2:
+                        merged["aspek_atasan_tidak_langsung"] = synced_t2
+                    merged.update(await _score_penilaian_doc(merged))
+                    await db.penilaian.update_one({"id": existing["id"]}, {"$set": merged})
+                else:
+                    doc = {
+                        "id": str(uuid.uuid4()),
+                        "pegawai_id": pid_emp,
+                        "periode": periode,
+                        "tahun": yr,
+                        "triwulan": tw,
+                        "tanggal_mulai": t_mulai,
+                        "tanggal_selesai": t_selesai,
+                        "aspek_atasan": [],
+                        "rata_atasan": 0,
+                        "catatan_atasan": "",
+                        "atasan_by": "", "atasan_name": "", "atasan_at": "",
+                        "aspek_atasan_tidak_langsung": [],
+                        "rata_atasan_tidak_langsung": 0,
+                        "catatan_atasan_tidak_langsung": "",
+                        "atasan_tidak_langsung_by": "", "atasan_tidak_langsung_name": "", "atasan_tidak_langsung_at": "",
+                        "nilai_disiplin_kabid": disc_val,
+                        "catatan_disiplin_kabid": cat_disc,
+                        "disiplin_by": user.user_id,
+                        "disiplin_name": user.name,
+                        "disiplin_at": now_iso,
+                        "rata_akhir": 0,
+                        "status": "menunggu_tier_2",
+                        "created_at": now_iso,
+                    }
+                    doc.update(await _score_penilaian_doc(doc))
+                    await db.penilaian.insert_one(doc)
+                saved += 1
+                continue
+
+            if mode_norm == "tier1":
+                if not is_kabid and (not user.employee_id or emp.get("atasan_langsung") != user.employee_id):
+                    raise HTTPException(status_code=403, detail="Bukan atasan langsung pegawai ini")
+                aspek = await _aspek_nilai(it.get("aspek"), allow_skip_disiplin=not is_kabid, jabatan=emp.get("jabatan"))
+                disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"], a.get("kategori")) and float(a["nilai"]) > 0), 0) if is_kabid else 0
+                now_iso = datetime.now(timezone.utc).isoformat()
+                if existing:
+                    has_t2 = bool(existing.get("aspek_atasan_tidak_langsung"))
+                    merged = {
+                        **existing,
+                        "aspek_atasan": aspek,
+                        "catatan_atasan": str(it.get("catatan") or ""),
+                        "atasan_by": existing.get("atasan_by") or user.user_id,
+                        "atasan_name": existing.get("atasan_name") or user.name,
+                        "atasan_at": now_iso,
+                        "status": "selesai" if has_t2 else "menunggu_tier_2",
+                    }
+                    if is_kabid and disiplin_val > 0 and not existing.get("nilai_disiplin_kabid"):
+                        merged["nilai_disiplin_kabid"] = disiplin_val
+                        merged["disiplin_by"] = user.user_id
+                        merged["disiplin_name"] = user.name
+                        merged["disiplin_at"] = now_iso
+                        synced_t2 = _sync_tier2_disiplin_from_kabid(existing.get("aspek_atasan_tidak_langsung"), disiplin_val)
+                        if synced_t2:
+                            merged["aspek_atasan_tidak_langsung"] = synced_t2
+                    merged.update(await _score_penilaian_doc(merged))
+                    await db.penilaian.update_one({"id": existing["id"]}, {"$set": merged})
+                else:
+                    doc = {
+                        "id": str(uuid.uuid4()),
+                        "pegawai_id": pid_emp,
+                        "periode": periode,
+                        "tahun": yr,
+                        "triwulan": tw,
+                        "tanggal_mulai": t_mulai,
+                        "tanggal_selesai": t_selesai,
+                        "aspek_atasan": aspek,
+                        "rata_atasan": 0,
+                        "catatan_atasan": str(it.get("catatan") or ""),
+                        "atasan_by": user.user_id,
+                        "atasan_name": user.name,
+                        "atasan_at": now_iso,
+                        "aspek_atasan_tidak_langsung": [],
+                        "rata_atasan_tidak_langsung": 0,
+                        "catatan_atasan_tidak_langsung": "",
+                        "atasan_tidak_langsung_by": "", "atasan_tidak_langsung_name": "", "atasan_tidak_langsung_at": "",
+                        "nilai_disiplin_kabid": disiplin_val,
+                        "catatan_disiplin_kabid": "",
+                        "disiplin_by": user.user_id if disiplin_val > 0 else "",
+                        "disiplin_name": user.name if disiplin_val > 0 else "",
+                        "disiplin_at": now_iso if disiplin_val > 0 else "",
+                        "rata_akhir": 0,
+                        "status": "menunggu_tier_2",
+                        "created_at": now_iso,
+                    }
+                    doc.update(await _score_penilaian_doc(doc))
+                    await db.penilaian.insert_one(doc)
+                saved += 1
+                continue
+
+            # mode_norm == "tier2"
+            indirect = await _indirect_boss_id(emp)
+            tier2_target = (emp.get("penilai_tier2") or "") or indirect
+            if not is_kabid and not (user.employee_id and tier2_target == user.employee_id):
+                raise HTTPException(status_code=403, detail="Bukan penilai Tier 2 pegawai ini")
+            dk_existing = float((existing or {}).get("nilai_disiplin_kabid") or 0)
+            aspek = await _aspek_nilai(
+                it.get("aspek"),
+                allow_skip_disiplin=(not is_kabid) or (dk_existing > 0),
+                jabatan=emp.get("jabatan"),
+            )
+            if dk_existing > 0:
+                aspek = _sync_tier2_disiplin_from_kabid(aspek, dk_existing)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            if existing:
+                has_t1 = bool(existing.get("aspek_atasan"))
+                merged = {
+                    **existing,
+                    "aspek_atasan_tidak_langsung": aspek,
+                    "catatan_atasan_tidak_langsung": str(it.get("catatan") or ""),
+                    "atasan_tidak_langsung_by": user.user_id,
+                    "atasan_tidak_langsung_name": user.name,
+                    "atasan_tidak_langsung_at": now_iso,
+                    "status": "selesai" if has_t1 else "menunggu_tier_1",
+                }
+                if is_kabid and not existing.get("nilai_disiplin_kabid"):
+                    disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"], a.get("kategori")) and float(a["nilai"]) > 0), 0)
+                    if disiplin_val > 0:
+                        merged["nilai_disiplin_kabid"] = disiplin_val
+                        merged["disiplin_by"] = user.user_id
+                        merged["disiplin_name"] = user.name
+                        merged["disiplin_at"] = now_iso
+                merged.update(await _score_penilaian_doc(merged))
+                await db.penilaian.update_one({"id": existing["id"]}, {"$set": merged})
+            else:
+                disiplin_val = next((float(a["nilai"]) for a in aspek if _is_disiplin(a["nama"], a.get("kategori")) and float(a["nilai"]) > 0), 0) if is_kabid else 0
+                doc = {
+                    "id": str(uuid.uuid4()),
+                    "pegawai_id": pid_emp,
+                    "periode": periode,
+                    "tahun": yr,
+                    "triwulan": tw,
+                    "tanggal_mulai": t_mulai,
+                    "tanggal_selesai": t_selesai,
+                    "aspek_atasan": [],
+                    "rata_atasan": 0,
+                    "catatan_atasan": "",
+                    "atasan_by": "", "atasan_name": "", "atasan_at": "",
+                    "aspek_atasan_tidak_langsung": aspek,
+                    "rata_atasan_tidak_langsung": 0,
+                    "catatan_atasan_tidak_langsung": str(it.get("catatan") or ""),
+                    "atasan_tidak_langsung_by": user.user_id,
+                    "atasan_tidak_langsung_name": user.name,
+                    "atasan_tidak_langsung_at": now_iso,
+                    "nilai_disiplin_kabid": disiplin_val,
+                    "catatan_disiplin_kabid": "",
+                    "disiplin_by": user.user_id if disiplin_val > 0 else "",
+                    "disiplin_name": user.name if disiplin_val > 0 else "",
+                    "disiplin_at": now_iso if disiplin_val > 0 else "",
+                    "rata_akhir": 0,
+                    "status": "menunggu_tier_1",
+                    "created_at": now_iso,
+                }
+                doc.update(await _score_penilaian_doc(doc))
+                await db.penilaian.insert_one(doc)
+            saved += 1
+        except HTTPException as he:
+            errors.append({"pegawai_id": pid_emp, "nama": emp_name, "detail": he.detail})
+
+    return {"ok": saved > 0 or not errors, "saved": saved, "errors": errors, "periode": periode}
+
+
 # ==================== ANALYTICS SDM ====================
 @api_router.get("/analytics/hr")
 async def analytics_hr(user: UserOut = Depends(current_user)):

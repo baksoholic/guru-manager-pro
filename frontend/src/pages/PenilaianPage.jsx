@@ -11,9 +11,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, CalendarCheck, Lock, LockOpen, PencilSimple, CheckCircle, XCircle } from "@phosphor-icons/react";
+import { Star, Plus, Trash, FloppyDisk, ClockCounterClockwise, ShieldCheck, CalendarCheck, Lock, LockOpen, PencilSimple, CheckCircle, XCircle, Table as TableIcon } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import KegiatanYayasanTab from "@/components/KegiatanYayasanTab";
+import PenilaianBatchGrid from "@/components/PenilaianBatchGrid";
 
 const isDisiplinAspek = (nama = "", kategori = "") => {
   if (String(kategori || "").trim().toLowerCase() === "khusus") return false;
@@ -727,6 +728,15 @@ export default function PenilaianPage() {
           >
             <Star size={16} weight="bold" className="mr-2" /> Penilaian Kinerja
           </TabsTrigger>
+          {(ratees.length > 0 || tier2Targets.length > 0 || isKabidSDM || user?.role === "viewer") && (
+            <TabsTrigger
+              value="grid"
+              data-testid="tab-penilaian-grid"
+              className="rounded-none border-b-2 border-transparent data-[state=active]:border-[#047857] data-[state=active]:text-[#047857] data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-3 text-sm font-medium whitespace-nowrap"
+            >
+              <TableIcon size={16} weight="bold" className="mr-2" /> Input Grid (Excel)
+            </TabsTrigger>
+          )}
           <TabsTrigger
             value="kegiatan"
             data-testid="tab-kegiatan-yayasan"
@@ -735,6 +745,10 @@ export default function PenilaianPage() {
             <CalendarCheck size={16} weight="bold" className="mr-2" /> Kehadiran Kegiatan Yayasan
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="grid" className="mt-0">
+          <PenilaianBatchGrid onSaved={load} />
+        </TabsContent>
 
         <TabsContent value="kegiatan" className="mt-0">
           <KegiatanYayasanTab isAdminSDM={isAdminSDM} onAttendanceSaved={load} />
