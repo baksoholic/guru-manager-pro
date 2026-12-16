@@ -1404,6 +1404,8 @@ DEMO_ACCOUNTS = [
 
 
 async def seed_demo_accounts():
+    if os.environ.get("ENABLE_DEMO_ACCOUNTS", "").strip().lower() not in ("1", "true", "yes"):
+        return
     pwd = os.environ.get("DEMO_PASSWORD")
     if not pwd:
         return
