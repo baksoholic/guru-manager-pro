@@ -111,7 +111,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
   const [presets, setPresets] = useState({ insentif: DEFAULT_PRESET_PENDAPATAN, potongan: DEFAULT_PRESET_POTONGAN });
   const [tpl, setTpl] = useState({
     gaji_pokok: 0, tunjangan_tetap: 0,
-    tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0,
+    tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0, tky: 0,
     transport_harian: 0, tarif_jam: 0, pendapatan_lain: [], potongan: [],
   });
 
@@ -133,7 +133,8 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
         const kes = data.tunjangan_kesehatan || 0;
         const kel = data.tunjangan_keluarga || 0;
         const tkj = data.tkj || 0;
-        const fallbackJab = jab + kes + kel + tkj === 0 && (data.tunjangan_tetap || 0) > 0 ? data.tunjangan_tetap : jab;
+        const tky = data.tky || 0;
+        const fallbackJab = jab + kes + kel + tkj + tky === 0 && (data.tunjangan_tetap || 0) > 0 ? data.tunjangan_tetap : jab;
         setTpl({
           gaji_pokok: data.gaji_pokok || 0,
           tunjangan_tetap: data.tunjangan_tetap || 0,
@@ -141,6 +142,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
           tunjangan_kesehatan: kes,
           tunjangan_keluarga: kel,
           tkj,
+          tky,
           transport_harian: data.transport_harian || 0,
           tarif_jam: data.tarif_jam || 0,
           pendapatan_lain: data.pendapatan_lain || [],
@@ -150,7 +152,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
     })();
   }, [open, empId]);
 
-  const tetapSum = (parseFloat(tpl.tunjangan_jabatan) || 0) + (parseFloat(tpl.tunjangan_kesehatan) || 0) + (parseFloat(tpl.tunjangan_keluarga) || 0) + (parseFloat(tpl.tkj) || 0);
+  const tetapSum = (parseFloat(tpl.tunjangan_jabatan) || 0) + (parseFloat(tpl.tunjangan_kesehatan) || 0) + (parseFloat(tpl.tunjangan_keluarga) || 0) + (parseFloat(tpl.tkj) || 0) + (parseFloat(tpl.tky) || 0);
 
   const save = async () => {
     setBusy(true);
@@ -206,8 +208,12 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
                 <Input type="number" value={tpl.tunjangan_keluarga} onChange={e => setTpl(t => ({ ...t, tunjangan_keluarga: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono bg-white h-9" />
               </div>
               <div>
-                <Label className="text-[10px] font-mono uppercase text-slate-600 mb-1 block">TKJ (Kelebihan Jabatan)</Label>
+                <Label className="text-[10px] font-mono uppercase text-slate-600 mb-1 block">TKJ (Kelebihan Jam)</Label>
                 <Input type="number" value={tpl.tkj} onChange={e => setTpl(t => ({ ...t, tkj: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono bg-white h-9" />
+              </div>
+              <div>
+                <Label className="text-[10px] font-mono uppercase text-slate-600 mb-1 block">TKY (Kebijakan Yayasan)</Label>
+                <Input type="number" value={tpl.tky} onChange={e => setTpl(t => ({ ...t, tky: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono bg-white h-9" />
               </div>
             </div>
           </div>

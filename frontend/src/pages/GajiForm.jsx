@@ -29,7 +29,7 @@ const emptyForm = {
   pegawai_id: "", bulan: new Date().getMonth() + 1, tahun: new Date().getFullYear(),
   jenis: "bulanan", judul_khusus: "", periode_awal: "", periode_akhir: "",
   gaji_pokok: 0, tunjangan_tetap: 0,
-  tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0,
+  tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0, tky: 0,
   transport_harian: 0, tarif_jam: 0, hari_hadir: 0, jam_mengajar: 0,
   pendapatan_lain: [], potongan: [],
   catatan: "",
@@ -40,16 +40,18 @@ const normalizeTetapBreakdown = (src) => {
   const kes = parseFloat(src?.tunjangan_kesehatan) || 0;
   const kel = parseFloat(src?.tunjangan_keluarga) || 0;
   const tkj = parseFloat(src?.tkj) || 0;
-  const sum = jab + kes + kel + tkj;
+  const tky = parseFloat(src?.tky) || 0;
+  const sum = jab + kes + kel + tkj + tky;
   if (sum === 0 && (parseFloat(src?.tunjangan_tetap) || 0) > 0) {
     return {
       tunjangan_jabatan: parseFloat(src.tunjangan_tetap) || 0,
       tunjangan_kesehatan: 0,
       tunjangan_keluarga: 0,
       tkj: 0,
+      tky: 0,
     };
   }
-  return { tunjangan_jabatan: jab, tunjangan_kesehatan: kes, tunjangan_keluarga: kel, tkj };
+  return { tunjangan_jabatan: jab, tunjangan_kesehatan: kes, tunjangan_keluarga: kel, tkj, tky };
 };
 
 function Field({ label, children, required }) {
@@ -322,7 +324,8 @@ export default function GajiForm() {
     (parseFloat(form.tunjangan_jabatan) || 0) +
     (parseFloat(form.tunjangan_kesehatan) || 0) +
     (parseFloat(form.tunjangan_keluarga) || 0) +
-    (parseFloat(form.tkj) || 0);
+    (parseFloat(form.tkj) || 0) +
+    (parseFloat(form.tky) || 0);
 
   const totalPendapatan = pokokEff + transport +
     tetapBreakdownTotal +
@@ -462,7 +465,8 @@ export default function GajiForm() {
               <Field label="Tunjangan Jabatan"><Input data-testid="input-tunjangan-jabatan" type="number" value={form.tunjangan_jabatan} onChange={e => num("tunjangan_jabatan", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
               <Field label="Tunjangan Kesehatan"><Input data-testid="input-tunjangan-kesehatan" type="number" value={form.tunjangan_kesehatan} onChange={e => num("tunjangan_kesehatan", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
               <Field label="Tunjangan Keluarga"><Input data-testid="input-tunjangan-keluarga" type="number" value={form.tunjangan_keluarga} onChange={e => num("tunjangan_keluarga", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
-              <Field label="TKJ (Tunjangan Kelebihan Jabatan)"><Input data-testid="input-tkj" type="number" value={form.tkj} onChange={e => num("tkj", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
+              <Field label="TKJ (Tunjangan Kelebihan Jam)"><Input data-testid="input-tkj" type="number" value={form.tkj} onChange={e => num("tkj", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
+              <Field label="TKY (Tunjangan Kebijakan Yayasan)"><Input data-testid="input-tky" type="number" value={form.tky} onChange={e => num("tky", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
             </div>
             {isBulanan && (
               <>
@@ -596,8 +600,14 @@ export default function GajiForm() {
             )}
             {(parseFloat(form.tkj) || 0) > 0 && (
               <div className="flex justify-between text-xs pl-3 text-slate-500">
-                <span>• TKJ (Kelebihan Jabatan)</span>
+                <span>• TKJ (Kelebihan Jam)</span>
                 <span className="font-mono tabular">Rp {rupiah(form.tkj)}</span>
+              </div>
+            )}
+            {(parseFloat(form.tky) || 0) > 0 && (
+              <div className="flex justify-between text-xs pl-3 text-slate-500">
+                <span>• TKY (Kebijakan Yayasan)</span>
+                <span className="font-mono tabular">Rp {rupiah(form.tky)}</span>
               </div>
             )}
             <div className="flex justify-between text-sm">

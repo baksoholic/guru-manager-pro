@@ -38,7 +38,8 @@ const recomputeRowTotals = (row) => {
   const kes = Number(row.tunjangan_kesehatan || 0);
   const kel = Number(row.tunjangan_keluarga || 0);
   const tkj = Number(row.tkj || 0);
-  const tetap = jab + kes + kel + tkj;
+  const tky = Number(row.tky || 0);
+  const tetap = jab + kes + kel + tkj + tky;
 
   const hari = Number(row.hari_hadir || 0);
   const th = Number(row.transport_harian || 0);
@@ -276,6 +277,7 @@ export default function GajiBatchGrid({ onSaved }) {
           tunjangan_kesehatan: r.tunjangan_kesehatan,
           tunjangan_keluarga: r.tunjangan_keluarga,
           tkj: r.tkj,
+          tky: r.tky,
           transport_harian: r.transport_harian,
           hari_hadir: r.hari_hadir,
           tarif_jam: r.tarif_jam,
@@ -309,6 +311,7 @@ export default function GajiBatchGrid({ onSaved }) {
       tunjangan_kesehatan: 0,
       tunjangan_keluarga: 0,
       tkj: 0,
+      tky: 0,
       total_pendapatan: 0,
       total_potongan: 0,
       gaji_bersih: 0,
@@ -321,6 +324,7 @@ export default function GajiBatchGrid({ onSaved }) {
       acc.tunjangan_kesehatan += Number(r.tunjangan_kesehatan || 0);
       acc.tunjangan_keluarga += Number(r.tunjangan_keluarga || 0);
       acc.tkj += Number(r.tkj || 0);
+      acc.tky += Number(r.tky || 0);
       acc.total_pendapatan += Number(r.total_pendapatan || 0);
       acc.total_potongan += Number(r.total_potongan || 0);
       acc.gaji_bersih += Number(r.gaji_bersih || 0);
@@ -536,7 +540,7 @@ export default function GajiBatchGrid({ onSaved }) {
                   <th colSpan={2} className="sticky left-0 z-30 bg-slate-100 px-3 py-1.5 text-left border-r border-slate-300">
                     Data Pegawai
                   </th>
-                  <th colSpan={showTetapCols ? 5 : 1} className="bg-emerald-50 text-[#047857] px-2 py-1.5 text-center border-r border-slate-300">
+                  <th colSpan={showTetapCols ? 6 : 1} className="bg-emerald-50 text-[#047857] px-2 py-1.5 text-center border-r border-slate-300">
                     Gaji/Tunjangan Pokok &amp; Tunjangan Tetap
                   </th>
                   {showPresensiCols && (
@@ -572,7 +576,8 @@ export default function GajiBatchGrid({ onSaved }) {
                       <th className="px-2 py-2 text-right border-r border-slate-200 min-w-[115px] bg-emerald-50/40">Tunj. Jabatan</th>
                       <th className="px-2 py-2 text-right border-r border-slate-200 min-w-[115px] bg-emerald-50/40">Tunj. Kesehatan</th>
                       <th className="px-2 py-2 text-right border-r border-slate-200 min-w-[115px] bg-emerald-50/40">Tunj. Keluarga</th>
-                      <th className="px-2 py-2 text-right border-r border-slate-300 min-w-[110px] bg-emerald-50/40">TKJ</th>
+                      <th className="px-2 py-2 text-right border-r border-slate-200 min-w-[110px] bg-emerald-50/40" title="Tunjangan Kelebihan Jam">TKJ</th>
+                      <th className="px-2 py-2 text-right border-r border-slate-300 min-w-[110px] bg-emerald-50/40" title="Tunjangan Kebijakan Yayasan">TKY</th>
                     </>
                   )}
                   {showPresensiCols && (
@@ -687,7 +692,7 @@ export default function GajiBatchGrid({ onSaved }) {
                               className={cellInputCls}
                             />
                           </td>
-                          <td className="p-0 border-r border-slate-300">
+                          <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
                               disabled={isApproved}
@@ -696,6 +701,18 @@ export default function GajiBatchGrid({ onSaved }) {
                               onChange={e => updateCell(r.pegawai_id, "tkj", e.target.value)}
                               onKeyDown={e => handleCellKeyDown(e, rIdx, "tkj")}
                               data-cell={`${rIdx}:tkj`}
+                              className={cellInputCls}
+                            />
+                          </td>
+                          <td className="p-0 border-r border-slate-300">
+                            <Input
+                              type="number"
+                              disabled={isApproved}
+                              value={r.tky || 0}
+                              onFocus={e => e.target.select()}
+                              onChange={e => updateCell(r.pegawai_id, "tky", e.target.value)}
+                              onKeyDown={e => handleCellKeyDown(e, rIdx, "tky")}
+                              data-cell={`${rIdx}:tky`}
                               className={cellInputCls}
                             />
                           </td>
@@ -873,7 +890,8 @@ export default function GajiBatchGrid({ onSaved }) {
                       <td className="px-2 py-2 text-right border-r border-slate-200">{rupiah(totals.tunjangan_jabatan)}</td>
                       <td className="px-2 py-2 text-right border-r border-slate-200">{rupiah(totals.tunjangan_kesehatan)}</td>
                       <td className="px-2 py-2 text-right border-r border-slate-200">{rupiah(totals.tunjangan_keluarga)}</td>
-                      <td className="px-2 py-2 text-right border-r border-slate-300">{rupiah(totals.tkj)}</td>
+                      <td className="px-2 py-2 text-right border-r border-slate-200">{rupiah(totals.tkj)}</td>
+                      <td className="px-2 py-2 text-right border-r border-slate-300">{rupiah(totals.tky)}</td>
                     </>
                   )}
                   {showPresensiCols && <td colSpan={4} className="px-2 py-2 text-center border-r border-slate-300 text-slate-400">—</td>}

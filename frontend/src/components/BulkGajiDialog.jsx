@@ -28,6 +28,7 @@ export default function BulkGajiDialog({ onDone }) {
       tunjangan_kesehatan: 0,
       tunjangan_keluarga: 0,
       tkj: 0,
+      tky: 0,
       tunjangan_transport: 500000,
       potongan_bpjs: 160000,
       potongan_lainnya: 0,
@@ -128,7 +129,8 @@ export default function BulkGajiDialog({ onDone }) {
                 <div><Label className="text-xs">Tunjangan Jabatan</Label><Input type="number" value={form.template.tunjangan_jabatan} onChange={e => setT("tunjangan_jabatan", e.target.value)} className="rounded-sm font-mono h-9" /></div>
                 <div><Label className="text-xs">Tunjangan Kesehatan</Label><Input type="number" value={form.template.tunjangan_kesehatan} onChange={e => setT("tunjangan_kesehatan", e.target.value)} className="rounded-sm font-mono h-9" /></div>
                 <div><Label className="text-xs">Tunjangan Keluarga</Label><Input type="number" value={form.template.tunjangan_keluarga} onChange={e => setT("tunjangan_keluarga", e.target.value)} className="rounded-sm font-mono h-9" /></div>
-                <div><Label className="text-xs">TKJ (Kelebihan Jabatan)</Label><Input type="number" value={form.template.tkj} onChange={e => setT("tkj", e.target.value)} className="rounded-sm font-mono h-9" /></div>
+                <div><Label className="text-xs">TKJ (Kelebihan Jam)</Label><Input type="number" value={form.template.tkj} onChange={e => setT("tkj", e.target.value)} className="rounded-sm font-mono h-9" /></div>
+                <div><Label className="text-xs">TKY (Kebijakan Yayasan)</Label><Input type="number" value={form.template.tky} onChange={e => setT("tky", e.target.value)} className="rounded-sm font-mono h-9" /></div>
                 <div><Label className="text-xs">Tunjangan Transport</Label><Input type="number" value={form.template.tunjangan_transport} onChange={e => setT("tunjangan_transport", e.target.value)} className="rounded-sm font-mono h-9" /></div>
                 <div><Label className="text-xs">BPJS</Label><Input type="number" value={form.template.potongan_bpjs} onChange={e => setT("potongan_bpjs", e.target.value)} className="rounded-sm font-mono h-9" /></div>
               </div>

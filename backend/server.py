@@ -529,6 +529,7 @@ class GajiTemplate(BaseModel):
     tunjangan_kesehatan: float = 0
     tunjangan_keluarga: float = 0
     tkj: float = 0
+    tky: float = 0
     pendapatan_lain: List["KomponenGaji"] = []
     potongan: List["KomponenGaji"] = []
 
@@ -553,7 +554,8 @@ class GajiBase(BaseModel):
     tunjangan_jabatan: float = 0
     tunjangan_kesehatan: float = 0
     tunjangan_keluarga: float = 0
-    tkj: float = 0  # Tunjangan Kelebihan Jabatan
+    tkj: float = 0  # Tunjangan Kelebihan Jam
+    tky: float = 0  # Tunjangan Kebijakan Yayasan
     transport_harian: float = 0
     tarif_jam: float = 0
     hari_hadir: Optional[float] = None
@@ -2965,7 +2967,8 @@ TETAP_BREAKDOWN_FIELDS = (
     ("tunjangan_jabatan", "Tunjangan Jabatan"),
     ("tunjangan_kesehatan", "Tunjangan Kesehatan"),
     ("tunjangan_keluarga", "Tunjangan Keluarga"),
-    ("tkj", "TKJ (Tunjangan Kelebihan Jabatan)"),
+    ("tkj", "TKJ (Tunjangan Kelebihan Jam)"),
+    ("tky", "TKY (Tunjangan Kebijakan Yayasan)"),
 )
 
 
@@ -3331,6 +3334,7 @@ async def monthly_summary(
             "tunjangan_kesehatan": float(d.get("tunjangan_kesehatan", 0) or 0),
             "tunjangan_keluarga": float(d.get("tunjangan_keluarga", 0) or 0),
             "tkj": float(d.get("tkj", 0) or 0),
+            "tky": float(d.get("tky", 0) or 0),
             "tunjangan_tetap": tetap,
             "pendapatan_lain_total": round(pend_lain_total, 2),
             "total_pendapatan": pend,
@@ -3396,7 +3400,7 @@ async def export_rekap(
     det_headers = [
         "Unit", "NIP", "Nama Pegawai", "Jabatan", "Status Kepegawaian",
         "Bulan", "Tahun", "Jenis", "Status Slip",
-        "Gaji Pokok", "Tunj. Jabatan", "Tunj. Kesehatan", "Tunj. Keluarga", "TKJ",
+        "Gaji Pokok", "Tunj. Jabatan", "Tunj. Kesehatan", "Tunj. Keluarga", "TKJ", "TKY",
         "Total Tunj. Tetap", "Pendapatan Lain", "Total Pendapatan", "Total Potongan", "Gaji Bersih",
     ]
     ws_det.append(det_headers)
@@ -3407,22 +3411,22 @@ async def export_rekap(
         grouped.setdefault(r["unit"], []).append(r)
     for unit_name in sorted(grouped.keys()):
         rows_u = grouped[unit_name]
-        u_pokok = u_jab = u_kes = u_kel = u_tkj = u_tetap = u_lain = u_pend = u_pot = u_bersih = 0.0
+        u_pokok = u_jab = u_kes = u_kel = u_tkj = u_tky = u_tetap = u_lain = u_pend = u_pot = u_bersih = 0.0
         for r in rows_u:
             ws_det.append([
                 r["unit"], r["nip"], r["nama"], r["jabatan"], r["status_kepegawaian"],
                 r["nama_bulan"], r["tahun"], r["jenis"].upper(),
                 "Disetujui" if r["status"] == "approved" else "Draft",
-                r["gaji_pokok"], r["tunjangan_jabatan"], r["tunjangan_kesehatan"], r["tunjangan_keluarga"], r["tkj"],
+                r["gaji_pokok"], r["tunjangan_jabatan"], r["tunjangan_kesehatan"], r["tunjangan_keluarga"], r["tkj"], r["tky"],
                 r["tunjangan_tetap"], r["pendapatan_lain_total"], r["total_pendapatan"], r["total_potongan"], r["gaji_bersih"],
             ])
             u_pokok += r["gaji_pokok"]; u_jab += r["tunjangan_jabatan"]; u_kes += r["tunjangan_kesehatan"]
-            u_kel += r["tunjangan_keluarga"]; u_tkj += r["tkj"]; u_tetap += r["tunjangan_tetap"]
+            u_kel += r["tunjangan_keluarga"]; u_tkj += r["tkj"]; u_tky += r["tky"]; u_tetap += r["tunjangan_tetap"]
             u_lain += r["pendapatan_lain_total"]; u_pend += r["total_pendapatan"]
             u_pot += r["total_potongan"]; u_bersih += r["gaji_bersih"]
         ws_det.append([
             f"SUBTOTAL — {unit_name}", "", f"{len(rows_u)} slip", "", "", "", "", "", "",
-            round(u_pokok, 2), round(u_jab, 2), round(u_kes, 2), round(u_kel, 2), round(u_tkj, 2),
+            round(u_pokok, 2), round(u_jab, 2), round(u_kes, 2), round(u_kel, 2), round(u_tkj, 2), round(u_tky, 2),
             round(u_tetap, 2), round(u_lain, 2), round(u_pend, 2), round(u_pot, 2), round(u_bersih, 2),
         ])
         for cell in ws_det[ws_det.max_row]:
@@ -3679,7 +3683,8 @@ async def get_gaji_grid(
         kes_v = float(src_doc.get("tunjangan_kesehatan", 0) or 0)
         kel_v = float(src_doc.get("tunjangan_keluarga", 0) or 0)
         tkj_v = float(src_doc.get("tkj", 0) or 0)
-        tetap_v = round(jab_v + kes_v + kel_v + tkj_v, 2)
+        tky_v = float(src_doc.get("tky", 0) or 0)
+        tetap_v = round(jab_v + kes_v + kel_v + tkj_v + tky_v, 2)
         if tetap_v == 0 and float(src_doc.get("tunjangan_tetap", 0) or 0) > 0:
             jab_v = float(src_doc.get("tunjangan_tetap", 0) or 0)
             tetap_v = round(jab_v, 2)
@@ -3704,6 +3709,7 @@ async def get_gaji_grid(
             "tunjangan_kesehatan": kes_v,
             "tunjangan_keluarga": kel_v,
             "tkj": tkj_v,
+            "tky": tky_v,
             "tunjangan_tetap": tetap_v,
             "hari_hadir": hari_hadir,
             "hari_presensi": auto_hari,
@@ -3828,6 +3834,7 @@ async def bulk_save_gaji_grid(body: dict, user: UserOut = Depends(require_financ
             "tunjangan_kesehatan": round(float(r.get("tunjangan_kesehatan") or 0), 2),
             "tunjangan_keluarga": round(float(r.get("tunjangan_keluarga") or 0), 2),
             "tkj": round(float(r.get("tkj") or 0), 2),
+            "tky": round(float(r.get("tky") or 0), 2),
             "tunjangan_tetap": 0.0,
             "transport_harian": round(float(r.get("transport_harian") or 0), 2),
             "tarif_jam": round(float(r.get("tarif_jam") or 0), 2),
@@ -4026,7 +4033,7 @@ async def get_template(emp_id: str, user: UserOut = Depends(require_finance)):
         raise HTTPException(status_code=404, detail="Pegawai tidak ditemukan")
     tpl = emp.get("gaji_template") or {
         "gaji_pokok": 0, "tunjangan_tetap": 0,
-        "tunjangan_jabatan": 0, "tunjangan_kesehatan": 0, "tunjangan_keluarga": 0, "tkj": 0,
+        "tunjangan_jabatan": 0, "tunjangan_kesehatan": 0, "tunjangan_keluarga": 0, "tkj": 0, "tky": 0,
         "transport_harian": 0, "tarif_jam": 0, "pendapatan_lain": [], "potongan": [],
     }
     return _sync_tunjangan_tetap(dict(tpl))
@@ -4066,6 +4073,7 @@ async def gaji_prefill(pegawai_id: str, bulan: int, tahun: int, user: UserOut = 
             "tunjangan_kesehatan": float(prev.get("tunjangan_kesehatan", 0) or 0),
             "tunjangan_keluarga": float(prev.get("tunjangan_keluarga", 0) or 0),
             "tkj": float(prev.get("tkj", 0) or 0),
+            "tky": float(prev.get("tky", 0) or 0),
             "transport_harian": float(prev.get("transport_harian", 0) or 0),
             "tarif_jam": float(prev.get("tarif_jam", 0) or 0),
             "pendapatan_lain": tpl.get("pendapatan_lain") or [],
@@ -4145,6 +4153,7 @@ async def put_template(emp_id: str, body: dict, user: UserOut = Depends(require_
         "tunjangan_kesehatan": float(body.get("tunjangan_kesehatan", 0) or 0),
         "tunjangan_keluarga": float(body.get("tunjangan_keluarga", 0) or 0),
         "tkj": float(body.get("tkj", 0) or 0),
+        "tky": float(body.get("tky", 0) or 0),
         "transport_harian": float(body.get("transport_harian", 0) or 0),
         "tarif_jam": float(body.get("tarif_jam", 0) or 0),
         "pendapatan_lain": [{"nama": k.get("nama", ""), "jumlah": float(k.get("jumlah", 0) or 0)}
@@ -4264,7 +4273,7 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
         th = float(src.get("transport_harian", 0) or 0)
         tj = float(src.get("tarif_jam", 0) or 0)
         kh = await _kehadiran(emp["id"], bulan, tahun, p_awal, p_akhir)
-        t_jab, t_kes, t_kel, t_tkj = 0.0, 0.0, 0.0, 0.0
+        t_jab, t_kes, t_kel, t_tkj, t_tky = 0.0, 0.0, 0.0, 0.0, 0.0
         if src and (src.get("gaji_pokok") or tj or src.get("tunjangan_tetap") or src.get("transport_harian")):
             _sync_tunjangan_tetap(src)
             pokok = kh["jam_mengajar"] * tj if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else float(src.get("gaji_pokok", 0) or 0)
@@ -4272,6 +4281,7 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
             t_kes = float(src.get("tunjangan_kesehatan", 0) or 0)
             t_kel = float(src.get("tunjangan_keluarga", 0) or 0)
             t_tkj = float(src.get("tkj", 0) or 0)
+            t_tky = float(src.get("tky", 0) or 0)
             tetap = float(src.get("tunjangan_tetap", 0) or 0)
             pendapatan_lain = [dict(k) for k in (tpl.get("pendapatan_lain") or [])]
             potongan_arr = [dict(k) for k in (tpl.get("potongan") or [])]
@@ -4314,7 +4324,8 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
             t_kes = float(template.get("tunjangan_kesehatan", 0) or 0)
             t_kel = float(template.get("tunjangan_keluarga", 0) or 0)
             t_tkj = float(template.get("tkj", 0) or 0)
-            b_sum = t_jab + t_kes + t_kel + t_tkj
+            t_tky = float(template.get("tky", 0) or 0)
+            b_sum = t_jab + t_kes + t_kel + t_tkj + t_tky
             tetap = round(b_sum, 2) if b_sum > 0 else float(template.get("tunjangan_tetap", 0) or 0)
             trans = 0 if th else float(template.get("tunjangan_transport", 0) or 0)
             bpjs = float(template.get("potongan_bpjs", 0) or 0)
@@ -4334,7 +4345,7 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
             "periode_awal": p_awal, "periode_akhir": p_akhir,
             "gaji_pokok": pokok, "tunjangan_tetap": tetap,
             "tunjangan_jabatan": t_jab, "tunjangan_kesehatan": t_kes,
-            "tunjangan_keluarga": t_kel, "tkj": t_tkj,
+            "tunjangan_keluarga": t_kel, "tkj": t_tkj, "tky": t_tky,
             "transport_harian": th, "tarif_jam": tj,
             "pendapatan_lain": pendapatan_lain,
             "potongan": potongan_arr,

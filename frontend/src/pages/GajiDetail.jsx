@@ -181,14 +181,15 @@ export default function GajiDetail() {
             {(g.tunjangan_jabatan || 0) > 0 && <LineRow label="Tunjangan Jabatan" value={g.tunjangan_jabatan} />}
             {(g.tunjangan_kesehatan || 0) > 0 && <LineRow label="Tunjangan Kesehatan" value={g.tunjangan_kesehatan} />}
             {(g.tunjangan_keluarga || 0) > 0 && <LineRow label="Tunjangan Keluarga" value={g.tunjangan_keluarga} />}
-            {(g.tkj || 0) > 0 && <LineRow label="TKJ (Tunjangan Kelebihan Jabatan)" value={g.tkj} />}
-            {(g.tunjangan_jabatan || 0) === 0 && (g.tunjangan_kesehatan || 0) === 0 && (g.tunjangan_keluarga || 0) === 0 && (g.tkj || 0) === 0 && (g.tunjangan_tetap || 0) > 0 && (
+            {(g.tkj || 0) > 0 && <LineRow label="TKJ (Tunjangan Kelebihan Jam)" value={g.tkj} />}
+            {(g.tky || 0) > 0 && <LineRow label="TKY (Tunjangan Kebijakan Yayasan)" value={g.tky} />}
+            {(g.tunjangan_jabatan || 0) === 0 && (g.tunjangan_kesehatan || 0) === 0 && (g.tunjangan_keluarga || 0) === 0 && (g.tkj || 0) === 0 && (g.tky || 0) === 0 && (g.tunjangan_tetap || 0) > 0 && (
               <LineRow label="Tunjangan Tetap" value={g.tunjangan_tetap} />
             )}
             {pendapatan_lain.map((k, i) => (
               <LineRow key={i} label={k.qty && k.tarif ? `${k.nama} (${k.qty} × Rp ${rupiah(k.tarif)})` : k.nama} value={k.jumlah} />
             ))}
-            {pendapatan_lain.length === 0 && (g.tunjangan_tetap || 0) === 0 && (g.tunjangan_jabatan || 0) === 0 && (g.tunjangan_kesehatan || 0) === 0 && (g.tunjangan_keluarga || 0) === 0 && (g.tkj || 0) === 0 && (
+            {pendapatan_lain.length === 0 && (g.tunjangan_tetap || 0) === 0 && (g.tunjangan_jabatan || 0) === 0 && (g.tunjangan_kesehatan || 0) === 0 && (g.tunjangan_keluarga || 0) === 0 && (g.tkj || 0) === 0 && (g.tky || 0) === 0 && (
               <p className="text-xs text-slate-400 py-2 font-mono">Tidak ada tambahan</p>
             )}
             <TotalRow label="Total Pendapatan" value={g.total_pendapatan} />
