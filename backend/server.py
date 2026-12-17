@@ -530,6 +530,9 @@ class GajiTemplate(BaseModel):
     tunjangan_keluarga: float = 0
     tkj: float = 0
     tky: float = 0
+    transport_harian: float = 0
+    tarif_jam: float = 0
+    jam_mengajar: float = 0
     pendapatan_lain: List["KomponenGaji"] = []
     potongan: List["KomponenGaji"] = []
 
@@ -3629,14 +3632,14 @@ async def get_gaji_grid(
             src_doc = cur
             source = "existing"
             hari_hadir = float(cur.get("hari_hadir") if cur.get("hari_hadir") is not None else (inp.get("hari_hadir") if inp.get("hari_hadir") is not None else auto_hari))
-            jam_mengajar = float(cur.get("jam_mengajar") if cur.get("jam_mengajar") is not None else (inp.get("jam_mengajar") or 0))
+            jam_mengajar = float(cur.get("jam_mengajar") if cur.get("jam_mengajar") is not None else (inp.get("jam_mengajar") or tpl.get("jam_mengajar") or 0))
             pend_list = [x for x in (cur.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
             pot_list = list(cur.get("potongan") or [])
         elif prev:
             src_doc = _sync_tunjangan_tetap({**prev})
             source = "prev_month"
             hari_hadir = float(inp.get("hari_hadir") if inp.get("hari_hadir") is not None else auto_hari)
-            jam_mengajar = float(inp.get("jam_mengajar") or 0)
+            jam_mengajar = float(inp.get("jam_mengajar") or prev.get("jam_mengajar") or tpl.get("jam_mengajar") or 0)
             tpl_pend = [x for x in (tpl.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
             pend_list = tpl_pend if tpl_pend else [x for x in (prev.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
             pot_list = list(tpl.get("potongan") or []) or list(prev.get("potongan") or [])
@@ -3644,7 +3647,7 @@ async def get_gaji_grid(
             src_doc = _sync_tunjangan_tetap({**tpl})
             source = "template"
             hari_hadir = float(inp.get("hari_hadir") if inp.get("hari_hadir") is not None else auto_hari)
-            jam_mengajar = float(inp.get("jam_mengajar") or 0)
+            jam_mengajar = float(inp.get("jam_mengajar") or tpl.get("jam_mengajar") or 0)
             pend_list = [x for x in (tpl.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
             pot_list = list(tpl.get("potongan") or [])
         else:
@@ -4043,7 +4046,7 @@ async def get_template(emp_id: str, user: UserOut = Depends(require_finance)):
     tpl = emp.get("gaji_template") or {
         "gaji_pokok": 0, "tunjangan_tetap": 0,
         "tunjangan_jabatan": 0, "tunjangan_kesehatan": 0, "tunjangan_keluarga": 0, "tkj": 0, "tky": 0,
-        "transport_harian": 0, "tarif_jam": 0, "pendapatan_lain": [], "potongan": [],
+        "transport_harian": 0, "tarif_jam": 0, "jam_mengajar": 0, "pendapatan_lain": [], "potongan": [],
     }
     return _sync_tunjangan_tetap(dict(tpl))
 
@@ -4085,6 +4088,7 @@ async def gaji_prefill(pegawai_id: str, bulan: int, tahun: int, user: UserOut = 
             "tky": float(prev.get("tky", 0) or 0),
             "transport_harian": float(prev.get("transport_harian", 0) or 0),
             "tarif_jam": float(prev.get("tarif_jam", 0) or 0),
+            "jam_mengajar": float(prev.get("jam_mengajar") or tpl.get("jam_mengajar") or 0),
             "pendapatan_lain": tpl.get("pendapatan_lain") or [],
             "potongan": tpl.get("potongan") or [],
         })
@@ -4095,13 +4099,16 @@ async def gaji_prefill(pegawai_id: str, bulan: int, tahun: int, user: UserOut = 
         prefill_source = "template"
     else:
         merged_tpl = {}
+    kh_prefill = await _kehadiran(pegawai_id, bulan, tahun)
+    if not kh_prefill.get("jam_mengajar"):
+        kh_prefill["jam_mengajar"] = float(merged_tpl.get("jam_mengajar") or tpl.get("jam_mengajar") or 0)
     return {
         "status_kepegawaian": emp.get("status_kepegawaian", ""),
         "label_pokok": _label_pokok(emp.get("status_kepegawaian")),
         "template": merged_tpl,
         "prefill_source": prefill_source,
         "prev_periode": prev_periode,
-        **(await _kehadiran(pegawai_id, bulan, tahun)),
+        **kh_prefill,
     }
 
 
@@ -4165,6 +4172,7 @@ async def put_template(emp_id: str, body: dict, user: UserOut = Depends(require_
         "tky": float(body.get("tky", 0) or 0),
         "transport_harian": float(body.get("transport_harian", 0) or 0),
         "tarif_jam": float(body.get("tarif_jam", 0) or 0),
+        "jam_mengajar": max(0.0, float(body.get("jam_mengajar", 0) or 0)),
         "pendapatan_lain": [{"nama": k.get("nama", ""), "jumlah": float(k.get("jumlah", 0) or 0)}
                              for k in (body.get("pendapatan_lain") or []) if k.get("nama")],
         "potongan": [{"nama": k.get("nama", ""), "jumlah": float(k.get("jumlah", 0) or 0)}
@@ -4282,10 +4290,11 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
         th = float(src.get("transport_harian", 0) or 0)
         tj = float(src.get("tarif_jam", 0) or 0)
         kh = await _kehadiran(emp["id"], bulan, tahun, p_awal, p_akhir)
+        eff_jam_bulk = kh["jam_mengajar"] if kh["jam_mengajar"] > 0 else float(src.get("jam_mengajar") or tpl.get("jam_mengajar") or 0)
         t_jab, t_kes, t_kel, t_tkj, t_tky = 0.0, 0.0, 0.0, 0.0, 0.0
         if src and (src.get("gaji_pokok") or tj or src.get("tunjangan_tetap") or src.get("transport_harian")):
             _sync_tunjangan_tetap(src)
-            pokok = kh["jam_mengajar"] * tj if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else float(src.get("gaji_pokok", 0) or 0)
+            pokok = eff_jam_bulk * tj if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else float(src.get("gaji_pokok", 0) or 0)
             t_jab = float(src.get("tunjangan_jabatan", 0) or 0)
             t_kes = float(src.get("tunjangan_kesehatan", 0) or 0)
             t_kel = float(src.get("tunjangan_keluarga", 0) or 0)
@@ -4355,7 +4364,7 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
             "gaji_pokok": pokok, "tunjangan_tetap": tetap,
             "tunjangan_jabatan": t_jab, "tunjangan_kesehatan": t_kes,
             "tunjangan_keluarga": t_kel, "tkj": t_tkj, "tky": t_tky,
-            "transport_harian": th, "tarif_jam": tj,
+            "transport_harian": th, "tarif_jam": tj, "jam_mengajar": eff_jam_bulk,
             "pendapatan_lain": pendapatan_lain,
             "potongan": potongan_arr,
             "catatan": template.get("catatan", ""),

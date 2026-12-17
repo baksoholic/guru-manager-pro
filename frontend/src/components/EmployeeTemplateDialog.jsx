@@ -112,7 +112,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
   const [tpl, setTpl] = useState({
     gaji_pokok: 0, tunjangan_tetap: 0,
     tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0, tky: 0,
-    transport_harian: 0, tarif_jam: 0, pendapatan_lain: [], potongan: [],
+    transport_harian: 0, tarif_jam: 0, jam_mengajar: 0, pendapatan_lain: [], potongan: [],
   });
 
   useEffect(() => {
@@ -145,6 +145,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
           tky,
           transport_harian: data.transport_harian || 0,
           tarif_jam: data.tarif_jam || 0,
+          jam_mengajar: data.jam_mengajar || 0,
           pendapatan_lain: data.pendapatan_lain || [],
           potongan: data.potongan || [],
         });
@@ -179,18 +180,42 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
         </DialogHeader>
 
         <div className="space-y-5">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">{isTM ? "Tarif Tatap Muka / Jam" : labelPokok}</Label>
               {isTM
                 ? <Input data-testid="tpl-tarif-jam" type="number" value={tpl.tarif_jam} onChange={e => setTpl(t => ({ ...t, tarif_jam: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
                 : <Input data-testid="tpl-pokok" type="number" value={tpl.gaji_pokok} onChange={e => setTpl(t => ({ ...t, gaji_pokok: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />}
             </div>
+            {isTM ? (
+              <div>
+                <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Jumlah Jam Mengajar (PTTY)</Label>
+                <Input
+                  data-testid="tpl-jam-mengajar"
+                  type="number"
+                  min={0}
+                  step="0.5"
+                  value={tpl.jam_mengajar}
+                  onChange={e => setTpl(t => ({ ...t, jam_mengajar: parseFloat(e.target.value) || 0 }))}
+                  className="rounded-sm font-mono"
+                />
+                <p className="text-[10px] font-mono text-[#047857] mt-1">
+                  Perkiraan Tunj. Tatap Muka: Rp {rupiah((parseFloat(tpl.jam_mengajar) || 0) * (parseFloat(tpl.tarif_jam) || 0))}
+                </p>
+              </div>
+            ) : (
+              <div>
+                <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Total Tunjangan Tetap</Label>
+                <Input readOnly value={`Rp ${rupiah(tetapSum)}`} className="rounded-sm font-mono bg-slate-50" />
+              </div>
+            )}
+          </div>
+          {isTM && (
             <div>
               <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Total Tunjangan Tetap</Label>
               <Input readOnly value={`Rp ${rupiah(tetapSum)}`} className="rounded-sm font-mono bg-slate-50" />
             </div>
-          </div>
+          )}
 
           <div className="p-3 rounded-sm border border-emerald-100 bg-emerald-50/30 space-y-3">
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857]">Breakdown Pendapatan Tetap</p>

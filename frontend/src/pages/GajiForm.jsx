@@ -303,7 +303,7 @@ export default function GajiForm() {
           transport_harian: t.transport_harian || 0,
           tarif_jam: t.tarif_jam || 0,
           hari_hadir: data.hari_hadir ?? 0,
-          jam_mengajar: data.jam_mengajar ?? 0,
+          jam_mengajar: data.jam_mengajar || t.jam_mengajar || 0,
           pendapatan_lain: t.pendapatan_lain || [],
           potongan: t.potongan || [],
         }));
