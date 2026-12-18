@@ -297,19 +297,23 @@ export default function GajiForm() {
       setInfo(data);
       if (!isEdit && isBulanan && lastPrefillKey.current !== key) {
         const t = data.template || {};
+        const flMode = /FREELANCE/i.test(data.status_kepegawaian || "");
+        const initPend = (t.pendapatan_lain && t.pendapatan_lain.length > 0)
+          ? t.pendapatan_lain
+          : (flMode ? [{ nama: "Honor Ekskul", qty: 1, tarif: 0, jumlah: 0 }] : []);
         setForm(f => ({
           ...f,
           periode_awal: data.periode_awal || f.periode_awal,
           periode_akhir: data.periode_akhir || f.periode_akhir,
-          gaji_pokok: t.gaji_pokok || 0,
+          gaji_pokok: flMode ? 0 : (t.gaji_pokok || 0),
           tunjangan_tetap: t.tunjangan_tetap || 0,
           ...normalizeTetapBreakdown(t),
-          transport_harian: t.transport_harian || 0,
-          tarif_jam: t.tarif_jam || 0,
-          hari_hadir: data.hari_hadir ?? 0,
-          jam_mengajar: data.jam_mengajar || t.jam_mengajar || 0,
-          rincian_mengajar: Array.isArray(t.rincian_mengajar) ? t.rincian_mengajar : [],
-          pendapatan_lain: t.pendapatan_lain || [],
+          transport_harian: flMode ? 0 : (t.transport_harian || 0),
+          tarif_jam: flMode ? 0 : (t.tarif_jam || 0),
+          hari_hadir: flMode ? 0 : (data.hari_hadir ?? 0),
+          jam_mengajar: flMode ? 0 : (data.jam_mengajar || t.jam_mengajar || 0),
+          rincian_mengajar: (!flMode && Array.isArray(t.rincian_mengajar)) ? t.rincian_mengajar : [],
+          pendapatan_lain: initPend,
           potongan: t.potongan || [],
         }));
       } else if (!isEdit && isBulanan) {
@@ -322,14 +326,20 @@ export default function GajiForm() {
       lastPrefillKey.current = key;
     }).catch(() => {});
   }, [form.pegawai_id, form.bulan, form.tahun, isEdit, isBulanan]);
-  const isTM = isBulanan && info.label_pokok === "Tunjangan Tatap Muka";
+  const isFreelance = isBulanan && /FREELANCE/i.test(info.status_kepegawaian || "");
+  const isTM = isBulanan && !isFreelance && info.label_pokok === "Tunjangan Tatap Muka";
   const rincianMengajar = isTM && Array.isArray(form.rincian_mengajar) ? form.rincian_mengajar : [];
   const hasMultiUnit = rincianMengajar.length > 0;
-  const effHari = isBulanan ? Math.max(0, Math.min(31, parseFloat(form.hari_hadir) || 0)) : 0;
-  const effJam = isBulanan
+  const hasMultiUnitHari = hasMultiUnit && rincianMengajar.some(r => (parseFloat(r.hari_hadir) || 0) > 0);
+  const effHari = (isBulanan && !isFreelance)
+    ? (hasMultiUnitHari ? rincianMengajar.reduce((s, r) => s + (parseFloat(r.hari_hadir) || 0), 0) : Math.max(0, Math.min(31, parseFloat(form.hari_hadir) || 0)))
+    : 0;
+  const effJam = (isBulanan && !isFreelance)
     ? (hasMultiUnit ? rincianMengajar.reduce((s, r) => s + (parseFloat(r.jam_mengajar) || 0), 0) : Math.max(0, parseFloat(form.jam_mengajar) || 0))
     : 0;
-  const pokokEff = isTM
+  const pokokEff = isFreelance
+    ? 0
+    : isTM
     ? (hasMultiUnit ? rincianMengajar.reduce((s, r) => s + Math.round((parseFloat(r.jam_mengajar) || 0) * (parseFloat(r.tarif_jam) || 0)), 0) : effJam * (parseFloat(form.tarif_jam) || 0))
     : (parseFloat(form.gaji_pokok) || 0);
 
@@ -337,20 +347,41 @@ export default function GajiForm() {
     const clean = nextRows.map(r => {
       const jam = Math.max(0, parseFloat(r.jam_mengajar) || 0);
       const tarif = Math.max(0, parseFloat(r.tarif_jam) || 0);
-      return { ...r, jam_mengajar: jam, tarif_jam: tarif, jumlah: Math.round(jam * tarif) };
+      const hari = Math.max(0, parseFloat(r.hari_hadir) || 0);
+      const tr = Math.max(0, parseFloat(r.transport_harian) || 0);
+      const effTr = tr > 0 ? tr : (parseFloat(form.transport_harian) || 0);
+      return {
+        ...r,
+        jam_mengajar: jam,
+        tarif_jam: tarif,
+        jumlah: Math.round(jam * tarif),
+        hari_hadir: hari,
+        transport_harian: tr,
+        jumlah_transport: Math.round(hari * effTr),
+      };
     });
     const totJam = clean.reduce((s, r) => s + r.jam_mengajar, 0);
     const totRp = clean.reduce((s, r) => s + r.jumlah, 0);
+    const hasHari = clean.some(r => r.hari_hadir > 0);
+    const totHari = clean.reduce((s, r) => s + r.hari_hadir, 0);
     setForm(f => ({
       ...f,
       rincian_mengajar: clean,
       ...(clean.length > 0 ? {
         jam_mengajar: totJam,
         tarif_jam: totJam > 0 ? Math.round(totRp / totJam) : f.tarif_jam,
+        ...(hasHari ? { hari_hadir: totHari } : {}),
       } : {}),
     }));
   };
-  const transport = isBulanan ? effHari * (parseFloat(form.transport_harian) || 0) : 0;
+  const transport = isBulanan
+    ? (hasMultiUnitHari
+        ? rincianMengajar.reduce((s, r) => {
+            const effTr = (parseFloat(r.transport_harian) || 0) > 0 ? (parseFloat(r.transport_harian) || 0) : (parseFloat(form.transport_harian) || 0);
+            return s + Math.round((parseFloat(r.hari_hadir) || 0) * effTr);
+          }, 0)
+        : effHari * (parseFloat(form.transport_harian) || 0))
+    : 0;
   const sdmHasPresensi = (info.hari_presensi || 0) > 0 || !!info.manual;
 
   const tetapBreakdownTotal =
@@ -467,7 +498,7 @@ export default function GajiForm() {
                   </Field>
                 </div>
               )}
-              {isBulanan && (info.periode_awal || form.periode_awal) && (
+              {isBulanan && !isFreelance && (info.periode_awal || form.periode_awal) && (
                 <div className="md:col-span-3 space-y-2">
                   <div className="text-xs font-mono text-[#047857] bg-emerald-50 border border-emerald-200 rounded-sm px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                     <span>
@@ -488,7 +519,11 @@ export default function GajiForm() {
           <div className="pt-4 border-t border-slate-100">
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">{isBulanan ? "Pendapatan Tetap" : (form.judul_khusus || "Nominal THR / Bonus")}</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {isTM ? (
+              {isFreelance ? (
+                <div className="p-3 rounded-sm border border-sky-200 bg-sky-50/40 text-xs text-slate-700 flex items-center">
+                  <span><strong className="text-[#0284c7]">Status Freelance:</strong> Hanya menggunakan <strong>Tunjangan Tetap</strong> dan <strong>Jumlah Kehadiran Ekskul × Honor Ekskul</strong>.</span>
+                </div>
+              ) : isTM ? (
                 <Field label={hasMultiUnit ? `Total Tunj. Tatap Muka (${effJam} jam lintas ${rincianMengajar.length} unit)` : `Tarif Tatap Muka / Jam (× ${effJam} jam mengajar)`}>
                   {hasMultiUnit ? (
                     <Input readOnly value={`Rp ${rupiah(pokokEff)}`} className="rounded-sm font-mono bg-slate-50 font-semibold text-[#047857]" />
@@ -517,7 +552,7 @@ export default function GajiForm() {
                     size="sm"
                     variant="outline"
                     data-testid="add-unit-mengajar-btn"
-                    onClick={() => syncRincianForm([...(form.rincian_mengajar || []), { unit: unitList[0] || "", jam_mengajar: 0, tarif_jam: form.tarif_jam || 0, jumlah: 0 }])}
+                    onClick={() => syncRincianForm([...(form.rincian_mengajar || []), { unit: unitList[0] || "", jam_mengajar: 0, tarif_jam: form.tarif_jam || 0, jumlah: 0, hari_hadir: 0, transport_harian: form.transport_harian || 0, jumlah_transport: 0 }])}
                     className="rounded-sm h-8 text-xs bg-white"
                   >
                     <PlusCircle size={14} weight="bold" className="mr-1.5" /> Tambah Unit Mengajar
@@ -525,56 +560,95 @@ export default function GajiForm() {
                 </div>
                 {hasMultiUnit && (
                   <div className="space-y-2">
-                    {rincianMengajar.map((rm, idx) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-sm border border-sky-100">
-                        <div className="col-span-4">
-                          <select
-                            value={rm.unit || ""}
-                            onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, unit: e.target.value } : x))}
-                            className="w-full h-9 px-2 text-xs rounded-sm border border-slate-200 bg-white"
-                          >
-                            <option value="">-- Pilih Unit --</option>
-                            {rm.unit && !unitList.includes(rm.unit) && <option value={rm.unit}>{rm.unit}</option>}
-                            {unitList.map(u => <option key={u} value={u}>{u}</option>)}
-                          </select>
+                    {rincianMengajar.map((rm, idx) => {
+                      const effTr = (parseFloat(rm.transport_harian) || 0) > 0 ? (parseFloat(rm.transport_harian) || 0) : (parseFloat(form.transport_harian) || 0);
+                      const subJam = (parseFloat(rm.jam_mengajar) || 0) * (parseFloat(rm.tarif_jam) || 0);
+                      const subTrans = (parseFloat(rm.hari_hadir) || 0) * effTr;
+                      return (
+                      <div key={idx} className="bg-white p-2.5 rounded-sm border border-sky-100 space-y-2">
+                        <div className="grid grid-cols-12 gap-2 items-center">
+                          <div className="col-span-5">
+                            <select
+                              value={rm.unit || ""}
+                              onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, unit: e.target.value } : x))}
+                              className="w-full h-9 px-2 text-xs rounded-sm border border-slate-200 bg-white"
+                            >
+                              <option value="">-- Pilih Unit --</option>
+                              {rm.unit && !unitList.includes(rm.unit) && <option value={rm.unit}>{rm.unit}</option>}
+                              {unitList.map(u => <option key={u} value={u}>{u}</option>)}
+                            </select>
+                          </div>
+                          <div className="col-span-2">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={rm.jam_mengajar}
+                              onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, jam_mengajar: e.target.value } : x))}
+                              placeholder="Jam"
+                              title="Jam Mengajar"
+                              className="h-9 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-3">
+                            <Input
+                              type="number"
+                              min={0}
+                              value={rm.tarif_jam}
+                              onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, tarif_jam: e.target.value } : x))}
+                              placeholder="Tarif/Jam"
+                              title="Tarif/Jam"
+                              className="h-9 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-1 text-right font-mono text-xs font-semibold text-[#047857]">
+                            {rupiah(subJam)}
+                          </div>
+                          <div className="col-span-1 flex justify-end">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => syncRincianForm(rincianMengajar.filter((_, i) => i !== idx))}
+                              className="h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50"
+                            >
+                              <Trash size={14} weight="bold" />
+                            </Button>
+                          </div>
                         </div>
-                        <div className="col-span-2">
-                          <Input
-                            type="number"
-                            min={0}
-                            step="0.5"
-                            value={rm.jam_mengajar}
-                            onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, jam_mengajar: e.target.value } : x))}
-                            placeholder="Jam"
-                            className="h-9 text-xs font-mono text-right rounded-sm"
-                          />
-                        </div>
-                        <div className="col-span-3">
-                          <Input
-                            type="number"
-                            min={0}
-                            value={rm.tarif_jam}
-                            onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, tarif_jam: e.target.value } : x))}
-                            placeholder="Tarif/Jam"
-                            className="h-9 text-xs font-mono text-right rounded-sm"
-                          />
-                        </div>
-                        <div className="col-span-2 text-right font-mono text-xs font-semibold text-[#047857]">
-                          Rp {rupiah((parseFloat(rm.jam_mengajar) || 0) * (parseFloat(rm.tarif_jam) || 0))}
-                        </div>
-                        <div className="col-span-1 flex justify-end">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => syncRincianForm(rincianMengajar.filter((_, i) => i !== idx))}
-                            className="h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50"
-                          >
-                            <Trash size={14} weight="bold" />
-                          </Button>
+                        <div className="grid grid-cols-12 gap-2 items-center text-[11px] pt-1.5 border-t border-slate-100">
+                          <span className="col-span-5 text-slate-500 font-mono pl-1">Kehadiran &amp; Transport Unit:</span>
+                          <div className="col-span-2">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={31}
+                              step="0.5"
+                              value={rm.hari_hadir || 0}
+                              onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, hari_hadir: e.target.value } : x))}
+                              placeholder="Hari"
+                              title="Jumlah Hari Hadir di unit ini"
+                              className="h-8 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-3">
+                            <Input
+                              type="number"
+                              min={0}
+                              value={rm.transport_harian || 0}
+                              onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, transport_harian: e.target.value } : x))}
+                              placeholder="Transport/Hr"
+                              title="Tarif Transport / Hari (0 = pakai tarif default)"
+                              className="h-8 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-2 text-right font-mono text-xs font-semibold text-[#0284c7]">
+                            Rp {rupiah(subTrans)}
+                          </div>
                         </div>
                       </div>
-                    ))}
+                    );
+                    })}
                   </div>
                 )}
               </div>
@@ -586,7 +660,7 @@ export default function GajiForm() {
               <Field label="TKJ (Tunjangan Kelebihan Jam)"><Input data-testid="input-tkj" type="number" value={form.tkj} onChange={e => num("tkj", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
               <Field label="TKY (Tunjangan Kebijakan Yayasan)"><Input data-testid="input-tky" type="number" value={form.tky} onChange={e => num("tky", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
             </div>
-            {isBulanan && (
+            {isBulanan && !isFreelance && (
               <>
                 <div className={`mt-4 p-4 rounded-sm border ${sdmHasPresensi ? "border-slate-200 bg-slate-50/60" : "border-amber-200 bg-amber-50/40"}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -700,6 +774,15 @@ export default function GajiForm() {
               <span className="text-slate-600">Transport ({effHari} hari)</span>
               <span className="font-mono tabular text-slate-900">Rp {rupiah(transport)}</span>
             </div>
+            {hasMultiUnitHari && rincianMengajar.filter(rm => (parseFloat(rm.hari_hadir) || 0) > 0).map((rm, idx) => {
+              const effTr = (parseFloat(rm.transport_harian) || 0) > 0 ? (parseFloat(rm.transport_harian) || 0) : (parseFloat(form.transport_harian) || 0);
+              return (
+                <div key={`tr-${idx}`} className="flex justify-between text-xs pl-3 text-slate-500">
+                  <span>• {rm.unit || "-"} ({rm.hari_hadir} hr × Rp {rupiah(effTr)})</span>
+                  <span className="font-mono tabular">Rp {rupiah((parseFloat(rm.hari_hadir) || 0) * effTr)}</span>
+                </div>
+              );
+            })}
             <div className="flex justify-between text-sm">
               <span className="text-slate-600">Tunjangan Tetap</span>
               <span className="font-mono tabular text-slate-900">Rp {rupiah(tetapBreakdownTotal)}</span>

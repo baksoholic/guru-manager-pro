@@ -105,7 +105,8 @@ function DynamicList({ items, setItems, presets, testPrefix, color }) {
 
 export default function EmployeeTemplateDialog({ empId, empName, status, onDone }) {
   const isTM = /PTTY/i.test(status || "");
-  const labelPokok = /PKWT|FREELANCE/i.test(status || "") ? "Tunjangan Pokok" : "Gaji/Tunjangan Pokok";
+  const isFreelance = /FREELANCE/i.test(status || "");
+  const labelPokok = /PKWT/i.test(status || "") ? "Tunjangan Pokok" : "Gaji/Tunjangan Pokok";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [presets, setPresets] = useState({ insentif: DEFAULT_PRESET_PENDAPATAN, potongan: DEFAULT_PRESET_POTONGAN });
@@ -150,7 +151,9 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
           tarif_jam: data.tarif_jam || 0,
           jam_mengajar: data.jam_mengajar || 0,
           rincian_mengajar: Array.isArray(data.rincian_mengajar) ? data.rincian_mengajar : [],
-          pendapatan_lain: data.pendapatan_lain || [],
+          pendapatan_lain: (data.pendapatan_lain && data.pendapatan_lain.length > 0)
+            ? data.pendapatan_lain
+            : (isFreelance ? [{ nama: "Honor Ekskul", qty: 1, tarif: 0, jumlah: 0 }] : []),
           potongan: data.potongan || [],
         });
       } catch { /* new */ }
@@ -161,7 +164,18 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
     const clean = nextRows.map(r => {
       const jam = Math.max(0, parseFloat(r.jam_mengajar) || 0);
       const tarif = Math.max(0, parseFloat(r.tarif_jam) || 0);
-      return { ...r, jam_mengajar: jam, tarif_jam: tarif, jumlah: Math.round(jam * tarif) };
+      const hari = Math.max(0, parseFloat(r.hari_hadir) || 0);
+      const tr = Math.max(0, parseFloat(r.transport_harian) || 0);
+      const effTr = tr > 0 ? tr : (parseFloat(tpl.transport_harian) || 0);
+      return {
+        ...r,
+        jam_mengajar: jam,
+        tarif_jam: tarif,
+        jumlah: Math.round(jam * tarif),
+        hari_hadir: hari,
+        transport_harian: tr,
+        jumlah_transport: Math.round(hari * effTr),
+      };
     });
     const totJam = clean.reduce((s, r) => s + r.jam_mengajar, 0);
     const totRp = clean.reduce((s, r) => s + r.jumlah, 0);
@@ -202,36 +216,42 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
         </DialogHeader>
 
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">{isTM ? "Tarif Tatap Muka / Jam" : labelPokok}</Label>
-              {isTM
-                ? <Input data-testid="tpl-tarif-jam" type="number" value={tpl.tarif_jam} onChange={e => setTpl(t => ({ ...t, tarif_jam: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
-                : <Input data-testid="tpl-pokok" type="number" value={tpl.gaji_pokok} onChange={e => setTpl(t => ({ ...t, gaji_pokok: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />}
+          {isFreelance ? (
+            <div className="p-3 rounded-sm border border-sky-200 bg-sky-50/40 text-xs text-slate-700">
+              <strong className="text-[#0284c7]">Status Kepegawaian Freelance:</strong> Komponen gaji hanya terdiri dari <strong>Tunjangan Tetap</strong> dan <strong>Jumlah Kehadiran Ekskul × Honor Ekskul per Kehadiran</strong>.
             </div>
-            {isTM ? (
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Jumlah Jam Mengajar (PTTY)</Label>
-                <Input
-                  data-testid="tpl-jam-mengajar"
-                  type="number"
-                  min={0}
-                  step="0.5"
-                  value={tpl.jam_mengajar}
-                  onChange={e => setTpl(t => ({ ...t, jam_mengajar: parseFloat(e.target.value) || 0 }))}
-                  className="rounded-sm font-mono"
-                />
-                <p className="text-[10px] font-mono text-[#047857] mt-1">
-                  Perkiraan Tunj. Tatap Muka: Rp {rupiah((parseFloat(tpl.jam_mengajar) || 0) * (parseFloat(tpl.tarif_jam) || 0))}
-                </p>
+                <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">{isTM ? "Tarif Tatap Muka / Jam" : labelPokok}</Label>
+                {isTM
+                  ? <Input data-testid="tpl-tarif-jam" type="number" value={tpl.tarif_jam} onChange={e => setTpl(t => ({ ...t, tarif_jam: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
+                  : <Input data-testid="tpl-pokok" type="number" value={tpl.gaji_pokok} onChange={e => setTpl(t => ({ ...t, gaji_pokok: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />}
               </div>
-            ) : (
-              <div>
-                <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Total Tunjangan Tetap</Label>
-                <Input readOnly value={`Rp ${rupiah(tetapSum)}`} className="rounded-sm font-mono bg-slate-50" />
-              </div>
-            )}
-          </div>
+              {isTM ? (
+                <div>
+                  <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Jumlah Jam Mengajar (PTTY)</Label>
+                  <Input
+                    data-testid="tpl-jam-mengajar"
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={tpl.jam_mengajar}
+                    onChange={e => setTpl(t => ({ ...t, jam_mengajar: parseFloat(e.target.value) || 0 }))}
+                    className="rounded-sm font-mono"
+                  />
+                  <p className="text-[10px] font-mono text-[#047857] mt-1">
+                    Perkiraan Tunj. Tatap Muka: Rp {rupiah((parseFloat(tpl.jam_mengajar) || 0) * (parseFloat(tpl.tarif_jam) || 0))}
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Total Tunjangan Tetap</Label>
+                  <Input readOnly value={`Rp ${rupiah(tetapSum)}`} className="rounded-sm font-mono bg-slate-50" />
+                </div>
+              )}
+            </div>
+          )}
           {isTM && (
             <>
               <div className="p-3 rounded-sm border border-sky-200 bg-sky-50/40 space-y-2.5">
@@ -249,7 +269,7 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
                     size="sm"
                     variant="outline"
                     data-testid="tpl-add-unit-mengajar"
-                    onClick={() => syncRincian([...(tpl.rincian_mengajar || []), { unit: unitList[0] || "", jam_mengajar: 0, tarif_jam: tpl.tarif_jam || 0, jumlah: 0 }])}
+                    onClick={() => syncRincian([...(tpl.rincian_mengajar || []), { unit: unitList[0] || "", jam_mengajar: 0, tarif_jam: tpl.tarif_jam || 0, jumlah: 0, hari_hadir: 0, transport_harian: tpl.transport_harian || 0, jumlah_transport: 0 }])}
                     className="rounded-sm h-8 text-xs bg-white"
                   >
                     <PlusCircle size={14} weight="bold" className="mr-1.5" /> Tambah Unit Mengajar
@@ -257,58 +277,95 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
                 </div>
                 {(tpl.rincian_mengajar || []).length > 0 && (
                   <div className="space-y-2">
-                    {(tpl.rincian_mengajar || []).map((rm, idx) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-sm border border-sky-100">
-                        <div className="col-span-4">
-                          <select
-                            value={rm.unit || ""}
-                            onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, unit: e.target.value } : x))}
-                            className="w-full h-8 px-2 text-xs rounded-sm border border-slate-200 bg-white"
-                          >
-                            <option value="">-- Pilih Unit --</option>
-                            {rm.unit && !unitList.includes(rm.unit) && <option value={rm.unit}>{rm.unit}</option>}
-                            {unitList.map(u => <option key={u} value={u}>{u}</option>)}
-                          </select>
+                    {(tpl.rincian_mengajar || []).map((rm, idx) => {
+                      const effTr = (parseFloat(rm.transport_harian) || 0) > 0 ? (parseFloat(rm.transport_harian) || 0) : (parseFloat(tpl.transport_harian) || 0);
+                      const subJam = (parseFloat(rm.jam_mengajar) || 0) * (parseFloat(rm.tarif_jam) || 0);
+                      const subTrans = (parseFloat(rm.hari_hadir) || 0) * effTr;
+                      return (
+                      <div key={idx} className="bg-white p-2 rounded-sm border border-sky-100 space-y-1.5">
+                        <div className="grid grid-cols-12 gap-2 items-center">
+                          <div className="col-span-5">
+                            <select
+                              value={rm.unit || ""}
+                              onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, unit: e.target.value } : x))}
+                              className="w-full h-8 px-2 text-xs rounded-sm border border-slate-200 bg-white"
+                            >
+                              <option value="">-- Pilih Unit --</option>
+                              {rm.unit && !unitList.includes(rm.unit) && <option value={rm.unit}>{rm.unit}</option>}
+                              {unitList.map(u => <option key={u} value={u}>{u}</option>)}
+                            </select>
+                          </div>
+                          <div className="col-span-2">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={rm.jam_mengajar}
+                              onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, jam_mengajar: e.target.value } : x))}
+                              placeholder="Jam"
+                              title="Jam Mengajar"
+                              className="h-8 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-3">
+                            <Input
+                              type="number"
+                              min={0}
+                              value={rm.tarif_jam}
+                              onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, tarif_jam: e.target.value } : x))}
+                              placeholder="Tarif/Jam"
+                              title="Tarif Tatap Muka / Jam"
+                              className="h-8 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-1 text-right font-mono text-[11px] font-semibold text-[#047857]">
+                            {rupiah(subJam)}
+                          </div>
+                          <div className="col-span-1 flex justify-end">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => syncRincian(tpl.rincian_mengajar.filter((_, i) => i !== idx))}
+                              className="h-8 w-8 p-0 text-[#DC2626] hover:bg-red-50"
+                            >
+                              <Trash size={13} weight="bold" />
+                            </Button>
+                          </div>
                         </div>
-                        <div className="col-span-2">
-                          <Input
-                            type="number"
-                            min={0}
-                            step="0.5"
-                            value={rm.jam_mengajar}
-                            onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, jam_mengajar: e.target.value } : x))}
-                            placeholder="Jam"
-                            title="Jam Mengajar"
-                            className="h-8 text-xs font-mono text-right rounded-sm"
-                          />
-                        </div>
-                        <div className="col-span-3">
-                          <Input
-                            type="number"
-                            min={0}
-                            value={rm.tarif_jam}
-                            onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, tarif_jam: e.target.value } : x))}
-                            placeholder="Tarif/Jam"
-                            title="Tarif Tatap Muka / Jam"
-                            className="h-8 text-xs font-mono text-right rounded-sm"
-                          />
-                        </div>
-                        <div className="col-span-2 text-right font-mono text-xs font-semibold text-[#047857]">
-                          Rp {rupiah((parseFloat(rm.jam_mengajar) || 0) * (parseFloat(rm.tarif_jam) || 0))}
-                        </div>
-                        <div className="col-span-1 flex justify-end">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => syncRincian(tpl.rincian_mengajar.filter((_, i) => i !== idx))}
-                            className="h-8 w-8 p-0 text-[#DC2626] hover:bg-red-50"
-                          >
-                            <Trash size={13} weight="bold" />
-                          </Button>
+                        <div className="grid grid-cols-12 gap-2 items-center text-[11px] pt-1 border-t border-slate-100">
+                          <span className="col-span-5 text-slate-500 font-mono pl-1">Kehadiran &amp; Transport Unit:</span>
+                          <div className="col-span-2">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={31}
+                              step="0.5"
+                              value={rm.hari_hadir || 0}
+                              onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, hari_hadir: e.target.value } : x))}
+                              placeholder="Hari"
+                              title="Jumlah Hari Hadir di unit ini"
+                              className="h-7 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-3">
+                            <Input
+                              type="number"
+                              min={0}
+                              value={rm.transport_harian || 0}
+                              onChange={e => syncRincian(tpl.rincian_mengajar.map((x, i) => i === idx ? { ...x, transport_harian: e.target.value } : x))}
+                              placeholder="Transport/Hr"
+                              title="Tarif Transport / Hari di unit ini (0 = pakai tarif default)"
+                              className="h-7 text-xs font-mono text-right rounded-sm"
+                            />
+                          </div>
+                          <div className="col-span-2 text-right font-mono text-[11px] font-semibold text-[#0284c7]">
+                            Rp {rupiah(subTrans)}
+                          </div>
                         </div>
                       </div>
-                    ))}
+                    );
+                    })}
                   </div>
                 )}
               </div>
@@ -345,11 +402,13 @@ export default function EmployeeTemplateDialog({ empId, empName, status, onDone 
             </div>
           </div>
 
-          <div>
-            <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Tunjangan Transport / Hari</Label>
-            <Input data-testid="tpl-transport-harian" type="number" value={tpl.transport_harian} onChange={e => setTpl(t => ({ ...t, transport_harian: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
-            <p className="text-[10px] font-mono text-slate-400 mt-1">Dikalikan otomatis dengan hari kehadiran tiap bulan. Berlaku terus sampai diubah.</p>
-          </div>
+          {!isFreelance && (
+            <div>
+              <Label className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-600 mb-1.5 block">Tunjangan Transport / Hari</Label>
+              <Input data-testid="tpl-transport-harian" type="number" value={tpl.transport_harian} onChange={e => setTpl(t => ({ ...t, transport_harian: parseFloat(e.target.value) || 0 }))} className="rounded-sm font-mono" />
+              <p className="text-[10px] font-mono text-slate-400 mt-1">Dikalikan otomatis dengan hari kehadiran tiap bulan. Berlaku terus sampai diubah.</p>
+            </div>
+          )}
 
           <div>
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-2 pb-1 border-b border-[#047857]">Pendapatan Lain (Tidak Tetap / Insentif)</p>

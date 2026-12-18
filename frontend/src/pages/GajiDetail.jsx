@@ -177,16 +177,18 @@ export default function GajiDetail() {
         <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-8 print:gap-5 mb-6 print:mb-3">
           <div>
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-3 print:mb-1.5 pb-2 print:pb-1 border-b border-[#047857]">Pendapatan</p>
-            <LineRow
-              label={
-                g.label_pokok === "Tunjangan Tatap Muka"
-                  ? (Array.isArray(g.rincian_mengajar) && g.rincian_mengajar.length > 0
-                      ? `Tunjangan Tatap Muka (Total ${g.jam_mengajar || 0} jam · ${g.rincian_mengajar.length} unit)`
-                      : `Tunjangan Tatap Muka (${g.jam_mengajar || 0} jam × Rp ${rupiah(g.tarif_jam)})`)
-                  : (g.label_pokok || "Gaji/Tunjangan Pokok")
-              }
-              value={g.gaji_pokok}
-            />
+            {!(g.label_pokok === "Freelance" && (g.gaji_pokok || 0) === 0) && (
+              <LineRow
+                label={
+                  g.label_pokok === "Tunjangan Tatap Muka"
+                    ? (Array.isArray(g.rincian_mengajar) && g.rincian_mengajar.length > 0
+                        ? `Tunjangan Tatap Muka (Total ${g.jam_mengajar || 0} jam · ${g.rincian_mengajar.length} unit)`
+                        : `Tunjangan Tatap Muka (${g.jam_mengajar || 0} jam × Rp ${rupiah(g.tarif_jam)})`)
+                    : (g.label_pokok || "Gaji/Tunjangan Pokok")
+                }
+                value={g.gaji_pokok}
+              />
+            )}
             {Array.isArray(g.rincian_mengajar) && g.rincian_mengajar.map((rm, idx) => (
               <div key={`rm-${idx}`} className="flex justify-between py-1 pl-4 text-xs text-slate-600 border-b border-slate-100">
                 <span>• {rm.unit} ({rm.jam_mengajar} jam × Rp {rupiah(rm.tarif_jam)})</span>
@@ -202,7 +204,20 @@ export default function GajiDetail() {
               <LineRow label="Tunjangan Tetap" value={g.tunjangan_tetap} />
             )}
             {pendapatan_lain.map((k, i) => (
-              <LineRow key={i} label={k.qty && k.tarif ? `${k.nama} (${k.qty} × Rp ${rupiah(k.tarif)})` : k.nama} value={k.jumlah} />
+              <div key={i}>
+                <LineRow label={k.qty && k.tarif ? `${k.nama} (${k.qty} × Rp ${rupiah(k.tarif)})` : k.nama} value={k.jumlah} />
+                {(k.nama || "").startsWith("Tunjangan Transport (") && Array.isArray(g.rincian_mengajar) && g.rincian_mengajar.some(rm => (rm.hari_hadir || 0) > 0) && (
+                  g.rincian_mengajar.filter(rm => (rm.hari_hadir || 0) > 0).map((rm, rIdx) => {
+                    const trU = rm.transport_harian || g.transport_harian || 0;
+                    return (
+                      <div key={`rm-tr-${rIdx}`} className="flex justify-between py-1 pl-4 text-xs text-slate-600 border-b border-slate-100">
+                        <span>• {rm.unit} ({rm.hari_hadir} hari × Rp {rupiah(trU)})</span>
+                        <span className="font-mono tabular">Rp {rupiah(rm.jumlah_transport)}</span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             ))}
             {pendapatan_lain.length === 0 && (g.tunjangan_tetap || 0) === 0 && (g.tunjangan_jabatan || 0) === 0 && (g.tunjangan_kesehatan || 0) === 0 && (g.tunjangan_keluarga || 0) === 0 && (g.tkj || 0) === 0 && (g.tky || 0) === 0 && (
               <p className="text-xs text-slate-400 py-2 font-mono">Tidak ada tambahan</p>

@@ -48,10 +48,20 @@ const recomputeRowTotals = (row) => {
   const tj = Number(row.tarif_jam || 0);
 
   const hasMultiUnit = row.is_tatap_muka && Array.isArray(row.rincian_mengajar) && row.rincian_mengajar.length > 0;
-  const pokok = hasMultiUnit
+  const hasMultiUnitHari = hasMultiUnit && row.rincian_mengajar.some(rm => (Number(rm.hari_hadir) || 0) > 0);
+  const pokok = row.is_freelance
+    ? 0
+    : hasMultiUnit
     ? row.rincian_mengajar.reduce((s, rm) => s + Math.round((Number(rm.jam_mengajar) || 0) * (Number(rm.tarif_jam) || 0)), 0)
     : (row.is_tatap_muka ? Math.round(jam * tj) : Number(row.gaji_pokok || 0));
-  const transTotal = th > 0 && hari > 0 ? Math.round(hari * th) : 0;
+  const transTotal = row.is_freelance
+    ? 0
+    : hasMultiUnitHari
+    ? row.rincian_mengajar.reduce((s, rm) => {
+        const effTr = (Number(rm.transport_harian) || 0) > 0 ? (Number(rm.transport_harian) || 0) : th;
+        return s + Math.round((Number(rm.hari_hadir) || 0) * effTr);
+      }, 0)
+    : (th > 0 && hari > 0 ? Math.round(hari * th) : 0);
   const slotsTotal = Array.isArray(row.insentif_slots)
     ? row.insentif_slots.reduce((s, it) => s + (it?.nama ? Number(it.jumlah || 0) : 0), 0)
     : Object.values(row.pendapatan_map || {}).reduce((s, v) => s + (Number(v) || 0), 0);
@@ -657,7 +667,7 @@ export default function GajiBatchGrid({ onSaved }) {
                       <td className="p-0 border-r border-slate-200">
                         <Input
                           type="number"
-                          disabled={isRowLocked || r.is_tatap_muka}
+                          disabled={isRowLocked || r.is_tatap_muka || r.is_freelance}
                           value={r.gaji_pokok || 0}
                           onFocus={e => e.target.select()}
                           onChange={e => updateCell(r.pegawai_id, "gaji_pokok", e.target.value)}
@@ -738,20 +748,20 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isRowLocked}
+                              disabled={isRowLocked || r.is_freelance || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.some(rm => (Number(rm.hari_hadir) || 0) > 0))}
                               value={r.hari_hadir ?? 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "hari_hadir", e.target.value)}
                               onKeyDown={e => handleCellKeyDown(e, rIdx, "hari_hadir")}
                               data-cell={`${rIdx}:hari_hadir`}
-                              title={`Presensi terhitung: ${r.hari_presensi} hari`}
+                              title={Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.some(rm => (Number(rm.hari_hadir) || 0) > 0) ? `Multi-unit (${r.rincian_mengajar.map(rm => `${rm.unit}: ${rm.hari_hadir}h`).join(", ")}) — edit via Form Slip / Template` : `Presensi terhitung: ${r.hari_presensi} hari`}
                               className={cellInputCls}
                             />
                           </td>
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isRowLocked}
+                              disabled={isRowLocked || r.is_freelance}
                               value={r.transport_harian || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "transport_harian", e.target.value)}
@@ -763,7 +773,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isRowLocked || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
+                              disabled={isRowLocked || r.is_freelance || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
                               value={r.jam_mengajar || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "jam_mengajar", e.target.value)}
@@ -776,7 +786,7 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-300">
                             <Input
                               type="number"
-                              disabled={isRowLocked || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
+                              disabled={isRowLocked || r.is_freelance || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
                               value={r.tarif_jam || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tarif_jam", e.target.value)}
