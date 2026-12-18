@@ -522,6 +522,13 @@ class UserOut(BaseModel):
     is_upa_anggota: bool = False
 
 
+class RincianMengajar(BaseModel):
+    unit: str
+    jam_mengajar: float = 0
+    tarif_jam: float = 0
+    jumlah: float = 0
+
+
 class GajiTemplate(BaseModel):
     gaji_pokok: float = 0
     tunjangan_tetap: float = 0
@@ -533,6 +540,7 @@ class GajiTemplate(BaseModel):
     transport_harian: float = 0
     tarif_jam: float = 0
     jam_mengajar: float = 0
+    rincian_mengajar: List[RincianMengajar] = []
     pendapatan_lain: List["KomponenGaji"] = []
     potongan: List["KomponenGaji"] = []
 
@@ -563,6 +571,7 @@ class GajiBase(BaseModel):
     tarif_jam: float = 0
     hari_hadir: Optional[float] = None
     jam_mengajar: Optional[float] = None
+    rincian_mengajar: List[RincianMengajar] = []
     pendapatan_lain: List[KomponenGaji] = []  # dynamic (tunjangan transport, honor, dll)
     potongan: List[KomponenGaji] = []  # dynamic (BPJS, PPh21, koperasi, pinjaman)
     catatan: Optional[str] = ""
@@ -3146,9 +3155,35 @@ async def _kehadiran(emp_id: str, bulan: int, tahun: int,
     }
 
 
+def _normalize_rincian_mengajar(raw_list) -> list[dict]:
+    out = []
+    for it in (raw_list or []):
+        if isinstance(it, BaseModel):
+            it = it.model_dump()
+        if not isinstance(it, dict):
+            continue
+        unit = str(it.get("unit") or "").strip()
+        try:
+            jam = max(0.0, float(it.get("jam_mengajar") or 0))
+            tarif = max(0.0, float(it.get("tarif_jam") or 0))
+        except (TypeError, ValueError):
+            continue
+        if not unit and jam == 0 and tarif == 0:
+            continue
+        out.append({
+            "unit": unit or "-",
+            "jam_mengajar": round(jam, 2),
+            "tarif_jam": round(tarif, 2),
+            "jumlah": round(jam * tarif, 2),
+        })
+    return out
+
+
 async def _apply_struktur(g: dict, emp: dict) -> dict:
     jenis = (g.get("jenis") or "bulanan").lower()
     g["jenis"] = jenis
+    rincian = _normalize_rincian_mengajar(g.get("rincian_mengajar"))
+    g["rincian_mengajar"] = rincian
     if jenis != "bulanan":
         default_lbl = "THR" if jenis == "thr" else "Bonus / Insentif"
         g["label_pokok"] = g.get("label_pokok") or (g.get("judul_khusus") or default_lbl)
@@ -3163,10 +3198,15 @@ async def _apply_struktur(g: dict, emp: dict) -> dict:
     g["label_pokok"] = _label_pokok(emp.get("status_kepegawaian"))
     eff_hari = max(0.0, min(31.0, float(g["hari_hadir"]))) if g.get("hari_hadir") is not None else float(k["hari_hadir"] or 0)
     eff_jam = max(0.0, float(g["jam_mengajar"])) if g.get("jam_mengajar") is not None else float(k["jam_mengajar"] or 0)
-    g["hari_hadir"], g["jam_mengajar"] = eff_hari, eff_jam
     th, tj = float(g.get("transport_harian", 0) or 0), float(g.get("tarif_jam", 0) or 0)
     if g["label_pokok"] == TATAP_MUKA:
-        g["gaji_pokok"] = round(eff_jam * tj, 2)
+        if rincian:
+            eff_jam = round(sum(r["jam_mengajar"] for r in rincian), 2)
+            g["gaji_pokok"] = round(sum(r["jumlah"] for r in rincian), 2)
+            g["tarif_jam"] = round(g["gaji_pokok"] / eff_jam, 2) if eff_jam > 0 else tj
+        else:
+            g["gaji_pokok"] = round(eff_jam * tj, 2)
+    g["hari_hadir"], g["jam_mengajar"] = eff_hari, eff_jam
     lain = [x for x in (g.get("pendapatan_lain") or []) if not (x.get("nama") or "").startswith(TRANSPORT_PREFIX)]
     if th and eff_hari:
         lain.insert(0, {"nama": f"{TRANSPORT_PREFIX}{eff_hari:g} hari x {_rupiah(th)})", "jumlah": round(eff_hari * th, 2)})
@@ -3690,7 +3730,13 @@ async def get_gaji_grid(
 
         th = float(src_doc.get("transport_harian", 0) or 0)
         tj = float(src_doc.get("tarif_jam", 0) or 0)
-        pokok_val = round(jam_mengajar * tj, 2) if is_tm else float(src_doc.get("gaji_pokok", 0) or 0)
+        rincian_m = _normalize_rincian_mengajar(src_doc.get("rincian_mengajar") or tpl.get("rincian_mengajar"))
+        if is_tm and rincian_m:
+            jam_mengajar = round(sum(rm["jam_mengajar"] for rm in rincian_m), 2)
+            pokok_val = round(sum(rm["jumlah"] for rm in rincian_m), 2)
+            tj = round(pokok_val / jam_mengajar, 2) if jam_mengajar > 0 else tj
+        else:
+            pokok_val = round(jam_mengajar * tj, 2) if is_tm else float(src_doc.get("gaji_pokok", 0) or 0)
         jab_v = float(src_doc.get("tunjangan_jabatan", 0) or 0)
         kes_v = float(src_doc.get("tunjangan_kesehatan", 0) or 0)
         kel_v = float(src_doc.get("tunjangan_keluarga", 0) or 0)
@@ -3728,6 +3774,7 @@ async def get_gaji_grid(
             "transport_harian": th,
             "jam_mengajar": jam_mengajar,
             "tarif_jam": tj,
+            "rincian_mengajar": rincian_m if is_tm else [],
             "pendapatan_map": pend_map,
             "pendapatan_lain": pend_list,
             "potongan_map": pot_map,
@@ -3852,6 +3899,7 @@ async def bulk_save_gaji_grid(body: dict, user: UserOut = Depends(require_financ
             "tarif_jam": round(float(r.get("tarif_jam") or 0), 2),
             "hari_hadir": max(0.0, min(31.0, float(r.get("hari_hadir") or 0))),
             "jam_mengajar": max(0.0, float(r.get("jam_mengajar") or 0)),
+            "rincian_mengajar": _normalize_rincian_mengajar(r.get("rincian_mengajar")),
             "pendapatan_lain": pend_list,
             "potongan": pot_list,
             "catatan": str(r.get("catatan") or "").strip(),
@@ -3958,6 +4006,9 @@ async def _send_slip_email(emp: dict, gaji: dict, to_email: Optional[str] = None
         p_range = f" <span style='color:#64748B;font-size:13px'>({escape(gaji['periode_awal'])} s/d {escape(gaji['periode_akhir'])})</span>"
     subject = f"{slip_title} {periode_txt} — {inst_name}"
     rows_pendapatan = f'<tr><td style="padding:6px 0;color:#64748B">{escape(gaji.get("label_pokok") or "Gaji/Tunjangan Pokok")}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(gaji.get("gaji_pokok",0))}</td></tr>'
+    for rm in (gaji.get("rincian_mengajar") or []):
+        jm = int(rm["jam_mengajar"]) if float(rm.get("jam_mengajar") or 0).is_integer() else rm.get("jam_mengajar", 0)
+        rows_pendapatan += f'<tr><td style="padding:3px 0 3px 14px;color:#64748B;font-size:12px">• {escape(str(rm.get("unit","-")))} ({jm} jam × {_rupiah(rm.get("tarif_jam",0))})</td><td style="padding:3px 0;text-align:right;color:#475569;font-size:12px">{_rupiah(rm.get("jumlah",0))}</td></tr>'
     for label, val in _tetap_breakdown_rows(gaji):
         rows_pendapatan += f'<tr><td style="padding:6px 0;color:#64748B">{escape(label)}</td><td style="padding:6px 0;text-align:right;color:#0F172A">{_rupiah(val)}</td></tr>'
     for k in (gaji.get("pendapatan_lain") or []):
@@ -4046,8 +4097,10 @@ async def get_template(emp_id: str, user: UserOut = Depends(require_finance)):
     tpl = emp.get("gaji_template") or {
         "gaji_pokok": 0, "tunjangan_tetap": 0,
         "tunjangan_jabatan": 0, "tunjangan_kesehatan": 0, "tunjangan_keluarga": 0, "tkj": 0, "tky": 0,
-        "transport_harian": 0, "tarif_jam": 0, "jam_mengajar": 0, "pendapatan_lain": [], "potongan": [],
+        "transport_harian": 0, "tarif_jam": 0, "jam_mengajar": 0, "rincian_mengajar": [], "pendapatan_lain": [], "potongan": [],
     }
+    tpl = dict(tpl)
+    tpl["rincian_mengajar"] = _normalize_rincian_mengajar(tpl.get("rincian_mengajar"))
     return _sync_tunjangan_tetap(dict(tpl))
 
 
@@ -4089,6 +4142,7 @@ async def gaji_prefill(pegawai_id: str, bulan: int, tahun: int, user: UserOut = 
             "transport_harian": float(prev.get("transport_harian", 0) or 0),
             "tarif_jam": float(prev.get("tarif_jam", 0) or 0),
             "jam_mengajar": float(prev.get("jam_mengajar") or tpl.get("jam_mengajar") or 0),
+            "rincian_mengajar": _normalize_rincian_mengajar(prev.get("rincian_mengajar") or tpl.get("rincian_mengajar")),
             "pendapatan_lain": tpl.get("pendapatan_lain") or [],
             "potongan": tpl.get("potongan") or [],
         })
@@ -4173,6 +4227,7 @@ async def put_template(emp_id: str, body: dict, user: UserOut = Depends(require_
         "transport_harian": float(body.get("transport_harian", 0) or 0),
         "tarif_jam": float(body.get("tarif_jam", 0) or 0),
         "jam_mengajar": max(0.0, float(body.get("jam_mengajar", 0) or 0)),
+        "rincian_mengajar": _normalize_rincian_mengajar(body.get("rincian_mengajar")),
         "pendapatan_lain": [{"nama": k.get("nama", ""), "jumlah": float(k.get("jumlah", 0) or 0)}
                              for k in (body.get("pendapatan_lain") or []) if k.get("nama")],
         "potongan": [{"nama": k.get("nama", ""), "jumlah": float(k.get("jumlah", 0) or 0)}
@@ -4290,11 +4345,15 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
         th = float(src.get("transport_harian", 0) or 0)
         tj = float(src.get("tarif_jam", 0) or 0)
         kh = await _kehadiran(emp["id"], bulan, tahun, p_awal, p_akhir)
-        eff_jam_bulk = kh["jam_mengajar"] if kh["jam_mengajar"] > 0 else float(src.get("jam_mengajar") or tpl.get("jam_mengajar") or 0)
+        rincian_bulk = _normalize_rincian_mengajar(src.get("rincian_mengajar") or tpl.get("rincian_mengajar")) if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else []
+        eff_jam_bulk = round(sum(rm["jam_mengajar"] for rm in rincian_bulk), 2) if rincian_bulk else (kh["jam_mengajar"] if kh["jam_mengajar"] > 0 else float(src.get("jam_mengajar") or tpl.get("jam_mengajar") or 0))
         t_jab, t_kes, t_kel, t_tkj, t_tky = 0.0, 0.0, 0.0, 0.0, 0.0
-        if src and (src.get("gaji_pokok") or tj or src.get("tunjangan_tetap") or src.get("transport_harian")):
+        if src and (src.get("gaji_pokok") or tj or rincian_bulk or src.get("tunjangan_tetap") or src.get("transport_harian")):
             _sync_tunjangan_tetap(src)
-            pokok = eff_jam_bulk * tj if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA else float(src.get("gaji_pokok", 0) or 0)
+            if _label_pokok(emp.get("status_kepegawaian")) == TATAP_MUKA:
+                pokok = round(sum(rm["jumlah"] for rm in rincian_bulk), 2) if rincian_bulk else eff_jam_bulk * tj
+            else:
+                pokok = float(src.get("gaji_pokok", 0) or 0)
             t_jab = float(src.get("tunjangan_jabatan", 0) or 0)
             t_kes = float(src.get("tunjangan_kesehatan", 0) or 0)
             t_kel = float(src.get("tunjangan_keluarga", 0) or 0)
@@ -4365,6 +4424,7 @@ async def bulk_gaji(body: dict, background: BackgroundTasks, user: UserOut = Dep
             "tunjangan_jabatan": t_jab, "tunjangan_kesehatan": t_kes,
             "tunjangan_keluarga": t_kel, "tkj": t_tkj, "tky": t_tky,
             "transport_harian": th, "tarif_jam": tj, "jam_mengajar": eff_jam_bulk,
+            "rincian_mengajar": rincian_bulk,
             "pendapatan_lain": pendapatan_lain,
             "potongan": potongan_arr,
             "catatan": template.get("catatan", ""),
@@ -8804,6 +8864,9 @@ def _pdf_slip(gaji: dict, emp: dict, inst: dict, approver: dict = None) -> bytes
 
     # Pendapatan table (left column)
     rows = [["Pendapatan", "Jumlah"], [gaji.get("label_pokok") or "Gaji/Tunjangan Pokok", f"Rp {int(gaji.get('gaji_pokok',0)):,}".replace(",", ".")]]
+    for rm in (gaji.get("rincian_mengajar") or []):
+        jm = int(rm["jam_mengajar"]) if float(rm.get("jam_mengajar") or 0).is_integer() else rm.get("jam_mengajar", 0)
+        rows.append([f"  • {rm.get('unit','-')} ({jm}j x Rp {int(rm.get('tarif_jam',0)):,})".replace(",", "."), f"Rp {int(rm.get('jumlah',0)):,}".replace(",", ".")])
     for label, val in _tetap_breakdown_rows(gaji):
         rows.append([label, f"Rp {int(val):,}".replace(",", ".")])
     for k in (gaji.get("pendapatan_lain") or []):

@@ -31,6 +31,7 @@ const emptyForm = {
   gaji_pokok: 0, tunjangan_tetap: 0,
   tunjangan_jabatan: 0, tunjangan_kesehatan: 0, tunjangan_keluarga: 0, tkj: 0, tky: 0,
   transport_harian: 0, tarif_jam: 0, hari_hadir: 0, jam_mengajar: 0,
+  rincian_mengajar: [],
   pendapatan_lain: [], potongan: [],
   catatan: "",
 };
@@ -251,16 +252,19 @@ export default function GajiForm() {
   const navigate = useNavigate();
   const [form, setForm] = useState(emptyForm);
   const [pegawai, setPegawai] = useState([]);
+  const [unitList, setUnitList] = useState([]);
   const [presets, setPresets] = useState({ insentif: DEFAULT_PRESET_PENDAPATAN, potongan: DEFAULT_PRESET_POTONGAN });
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     (async () => {
-      const [{ data }, presetRes] = await Promise.all([
+      const [{ data }, presetRes, unitRes] = await Promise.all([
         api.get("/employees"),
         api.get("/gaji/presets").catch(() => ({ data: null })),
+        api.get("/master/units").catch(() => ({ data: [] })),
       ]);
       setPegawai(data);
+      setUnitList((unitRes?.data || []).map(u => u.nama).filter(Boolean));
       if (presetRes?.data) {
         setPresets({
           insentif: presetRes.data.insentif || DEFAULT_PRESET_PENDAPATAN,
@@ -304,6 +308,7 @@ export default function GajiForm() {
           tarif_jam: t.tarif_jam || 0,
           hari_hadir: data.hari_hadir ?? 0,
           jam_mengajar: data.jam_mengajar || t.jam_mengajar || 0,
+          rincian_mengajar: Array.isArray(t.rincian_mengajar) ? t.rincian_mengajar : [],
           pendapatan_lain: t.pendapatan_lain || [],
           potongan: t.potongan || [],
         }));
@@ -318,9 +323,33 @@ export default function GajiForm() {
     }).catch(() => {});
   }, [form.pegawai_id, form.bulan, form.tahun, isEdit, isBulanan]);
   const isTM = isBulanan && info.label_pokok === "Tunjangan Tatap Muka";
+  const rincianMengajar = isTM && Array.isArray(form.rincian_mengajar) ? form.rincian_mengajar : [];
+  const hasMultiUnit = rincianMengajar.length > 0;
   const effHari = isBulanan ? Math.max(0, Math.min(31, parseFloat(form.hari_hadir) || 0)) : 0;
-  const effJam = isBulanan ? Math.max(0, parseFloat(form.jam_mengajar) || 0) : 0;
-  const pokokEff = isTM ? effJam * (parseFloat(form.tarif_jam) || 0) : (parseFloat(form.gaji_pokok) || 0);
+  const effJam = isBulanan
+    ? (hasMultiUnit ? rincianMengajar.reduce((s, r) => s + (parseFloat(r.jam_mengajar) || 0), 0) : Math.max(0, parseFloat(form.jam_mengajar) || 0))
+    : 0;
+  const pokokEff = isTM
+    ? (hasMultiUnit ? rincianMengajar.reduce((s, r) => s + Math.round((parseFloat(r.jam_mengajar) || 0) * (parseFloat(r.tarif_jam) || 0)), 0) : effJam * (parseFloat(form.tarif_jam) || 0))
+    : (parseFloat(form.gaji_pokok) || 0);
+
+  const syncRincianForm = (nextRows) => {
+    const clean = nextRows.map(r => {
+      const jam = Math.max(0, parseFloat(r.jam_mengajar) || 0);
+      const tarif = Math.max(0, parseFloat(r.tarif_jam) || 0);
+      return { ...r, jam_mengajar: jam, tarif_jam: tarif, jumlah: Math.round(jam * tarif) };
+    });
+    const totJam = clean.reduce((s, r) => s + r.jam_mengajar, 0);
+    const totRp = clean.reduce((s, r) => s + r.jumlah, 0);
+    setForm(f => ({
+      ...f,
+      rincian_mengajar: clean,
+      ...(clean.length > 0 ? {
+        jam_mengajar: totJam,
+        tarif_jam: totJam > 0 ? Math.round(totRp / totJam) : f.tarif_jam,
+      } : {}),
+    }));
+  };
   const transport = isBulanan ? effHari * (parseFloat(form.transport_harian) || 0) : 0;
   const sdmHasPresensi = (info.hari_presensi || 0) > 0 || !!info.manual;
 
@@ -361,6 +390,7 @@ export default function GajiForm() {
       tunjangan_tetap: tetapBreakdownTotal,
       hari_hadir: isBulanan ? effHari : null,
       jam_mengajar: isBulanan ? effJam : null,
+      rincian_mengajar: hasMultiUnit ? rincianMengajar.filter(r => r.unit) : [],
       pendapatan_lain: form.pendapatan_lain.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
       potongan: form.potongan.filter(k => k.nama && (parseFloat(k.jumlah) || 0) !== 0),
     };
@@ -459,12 +489,96 @@ export default function GajiForm() {
             <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#047857] mb-4">{isBulanan ? "Pendapatan Tetap" : (form.judul_khusus || "Nominal THR / Bonus")}</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {isTM ? (
-                <Field label={`Tarif Tatap Muka / Jam (× ${effJam} jam mengajar)`}><Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" /></Field>
+                <Field label={hasMultiUnit ? `Total Tunj. Tatap Muka (${effJam} jam lintas ${rincianMengajar.length} unit)` : `Tarif Tatap Muka / Jam (× ${effJam} jam mengajar)`}>
+                  {hasMultiUnit ? (
+                    <Input readOnly value={`Rp ${rupiah(pokokEff)}`} className="rounded-sm font-mono bg-slate-50 font-semibold text-[#047857]" />
+                  ) : (
+                    <Input data-testid="input-tarif-jam" type="number" value={form.tarif_jam} onChange={e => num("tarif_jam", e.target.value)} className="rounded-sm font-mono" />
+                  )}
+                </Field>
               ) : (
                 <Field label={isBulanan ? (info.label_pokok || "Gaji/Tunjangan Pokok") : (form.jenis === "thr" ? "Nominal THR Pokok" : "Nominal Bonus Pokok")}><Input data-testid="input-gaji-pokok" type="number" value={form.gaji_pokok} onChange={e => num("gaji_pokok", e.target.value)} className="rounded-sm font-mono" /></Field>
               )}
               <Field label="Total Tunjangan Tetap (otomatis)"><Input data-testid="input-tunjangan-tetap" readOnly value={`Rp ${rupiah(tetapBreakdownTotal)}`} className="rounded-sm font-mono bg-slate-50" /></Field>
             </div>
+            {isTM && (
+              <div className="mt-4 p-4 rounded-sm border border-sky-200 bg-sky-50/40 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-[#0284c7]">
+                      Rincian Jam Mengajar per Unit (Multi-Unit PTTY)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Jika mengajar di lebih dari 1 unit, masukkan jam &amp; tarif tiap unit di sini agar tergabung dalam 1 slip gaji.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="add-unit-mengajar-btn"
+                    onClick={() => syncRincianForm([...(form.rincian_mengajar || []), { unit: unitList[0] || "", jam_mengajar: 0, tarif_jam: form.tarif_jam || 0, jumlah: 0 }])}
+                    className="rounded-sm h-8 text-xs bg-white"
+                  >
+                    <PlusCircle size={14} weight="bold" className="mr-1.5" /> Tambah Unit Mengajar
+                  </Button>
+                </div>
+                {hasMultiUnit && (
+                  <div className="space-y-2">
+                    {rincianMengajar.map((rm, idx) => (
+                      <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-sm border border-sky-100">
+                        <div className="col-span-4">
+                          <select
+                            value={rm.unit || ""}
+                            onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, unit: e.target.value } : x))}
+                            className="w-full h-9 px-2 text-xs rounded-sm border border-slate-200 bg-white"
+                          >
+                            <option value="">-- Pilih Unit --</option>
+                            {rm.unit && !unitList.includes(rm.unit) && <option value={rm.unit}>{rm.unit}</option>}
+                            {unitList.map(u => <option key={u} value={u}>{u}</option>)}
+                          </select>
+                        </div>
+                        <div className="col-span-2">
+                          <Input
+                            type="number"
+                            min={0}
+                            step="0.5"
+                            value={rm.jam_mengajar}
+                            onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, jam_mengajar: e.target.value } : x))}
+                            placeholder="Jam"
+                            className="h-9 text-xs font-mono text-right rounded-sm"
+                          />
+                        </div>
+                        <div className="col-span-3">
+                          <Input
+                            type="number"
+                            min={0}
+                            value={rm.tarif_jam}
+                            onChange={e => syncRincianForm(rincianMengajar.map((x, i) => i === idx ? { ...x, tarif_jam: e.target.value } : x))}
+                            placeholder="Tarif/Jam"
+                            className="h-9 text-xs font-mono text-right rounded-sm"
+                          />
+                        </div>
+                        <div className="col-span-2 text-right font-mono text-xs font-semibold text-[#047857]">
+                          Rp {rupiah((parseFloat(rm.jam_mengajar) || 0) * (parseFloat(rm.tarif_jam) || 0))}
+                        </div>
+                        <div className="col-span-1 flex justify-end">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => syncRincianForm(rincianMengajar.filter((_, i) => i !== idx))}
+                            className="h-9 w-9 p-0 text-[#DC2626] hover:bg-red-50"
+                          >
+                            <Trash size={14} weight="bold" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4 p-4 rounded-sm border border-emerald-100 bg-emerald-50/30">
               <Field label="Tunjangan Jabatan"><Input data-testid="input-tunjangan-jabatan" type="number" value={form.tunjangan_jabatan} onChange={e => num("tunjangan_jabatan", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
               <Field label="Tunjangan Kesehatan"><Input data-testid="input-tunjangan-kesehatan" type="number" value={form.tunjangan_kesehatan} onChange={e => num("tunjangan_kesehatan", e.target.value)} className="rounded-sm font-mono bg-white" /></Field>
@@ -576,6 +690,12 @@ export default function GajiForm() {
               <span className="text-slate-600">{info.label_pokok || "Gaji/Tunjangan Pokok"}</span>
               <span className="font-mono tabular text-slate-900" data-testid="pokok-preview">Rp {rupiah(pokokEff)}</span>
             </div>
+            {hasMultiUnit && rincianMengajar.map((rm, idx) => (
+              <div key={idx} className="flex justify-between text-xs pl-3 text-slate-500">
+                <span>• {rm.unit || "-"} ({rm.jam_mengajar}j × Rp {rupiah(rm.tarif_jam)})</span>
+                <span className="font-mono tabular">Rp {rupiah((parseFloat(rm.jam_mengajar) || 0) * (parseFloat(rm.tarif_jam) || 0))}</span>
+              </div>
+            ))}
             <div className="flex justify-between text-sm">
               <span className="text-slate-600">Transport ({effHari} hari)</span>
               <span className="font-mono tabular text-slate-900">Rp {rupiah(transport)}</span>

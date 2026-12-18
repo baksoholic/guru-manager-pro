@@ -47,7 +47,10 @@ const recomputeRowTotals = (row) => {
   const jam = Number(row.jam_mengajar || 0);
   const tj = Number(row.tarif_jam || 0);
 
-  const pokok = row.is_tatap_muka ? Math.round(jam * tj) : Number(row.gaji_pokok || 0);
+  const hasMultiUnit = row.is_tatap_muka && Array.isArray(row.rincian_mengajar) && row.rincian_mengajar.length > 0;
+  const pokok = hasMultiUnit
+    ? row.rincian_mengajar.reduce((s, rm) => s + Math.round((Number(rm.jam_mengajar) || 0) * (Number(rm.tarif_jam) || 0)), 0)
+    : (row.is_tatap_muka ? Math.round(jam * tj) : Number(row.gaji_pokok || 0));
   const transTotal = th > 0 && hari > 0 ? Math.round(hari * th) : 0;
   const slotsTotal = Array.isArray(row.insentif_slots)
     ? row.insentif_slots.reduce((s, it) => s + (it?.nama ? Number(it.jumlah || 0) : 0), 0)
@@ -287,6 +290,7 @@ export default function GajiBatchGrid({ onSaved }) {
           hari_hadir: r.hari_hadir,
           tarif_jam: r.tarif_jam,
           jam_mengajar: r.jam_mengajar,
+          rincian_mengajar: Array.isArray(r.rincian_mengajar) ? r.rincian_mengajar : [],
           pendapatan_lain: [
             ...(r.insentif_slots || []).filter(s => s && s.nama && ((Number(s.jumlah) || 0) !== 0 || Number(s.qty) > 0 || Number(s.tarif) > 0)),
             ...(r.extra_pendapatan || []),
@@ -759,24 +763,26 @@ export default function GajiBatchGrid({ onSaved }) {
                           <td className="p-0 border-r border-slate-200">
                             <Input
                               type="number"
-                              disabled={isRowLocked}
+                              disabled={isRowLocked || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
                               value={r.jam_mengajar || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "jam_mengajar", e.target.value)}
                               onKeyDown={e => handleCellKeyDown(e, rIdx, "jam_mengajar")}
                               data-cell={`${rIdx}:jam_mengajar`}
+                              title={Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0 ? `Multi-unit (${r.rincian_mengajar.map(rm => `${rm.unit}: ${rm.jam_mengajar}j`).join(", ")}) — edit via Form Slip / Template` : "Jam Mengajar"}
                               className={cellInputCls}
                             />
                           </td>
                           <td className="p-0 border-r border-slate-300">
                             <Input
                               type="number"
-                              disabled={isRowLocked}
+                              disabled={isRowLocked || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
                               value={r.tarif_jam || 0}
                               onFocus={e => e.target.select()}
                               onChange={e => updateCell(r.pegawai_id, "tarif_jam", e.target.value)}
                               onKeyDown={e => handleCellKeyDown(e, rIdx, "tarif_jam")}
                               data-cell={`${rIdx}:tarif_jam`}
+                              title={Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0 ? "Multi-unit — edit tarif per unit via Form Slip / Template" : "Tarif per Jam"}
                               className={cellInputCls}
                             />
                           </td>
