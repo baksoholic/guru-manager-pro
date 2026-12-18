@@ -4,6 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useSettings, logoUrl } from "@/context/SettingsContext";
 import { api } from "@/lib/api";
 import AnnouncementBanner from "@/components/AnnouncementBanner";
+import MoodCheckinModal from "@/components/MoodCheckinModal";
 import { ChartPieSlice, Users, UserGear, SignOut, Buildings, Money, Receipt, Files, Gear, Megaphone, CalendarBlank, Star, ChartLine, Fingerprint, List, X, IdentificationCard, ShieldCheck, ClockCounterClockwise, UsersThree, CheckCircle, ArrowRight, Image as ImageIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -243,6 +244,7 @@ export default function Layout() {
         </div>
         <Outlet />
       </main>
+      <MoodCheckinModal />
     </div>
   );
 }

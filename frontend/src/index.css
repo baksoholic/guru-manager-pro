@@ -110,3 +110,63 @@ body {
     page-break-inside: avoid;
   }
 }
+
+/* Mood Check-in Cute Emoticon Animations */
+@keyframes moodGembira {
+  0%, 100% { transform: translateY(0) scale(1) rotate(0deg); }
+  20% { transform: translateY(-10px) scale(1.28) rotate(-14deg); }
+  45% { transform: translateY(-4px) scale(1.22) rotate(14deg); }
+  65% { transform: translateY(-8px) scale(1.26) rotate(-8deg); }
+  85% { transform: translateY(0) scale(1.1) rotate(4deg); }
+}
+@keyframes moodSenang {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  25% { transform: scale(1.24, 0.9) rotate(-10deg); }
+  50% { transform: scale(0.95, 1.22) rotate(10deg); }
+  75% { transform: scale(1.15, 0.96) rotate(-5deg); }
+}
+@keyframes moodBiasa {
+  0%, 100% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(-4px) scale(1.15) rotate(6deg); }
+  60% { transform: translateY(2px) scale(1.1) rotate(-6deg); }
+}
+@keyframes moodBosan {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  35% { transform: scale(1.18, 0.92) rotate(-12deg); }
+  70% { transform: scale(0.96, 1.14) rotate(8deg); }
+}
+@keyframes moodLapar {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  20% { transform: scale(1.25) rotate(-8deg); }
+  40% { transform: scale(1.08) rotate(8deg); }
+  60% { transform: scale(1.26) rotate(-8deg); }
+  80% { transform: scale(1.12) rotate(5deg); }
+}
+@keyframes moodSedih {
+  0%, 100% { transform: translateY(0) scale(1); }
+  25% { transform: translateY(4px) scale(1.12) rotate(-5deg); }
+  55% { transform: translateY(6px) scale(1.08) rotate(5deg); }
+  80% { transform: translateY(2px) scale(1.1) rotate(-3deg); }
+}
+@keyframes moodMarah {
+  0%, 100% { transform: translateX(0) scale(1); }
+  15% { transform: translateX(-5px) scale(1.22) rotate(-8deg); }
+  30% { transform: translateX(5px) scale(1.22) rotate(8deg); }
+  45% { transform: translateX(-5px) scale(1.2) rotate(-6deg); }
+  60% { transform: translateX(5px) scale(1.2) rotate(6deg); }
+  75% { transform: translateX(-3px) scale(1.15); }
+}
+@keyframes moodLelah {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  30% { transform: rotate(-14deg) translateY(2px) scale(1.14); }
+  65% { transform: rotate(10deg) translateY(3px) scale(1.1); }
+}
+
+.mood-anim-gembira { animation: moodGembira 0.85s ease-in-out infinite; }
+.mood-anim-senang  { animation: moodSenang 0.8s ease-in-out infinite; }
+.mood-anim-biasa   { animation: moodBiasa 1.1s ease-in-out infinite; }
+.mood-anim-bosan   { animation: moodBosan 1.2s ease-in-out infinite; }
+.mood-anim-lapar   { animation: moodLapar 0.75s ease-in-out infinite; }
+.mood-anim-sedih   { animation: moodSedih 1.1s ease-in-out infinite; }
+.mood-anim-marah   { animation: moodMarah 0.55s ease-in-out infinite; }
+.mood-anim-lelah   { animation: moodLelah 1.4s ease-in-out infinite; }

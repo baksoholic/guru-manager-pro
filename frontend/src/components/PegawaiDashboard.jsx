@@ -4,6 +4,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import KuotaCutiCard from "@/components/KuotaCutiCard";
 import PresensiCard from "@/components/PresensiCard";
+import WeeklyBirthdaysCard from "@/components/WeeklyBirthdaysCard";
 import { IdentificationCard, CalendarPlus, ArrowRight } from "@phosphor-icons/react";
 
 export default function PegawaiDashboard() {
@@ -17,6 +18,7 @@ export default function PegawaiDashboard() {
         <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight">Dashboard</h1>
         <p className="text-slate-600 mt-2">Selamat datang, <span className="text-slate-900 font-medium">{user?.name?.split(" ")[0]}</span>. Berikut ringkasan data Anda.</p>
       </div>
+      <WeeklyBirthdaysCard className="mb-6" />
       {!empId ? (
         <Card className="rounded-sm border border-[#D97706] bg-amber-50 shadow-none p-6 text-sm text-[#78350F]" data-testid="no-employee-link">
           Akun Anda belum terhubung ke data pegawai. Hubungi Admin untuk menghubungkannya.

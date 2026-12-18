@@ -1901,6 +1901,47 @@ async def _check_emp_view_access(user: UserOut, emp_id: str, emp_doc: Optional[d
         raise HTTPException(status_code=403, detail="Pegawai hanya dapat melihat data dirinya sendiri")
 
 
+@api_router.get("/employees/birthdays-week")
+async def get_weekly_birthdays(user: UserOut = Depends(current_user)):
+    """Daftar pegawai aktif yang berulang tahun dalam 7 hari ke depan (termasuk hari ini), untuk semua pegawai."""
+    today = datetime.now(timezone(timedelta(hours=7))).date()
+    docs = await db.employees.find(
+        {"status_aktif": {"$ne": "resign"}},
+        {"_id": 0, "id": 1, "nama": 1, "unit": 1, "jabatan": 1, "tanggal_lahir": 1, "foto": 1},
+    ).to_list(5000)
+
+    items = []
+    for d in docs:
+        dob = _parse_date_str(d.get("tanggal_lahir"))
+        if not dob:
+            continue
+        bday_this = date(today.year, dob.month, min(dob.day, calendar.monthrange(today.year, dob.month)[1]))
+        diff = (bday_this - today).days
+        if diff < 0:
+            next_y = today.year + 1
+            bday_next = date(next_y, dob.month, min(dob.day, calendar.monthrange(next_y, dob.month)[1]))
+            diff = (bday_next - today).days
+            target_date = bday_next
+        else:
+            target_date = bday_this
+
+        if 0 <= diff <= 6:
+            items.append({
+                "id": d.get("id"),
+                "nama": d.get("nama") or "-",
+                "unit": d.get("unit") or "-",
+                "jabatan": d.get("jabatan") or "-",
+                "foto": d.get("foto") or "",
+                "tanggal_ultah": target_date.isoformat(),
+                "hari": target_date.day,
+                "bulan_nama": BULAN_ID[target_date.month - 1],
+                "days_diff": diff,
+            })
+
+    items.sort(key=lambda x: (x["days_diff"], x["nama"].lower()))
+    return {"today": today.isoformat(), "items": items}
+
+
 @api_router.get("/employees/{emp_id}")
 async def get_employee(emp_id: str, user: UserOut = Depends(current_user)):
     doc = await db.employees.find_one({"id": emp_id}, {"_id": 0})
@@ -2262,6 +2303,60 @@ async def dashboard_stats(user: UserOut = Depends(current_user)):
         "ulang_tahun_bulan_ini": birthdays_this_month,
         "mendekati_pensiun": approaching_retirement,
     }
+
+
+MOOD_OPTIONS = {
+    "gembira": "Gembira",
+    "senang": "Senang",
+    "biasa": "Biasa",
+    "bosan": "Bosan",
+    "lapar": "Lapar",
+    "sedih": "Sedih",
+    "marah": "Marah",
+    "lelah": "Lelah",
+}
+
+
+@api_router.get("/mood/today")
+async def get_today_mood(user: UserOut = Depends(current_user)):
+    today_wib = datetime.now(timezone(timedelta(hours=7))).date().isoformat()
+    doc = await db.employee_moods.find_one(
+        {"user_id": user.user_id, "tanggal": today_wib},
+        {"_id": 0},
+    )
+    return {
+        "tanggal": today_wib,
+        "checked_in": bool(doc),
+        "mood": doc.get("mood") if doc else None,
+        "label": doc.get("label") if doc else None,
+        "updated_at": doc.get("updated_at") if doc else None,
+    }
+
+
+@api_router.post("/mood/checkin")
+async def submit_today_mood(body: dict, user: UserOut = Depends(current_user)):
+    mood_key = str(body.get("mood") or "").strip().lower()
+    if mood_key not in MOOD_OPTIONS:
+        raise HTTPException(status_code=400, detail="Pilihan mood tidak valid")
+    today_wib = datetime.now(timezone(timedelta(hours=7))).date().isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "user_id": user.user_id,
+        "employee_id": user.employee_id or "",
+        "nama": user.name or "",
+        "unit": user.unit or "",
+        "role": user.role or "",
+        "mood": mood_key,
+        "label": MOOD_OPTIONS[mood_key],
+        "tanggal": today_wib,
+        "updated_at": now_iso,
+    }
+    await db.employee_moods.update_one(
+        {"user_id": user.user_id, "tanggal": today_wib},
+        {"$set": doc, "$setOnInsert": {"id": str(uuid.uuid4()), "created_at": now_iso}},
+        upsert=True,
+    )
+    return {"ok": True, **doc}
 
 
 # ---------- Dashboard Rekap Widget (Current Month) ----------

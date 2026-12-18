@@ -14,6 +14,7 @@ import { Link } from "react-router-dom";
 import PegawaiDashboard from "@/components/PegawaiDashboard";
 import KuotaCutiCard from "@/components/KuotaCutiCard";
 import PresensiCard from "@/components/PresensiCard";
+import WeeklyBirthdaysCard from "@/components/WeeklyBirthdaysCard";
 
 const COLORS = ["#047857", "#0EA5E9", "#D97706", "#16A34A", "#DC2626", "#7C3AED", "#DB2777", "#0891B2"];
 
@@ -297,6 +298,8 @@ function StaffDashboard() {
           )}
         </Card>
       </div>
+
+      <WeeklyBirthdaysCard className="mb-8" />
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-8">
