@@ -3650,18 +3650,23 @@ async def get_gaji_grid(
 
         missing_ids = [eid for eid in target_ids if eid not in cur_map]
         if missing_ids:
-            prior_slips = await db.gaji.find(
+            prior_agg = await db.gaji.aggregate([
                 {
-                    "pegawai_id": {"$in": missing_ids},
-                    "$and": [
-                        {"$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]},
-                        {"$or": [{"tahun": {"$lt": tahun}}, {"tahun": tahun, "bulan": {"$lt": bulan}}]},
-                    ],
+                    "$match": {
+                        "pegawai_id": {"$in": missing_ids},
+                        "$and": [
+                            {"$or": [{"jenis": "bulanan"}, {"jenis": {"$exists": False}}]},
+                            {"$or": [{"tahun": {"$lt": tahun}}, {"tahun": tahun, "bulan": {"$lt": bulan}}]},
+                        ],
+                    }
                 },
-                {"_id": 0},
-            ).sort([("tahun", -1), ("bulan", -1), ("created_at", -1)]).to_list(10000)
-            for sl in prior_slips:
-                if sl["pegawai_id"] not in prev_map:
+                {"$sort": {"tahun": -1, "bulan": -1, "created_at": -1}},
+                {"$group": {"_id": "$pegawai_id", "doc": {"$first": "$$ROOT"}}},
+                {"$project": {"_id": 0, "doc._id": 0}},
+            ]).to_list(len(missing_ids))
+            for entry in prior_agg:
+                sl = entry.get("doc") if isinstance(entry, dict) else None
+                if sl and sl.get("pegawai_id") and sl["pegawai_id"] not in prev_map:
                     _normalize_gaji(sl)
                     prev_map[sl["pegawai_id"]] = sl
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/card";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { FloppyDisk, MagnifyingGlass, ArrowsClockwise, Table as TableIcon, CalendarBlank, Lock, CheckCircle } from "@phosphor-icons/react";
+import { FloppyDisk, MagnifyingGlass, ArrowsClockwise, Table as TableIcon, CalendarBlank, Lock, CheckCircle, CaretLeft, CaretRight } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 const BULAN = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
@@ -106,6 +106,8 @@ export default function GajiBatchGrid({ onSaved }) {
   const [showPresensiCols, setShowPresensiCols] = useState(true);
   const [showInsentifCols, setShowInsentifCols] = useState(true);
   const [showPotonganCols, setShowPotonganCols] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const tableRef = useRef(null);
 
@@ -171,16 +173,28 @@ export default function GajiBatchGrid({ onSaved }) {
     });
   }, [rows, q, statusFilter]);
 
-  const markDirty = (pid) => {
+  useEffect(() => {
+    setPage(1);
+  }, [unit, statusFilter, q, bulan, tahun, pageSize]);
+
+  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = useMemo(() => {
+    if (pageSize === 0) return filteredRows;
+    const start = (safePage - 1) * pageSize;
+    return filteredRows.slice(start, start + pageSize);
+  }, [filteredRows, pageSize, safePage]);
+
+  const markDirty = useCallback((pid) => {
     setDirtyIds(prev => {
       if (prev.has(pid)) return prev;
       const next = new Set(prev);
       next.add(pid);
       return next;
     });
-  };
+  }, []);
 
-  const updateCell = (pid, field, rawVal) => {
+  const updateCell = useCallback((pid, field, rawVal) => {
     const val = field === "catatan" ? rawVal : (rawVal === "" ? 0 : parseFloat(rawVal) || 0);
     setRows(prev =>
       prev.map(r => {
@@ -190,9 +204,9 @@ export default function GajiBatchGrid({ onSaved }) {
       })
     );
     markDirty(pid);
-  };
+  }, [markDirty]);
 
-  const updateDynamicCell = (pid, bucket, colName, rawVal) => {
+  const updateDynamicCell = useCallback((pid, bucket, colName, rawVal) => {
     const val = rawVal === "" ? 0 : parseFloat(rawVal) || 0;
     setRows(prev =>
       prev.map(r => {
@@ -202,9 +216,9 @@ export default function GajiBatchGrid({ onSaved }) {
       })
     );
     markDirty(pid);
-  };
+  }, [markDirty]);
 
-  const updateInsentifSlotPreset = (pid, slotIdx, presetName) => {
+  const updateInsentifSlotPreset = useCallback((pid, slotIdx, presetName) => {
     setRows(prev =>
       prev.map(r => {
         if (r.pegawai_id !== pid || r.status === "approved") return r;
@@ -226,9 +240,9 @@ export default function GajiBatchGrid({ onSaved }) {
       })
     );
     markDirty(pid);
-  };
+  }, [insentifPresets, markDirty]);
 
-  const updateInsentifSlotValue = (pid, slotIdx, field, rawVal) => {
+  const updateInsentifSlotValue = useCallback((pid, slotIdx, field, rawVal) => {
     const val = rawVal === "" ? 0 : parseFloat(rawVal) || 0;
     setRows(prev =>
       prev.map(r => {
@@ -237,9 +251,9 @@ export default function GajiBatchGrid({ onSaved }) {
         const cur = { ...(nextSlots[slotIdx] || { nama: "", jumlah: 0 }) };
         if (field === "qty" || field === "tarif") {
           cur[field] = val;
-          const q = Number(cur.qty || 0);
-          const t = Number(cur.tarif || 0);
-          cur.jumlah = Math.round(q * t);
+          const qVal = Number(cur.qty || 0);
+          const tVal = Number(cur.tarif || 0);
+          cur.jumlah = Math.round(qVal * tVal);
         } else {
           cur.jumlah = val;
         }
@@ -248,15 +262,15 @@ export default function GajiBatchGrid({ onSaved }) {
       })
     );
     markDirty(pid);
-  };
+  }, [markDirty]);
 
   // Excel-like keyboard navigation (Enter / ArrowUp / ArrowDown across rows in same column)
-  const handleCellKeyDown = (e, rowIdx, colKey) => {
+  const handleCellKeyDown = useCallback((e, rowIdx, colKey) => {
     if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowUp" ? -1 : 1;
       let targetRow = rowIdx + step;
-      while (targetRow >= 0 && targetRow < filteredRows.length) {
+      while (targetRow >= 0 && targetRow < pagedRows.length) {
         const el = tableRef.current?.querySelector(`[data-cell="${targetRow}:${colKey}"]`);
         if (el && !el.disabled) {
           el.focus();
@@ -266,7 +280,7 @@ export default function GajiBatchGrid({ onSaved }) {
         targetRow += step;
       }
     }
-  };
+  }, [pagedRows.length]);
 
   const saveRows = async (mode = "dirty") => {
     const targetRows =
@@ -542,12 +556,52 @@ export default function GajiBatchGrid({ onSaved }) {
       {/* Excel-like Spreadsheet Table */}
       <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white overflow-hidden">
         <div className="px-4 py-2 bg-slate-50 border-b border-[#E4E4E7] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-          <span>
-            Menampilkan <strong>{filteredRows.length}</strong> pegawai · Tips: gunakan <strong>Tab</strong> (geser kanan) atau <strong>Enter / Panah Atas-Bawah</strong> (pindah baris) seperti Excel.
-          </span>
-          <span className="font-mono text-[10px] text-slate-500">
-            Baris baru otomatis memakai nilai bulan sebelumnya / template pegawai (jika tersedia).
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              Menampilkan <strong>{pagedRows.length}</strong> dari <strong>{filteredRows.length}</strong> pegawai · Tips: <strong>Tab</strong> (kanan) / <strong>Enter / Panah</strong> (atas-bawah).
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-slate-500">
+            <span>Baris/hal:</span>
+            <select
+              value={pageSize}
+              onChange={e => setPageSize(Number(e.target.value))}
+              className="h-6 px-1.5 rounded-sm border border-slate-200 bg-white text-slate-700"
+              data-testid="excel-page-size"
+            >
+              <option value={25}>25</option>
+              <option value={50}>50</option>
+              <option value={100}>100</option>
+              <option value={0}>Semua ({filteredRows.length})</option>
+            </select>
+            {totalPages > 1 && (
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage(p => Math.max(1, p - 1))}
+                  className="h-6 w-6 p-0 rounded-sm bg-white"
+                >
+                  <CaretLeft size={12} weight="bold" />
+                </Button>
+                <span className="px-1 text-slate-700">
+                  Hal {safePage}/{totalPages}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                  className="h-6 w-6 p-0 rounded-sm bg-white"
+                >
+                  <CaretRight size={12} weight="bold" />
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div ref={tableRef} className="overflow-auto max-h-[68vh]">
@@ -631,278 +685,27 @@ export default function GajiBatchGrid({ onSaved }) {
               </thead>
 
               <tbody>
-                {filteredRows.map((r, rIdx) => {
-                  const isApproved = r.status === "approved";
-                  const isRowLocked = isApproved || isViewer;
-                  const isDirty = dirtyIds.has(r.pegawai_id);
-                  const rowBg = isApproved ? "bg-emerald-50/30" : isDirty ? "bg-amber-50/40" : "bg-white hover:bg-slate-50/60";
-                  return (
-                    <tr key={r.pegawai_id} className={`border-b border-slate-200 ${rowBg}`} data-testid={`excel-row-${r.pegawai_id}`}>
-                      <td className={`sticky left-0 z-10 px-3 py-1.5 border-r border-slate-300 ${isApproved ? "bg-emerald-50/70" : isDirty ? "bg-amber-50/90 border-l-4 border-l-amber-500" : "bg-white"}`}>
-                        <div className="font-medium text-slate-900 leading-tight flex items-center gap-1.5">
-                          <span className="truncate max-w-[175px]" title={r.nama}>{r.nama}</span>
-                          {isDirty && <span className="text-[9px] font-mono px-1 rounded-sm bg-amber-200 text-amber-900">Edit</span>}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-500 truncate max-w-[205px]">
-                          {r.unit || "Tanpa Unit"} · {r.status_kepegawaian || "-"}
-                        </div>
-                      </td>
-
-                      <td className="px-2 py-1 text-center border-r border-slate-300 whitespace-nowrap">
-                        {isApproved ? (
-                          <Badge variant="outline" className="rounded-sm text-[9px] font-mono border-[#16A34A] text-[#16A34A] bg-green-50">
-                            <Lock size={10} weight="bold" className="mr-0.5" /> Disetujui
-                          </Badge>
-                        ) : r.status === "draft" ? (
-                          <Badge variant="outline" className="rounded-sm text-[9px] font-mono border-amber-300 text-amber-800 bg-amber-50">
-                            Draft
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline" className="rounded-sm text-[9px] font-mono border-slate-300 text-slate-500 bg-slate-50" title={r.source === "prev_month" ? "Prefill bulan lalu" : r.source === "template" ? "Prefill template" : "Baru"}>
-                            {r.source === "prev_month" ? "Prefill Lalu" : r.source === "template" ? "Template" : "Baru"}
-                          </Badge>
-                        )}
-                      </td>
-
-                      <td className="p-0 border-r border-slate-200">
-                        <Input
-                          type="number"
-                          disabled={isRowLocked || r.is_tatap_muka || r.is_freelance}
-                          value={r.gaji_pokok || 0}
-                          onFocus={e => e.target.select()}
-                          onChange={e => updateCell(r.pegawai_id, "gaji_pokok", e.target.value)}
-                          onKeyDown={e => handleCellKeyDown(e, rIdx, "gaji_pokok")}
-                          data-cell={`${rIdx}:gaji_pokok`}
-                          title={r.is_tatap_muka ? "Otomatis: Jam Mengajar × Tarif/Jam" : r.label_pokok}
-                          className={cellInputCls}
-                        />
-                      </td>
-
-                      {showTetapCols && (
-                        <>
-                          <td className="p-0 border-r border-slate-200">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked}
-                              value={r.tunjangan_jabatan || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "tunjangan_jabatan", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "tunjangan_jabatan")}
-                              data-cell={`${rIdx}:tunjangan_jabatan`}
-                              className={cellInputCls}
-                            />
-                          </td>
-                          <td className="p-0 border-r border-slate-200">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked}
-                              value={r.tunjangan_kesehatan || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "tunjangan_kesehatan", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "tunjangan_kesehatan")}
-                              data-cell={`${rIdx}:tunjangan_kesehatan`}
-                              className={cellInputCls}
-                            />
-                          </td>
-                          <td className="p-0 border-r border-slate-200">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked}
-                              value={r.tunjangan_keluarga || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "tunjangan_keluarga", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "tunjangan_keluarga")}
-                              data-cell={`${rIdx}:tunjangan_keluarga`}
-                              className={cellInputCls}
-                            />
-                          </td>
-                          <td className="p-0 border-r border-slate-200">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked}
-                              value={r.tkj || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "tkj", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "tkj")}
-                              data-cell={`${rIdx}:tkj`}
-                              className={cellInputCls}
-                            />
-                          </td>
-                          <td className="p-0 border-r border-slate-300">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked}
-                              value={r.tky || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "tky", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "tky")}
-                              data-cell={`${rIdx}:tky`}
-                              className={cellInputCls}
-                            />
-                          </td>
-                        </>
-                      )}
-
-                      {showPresensiCols && (
-                        <>
-                          <td className="p-0 border-r border-slate-200">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked || r.is_freelance || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.some(rm => (Number(rm.hari_hadir) || 0) > 0))}
-                              value={r.hari_hadir ?? 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "hari_hadir", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "hari_hadir")}
-                              data-cell={`${rIdx}:hari_hadir`}
-                              title={Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.some(rm => (Number(rm.hari_hadir) || 0) > 0) ? `Multi-unit (${r.rincian_mengajar.map(rm => `${rm.unit}: ${rm.hari_hadir}h`).join(", ")}) — edit via Form Slip / Template` : `Presensi terhitung: ${r.hari_presensi} hari`}
-                              className={cellInputCls}
-                            />
-                          </td>
-                          <td className="p-0 border-r border-slate-200">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked || r.is_freelance}
-                              value={r.transport_harian || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "transport_harian", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "transport_harian")}
-                              data-cell={`${rIdx}:transport_harian`}
-                              className={cellInputCls}
-                            />
-                          </td>
-                          <td className="p-0 border-r border-slate-200">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked || r.is_freelance || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
-                              value={r.jam_mengajar || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "jam_mengajar", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "jam_mengajar")}
-                              data-cell={`${rIdx}:jam_mengajar`}
-                              title={Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0 ? `Multi-unit (${r.rincian_mengajar.map(rm => `${rm.unit}: ${rm.jam_mengajar}j`).join(", ")}) — edit via Form Slip / Template` : "Jam Mengajar"}
-                              className={cellInputCls}
-                            />
-                          </td>
-                          <td className="p-0 border-r border-slate-300">
-                            <Input
-                              type="number"
-                              disabled={isRowLocked || r.is_freelance || (Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0)}
-                              value={r.tarif_jam || 0}
-                              onFocus={e => e.target.select()}
-                              onChange={e => updateCell(r.pegawai_id, "tarif_jam", e.target.value)}
-                              onKeyDown={e => handleCellKeyDown(e, rIdx, "tarif_jam")}
-                              data-cell={`${rIdx}:tarif_jam`}
-                              title={Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0 ? "Multi-unit — edit tarif per unit via Form Slip / Template" : "Tarif per Jam"}
-                              className={cellInputCls}
-                            />
-                          </td>
-                        </>
-                      )}
-
-                      {showInsentifCols && INSENTIF_SLOTS.map((slotIdx) => {
-                        const slot = r.insentif_slots?.[slotIdx] || { nama: "", jumlah: 0 };
-                        const ekskul = isEkskulName(slot.nama);
-                        const hasCustomName = slot.nama && !insentifPresets.some(p => p.nama === slot.nama);
-                        return (
-                          <td key={`ic-${r.pegawai_id}-${slotIdx}`} className="p-1 border-r border-slate-200 align-top">
-                            <select
-                              disabled={isRowLocked}
-                              value={slot.nama || ""}
-                              onChange={e => updateInsentifSlotPreset(r.pegawai_id, slotIdx, e.target.value)}
-                              data-testid={`excel-ins-preset-${r.pegawai_id}-${slotIdx}`}
-                              className="w-full h-6 px-1 text-[10px] rounded-sm border border-slate-200 bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#047857] mb-1"
-                            >
-                              <option value="">-- Pilih Preset --</option>
-                              {hasCustomName && <option value={slot.nama}>{slot.nama}</option>}
-                              {insentifPresets.map(p => (
-                                <option key={p.nama} value={p.nama}>{p.nama}</option>
-                              ))}
-                            </select>
-                            {ekskul ? (
-                              <div className="space-y-0.5">
-                                <div className="flex items-center gap-1">
-                                  <Input
-                                    type="number"
-                                    min={0}
-                                    disabled={isRowLocked}
-                                    value={slot.qty ?? 1}
-                                    onFocus={e => e.target.select()}
-                                    onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "qty", e.target.value)}
-                                    title="Jumlah Kehadiran Ekskul"
-                                    className="w-12 h-6 px-1 text-right font-mono text-[11px] bg-white rounded-sm border-slate-200"
-                                  />
-                                  <span className="text-[10px] text-slate-400">×</span>
-                                  <Input
-                                    type="number"
-                                    min={0}
-                                    disabled={isRowLocked}
-                                    value={slot.tarif ?? 0}
-                                    onFocus={e => e.target.select()}
-                                    onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "tarif", e.target.value)}
-                                    title="Honor per Kehadiran"
-                                    className="flex-1 h-6 px-1 text-right font-mono text-[11px] bg-white rounded-sm border-slate-200"
-                                  />
-                                </div>
-                                <div className="text-[10px] font-mono text-right text-[#047857] font-semibold">
-                                  Rp {rupiah(slot.jumlah)}
-                                </div>
-                              </div>
-                            ) : (
-                              <Input
-                                type="number"
-                                disabled={isRowLocked || !slot.nama}
-                                value={slot.nama ? (slot.jumlah || 0) : 0}
-                                onFocus={e => e.target.select()}
-                                onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "jumlah", e.target.value)}
-                                onKeyDown={e => handleCellKeyDown(e, rIdx, `ins_${slotIdx}`)}
-                                data-cell={`${rIdx}:ins_${slotIdx}`}
-                                className="w-full h-7 px-1.5 text-right font-mono text-xs bg-transparent border border-slate-200 rounded-sm focus:outline-none focus:bg-amber-50 focus:ring-1 focus:ring-[#047857]"
-                              />
-                            )}
-                          </td>
-                        );
-                      })}
-
-                      {showPotonganCols && potCols.map((c, cIdx) => (
-                        <td key={`pc-${r.pegawai_id}-${c}`} className="p-0 border-r border-slate-200">
-                          <Input
-                            type="number"
-                            disabled={isRowLocked}
-                            value={r.potongan_map?.[c] || 0}
-                            onFocus={e => e.target.select()}
-                            onChange={e => updateDynamicCell(r.pegawai_id, "potongan_map", c, e.target.value)}
-                            onKeyDown={e => handleCellKeyDown(e, rIdx, `pot_${cIdx}`)}
-                            data-cell={`${rIdx}:pot_${cIdx}`}
-                            className={`${cellInputCls} text-[#DC2626]`}
-                          />
-                        </td>
-                      ))}
-
-                      <td className="p-0 border-r border-slate-300">
-                        <Input
-                          type="text"
-                          disabled={isRowLocked}
-                          value={r.catatan || ""}
-                          onChange={e => updateCell(r.pegawai_id, "catatan", e.target.value)}
-                          onKeyDown={e => handleCellKeyDown(e, rIdx, "catatan")}
-                          data-cell={`${rIdx}:catatan`}
-                          placeholder="-"
-                          className="w-full h-8 px-2 text-left text-xs bg-transparent border-0 rounded-none focus:outline-none focus:bg-amber-50 focus:ring-1 focus:ring-inset focus:ring-[#047857]"
-                        />
-                      </td>
-
-                      <td className="px-2 py-1.5 text-right font-mono tabular border-l border-r border-slate-200 bg-slate-50/70">
-                        {rupiah(r.total_pendapatan)}
-                      </td>
-                      <td className="px-2 py-1.5 text-right font-mono tabular border-r border-slate-200 bg-slate-50/70 text-[#DC2626]">
-                        −{rupiah(r.total_potongan)}
-                      </td>
-                      <td className={`sticky right-0 z-10 px-3 py-1.5 text-right font-mono tabular font-bold border-l border-slate-300 text-[#047857] ${isApproved ? "bg-emerald-50/90" : "bg-emerald-50/60"}`}>
-                        {rupiah(r.gaji_bersih)}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {pagedRows.map((r, rIdx) => (
+                  <GajiGridRow
+                    key={r.pegawai_id}
+                    r={r}
+                    rIdx={rIdx}
+                    isViewer={isViewer}
+                    isDirty={dirtyIds.has(r.pegawai_id)}
+                    showTetapCols={showTetapCols}
+                    showPresensiCols={showPresensiCols}
+                    showInsentifCols={showInsentifCols}
+                    showPotonganCols={showPotonganCols}
+                    insentifPresets={insentifPresets}
+                    potCols={potCols}
+                    cellInputCls={cellInputCls}
+                    updateCell={updateCell}
+                    updateDynamicCell={updateDynamicCell}
+                    updateInsentifSlotPreset={updateInsentifSlotPreset}
+                    updateInsentifSlotValue={updateInsentifSlotValue}
+                    handleCellKeyDown={handleCellKeyDown}
+                  />
+                ))}
               </tbody>
 
               <tfoot className="sticky bottom-0 z-20 bg-slate-100 border-t-2 border-slate-300 font-mono text-xs font-bold">
@@ -942,3 +745,295 @@ export default function GajiBatchGrid({ onSaved }) {
     </div>
   );
 }
+
+const GajiGridRow = memo(function GajiGridRow({
+  r,
+  rIdx,
+  isViewer,
+  isDirty,
+  showTetapCols,
+  showPresensiCols,
+  showInsentifCols,
+  showPotonganCols,
+  insentifPresets,
+  potCols,
+  cellInputCls,
+  updateCell,
+  updateDynamicCell,
+  updateInsentifSlotPreset,
+  updateInsentifSlotValue,
+  handleCellKeyDown,
+}) {
+  const isApproved = r.status === "approved";
+  const isRowLocked = isApproved || isViewer;
+  const rowBg = isApproved ? "bg-emerald-50/30" : isDirty ? "bg-amber-50/40" : "bg-white hover:bg-slate-50/60";
+  const multiJam = Array.isArray(r.rincian_mengajar) && r.rincian_mengajar.length > 0;
+  const multiHari = multiJam && r.rincian_mengajar.some(rm => (Number(rm.hari_hadir) || 0) > 0);
+
+  return (
+    <tr className={`border-b border-slate-200 ${rowBg}`} data-testid={`excel-row-${r.pegawai_id}`}>
+      <td className={`sticky left-0 z-10 px-3 py-1.5 border-r border-slate-300 ${isApproved ? "bg-emerald-50/70" : isDirty ? "bg-amber-50/90 border-l-4 border-l-amber-500" : "bg-white"}`}>
+        <div className="font-medium text-slate-900 leading-tight flex items-center gap-1.5">
+          <span className="truncate max-w-[175px]" title={r.nama}>{r.nama}</span>
+          {isDirty && <span className="text-[9px] font-mono px-1 rounded-sm bg-amber-200 text-amber-900">Edit</span>}
+        </div>
+        <div className="text-[10px] font-mono text-slate-500 truncate max-w-[205px]">
+          {r.unit || "Tanpa Unit"} · {r.status_kepegawaian || "-"}
+        </div>
+      </td>
+
+      <td className="px-2 py-1 text-center border-r border-slate-300 whitespace-nowrap">
+        {isApproved ? (
+          <Badge variant="outline" className="rounded-sm text-[9px] font-mono border-[#16A34A] text-[#16A34A] bg-green-50">
+            <Lock size={10} weight="bold" className="mr-0.5" /> Disetujui
+          </Badge>
+        ) : r.status === "draft" ? (
+          <Badge variant="outline" className="rounded-sm text-[9px] font-mono border-amber-300 text-amber-800 bg-amber-50">
+            Draft
+          </Badge>
+        ) : (
+          <Badge variant="outline" className="rounded-sm text-[9px] font-mono border-slate-300 text-slate-500 bg-slate-50" title={r.source === "prev_month" ? "Prefill bulan lalu" : r.source === "template" ? "Prefill template" : "Baru"}>
+            {r.source === "prev_month" ? "Prefill Lalu" : r.source === "template" ? "Template" : "Baru"}
+          </Badge>
+        )}
+      </td>
+
+      <td className="p-0 border-r border-slate-200">
+        <input
+          type="number"
+          disabled={isRowLocked || r.is_tatap_muka || r.is_freelance}
+          value={r.gaji_pokok || 0}
+          onFocus={e => e.target.select()}
+          onChange={e => updateCell(r.pegawai_id, "gaji_pokok", e.target.value)}
+          onKeyDown={e => handleCellKeyDown(e, rIdx, "gaji_pokok")}
+          data-cell={`${rIdx}:gaji_pokok`}
+          title={r.is_tatap_muka ? "Otomatis: Jam Mengajar × Tarif/Jam" : r.label_pokok}
+          className={cellInputCls}
+        />
+      </td>
+
+      {showTetapCols && (
+        <>
+          <td className="p-0 border-r border-slate-200">
+            <input
+              type="number"
+              disabled={isRowLocked}
+              value={r.tunjangan_jabatan || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "tunjangan_jabatan", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "tunjangan_jabatan")}
+              data-cell={`${rIdx}:tunjangan_jabatan`}
+              className={cellInputCls}
+            />
+          </td>
+          <td className="p-0 border-r border-slate-200">
+            <input
+              type="number"
+              disabled={isRowLocked}
+              value={r.tunjangan_kesehatan || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "tunjangan_kesehatan", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "tunjangan_kesehatan")}
+              data-cell={`${rIdx}:tunjangan_kesehatan`}
+              className={cellInputCls}
+            />
+          </td>
+          <td className="p-0 border-r border-slate-200">
+            <input
+              type="number"
+              disabled={isRowLocked}
+              value={r.tunjangan_keluarga || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "tunjangan_keluarga", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "tunjangan_keluarga")}
+              data-cell={`${rIdx}:tunjangan_keluarga`}
+              className={cellInputCls}
+            />
+          </td>
+          <td className="p-0 border-r border-slate-200">
+            <input
+              type="number"
+              disabled={isRowLocked}
+              value={r.tkj || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "tkj", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "tkj")}
+              data-cell={`${rIdx}:tkj`}
+              className={cellInputCls}
+            />
+          </td>
+          <td className="p-0 border-r border-slate-300">
+            <input
+              type="number"
+              disabled={isRowLocked}
+              value={r.tky || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "tky", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "tky")}
+              data-cell={`${rIdx}:tky`}
+              className={cellInputCls}
+            />
+          </td>
+        </>
+      )}
+
+      {showPresensiCols && (
+        <>
+          <td className="p-0 border-r border-slate-200">
+            <input
+              type="number"
+              disabled={isRowLocked || r.is_freelance || multiHari}
+              value={r.hari_hadir ?? 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "hari_hadir", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "hari_hadir")}
+              data-cell={`${rIdx}:hari_hadir`}
+              title={multiHari ? `Multi-unit (${r.rincian_mengajar.map(rm => `${rm.unit}: ${rm.hari_hadir}h`).join(", ")}) — edit via Form Slip / Template` : `Presensi terhitung: ${r.hari_presensi} hari`}
+              className={cellInputCls}
+            />
+          </td>
+          <td className="p-0 border-r border-slate-200">
+            <input
+              type="number"
+              disabled={isRowLocked || r.is_freelance}
+              value={r.transport_harian || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "transport_harian", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "transport_harian")}
+              data-cell={`${rIdx}:transport_harian`}
+              className={cellInputCls}
+            />
+          </td>
+          <td className="p-0 border-r border-slate-200">
+            <input
+              type="number"
+              disabled={isRowLocked || r.is_freelance || multiJam}
+              value={r.jam_mengajar || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "jam_mengajar", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "jam_mengajar")}
+              data-cell={`${rIdx}:jam_mengajar`}
+              title={multiJam ? `Multi-unit (${r.rincian_mengajar.map(rm => `${rm.unit}: ${rm.jam_mengajar}j`).join(", ")}) — edit via Form Slip / Template` : "Jam Mengajar"}
+              className={cellInputCls}
+            />
+          </td>
+          <td className="p-0 border-r border-slate-300">
+            <input
+              type="number"
+              disabled={isRowLocked || r.is_freelance || multiJam}
+              value={r.tarif_jam || 0}
+              onFocus={e => e.target.select()}
+              onChange={e => updateCell(r.pegawai_id, "tarif_jam", e.target.value)}
+              onKeyDown={e => handleCellKeyDown(e, rIdx, "tarif_jam")}
+              data-cell={`${rIdx}:tarif_jam`}
+              title={multiJam ? "Multi-unit — edit tarif per unit via Form Slip / Template" : "Tarif per Jam"}
+              className={cellInputCls}
+            />
+          </td>
+        </>
+      )}
+
+      {showInsentifCols && INSENTIF_SLOTS.map((slotIdx) => {
+        const slot = r.insentif_slots?.[slotIdx] || { nama: "", jumlah: 0 };
+        const ekskul = isEkskulName(slot.nama);
+        const hasCustomName = slot.nama && !insentifPresets.some(p => p.nama === slot.nama);
+        return (
+          <td key={`ic-${r.pegawai_id}-${slotIdx}`} className="p-1 border-r border-slate-200 align-top">
+            <select
+              disabled={isRowLocked}
+              value={slot.nama || ""}
+              onChange={e => updateInsentifSlotPreset(r.pegawai_id, slotIdx, e.target.value)}
+              data-testid={`excel-ins-preset-${r.pegawai_id}-${slotIdx}`}
+              className="w-full h-6 px-1 text-[10px] rounded-sm border border-slate-200 bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#047857] mb-1"
+            >
+              <option value="">-- Pilih Preset --</option>
+              {hasCustomName && <option value={slot.nama}>{slot.nama}</option>}
+              {insentifPresets.map(p => (
+                <option key={p.nama} value={p.nama}>{p.nama}</option>
+              ))}
+            </select>
+            {ekskul ? (
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={isRowLocked}
+                    value={slot.qty ?? 1}
+                    onFocus={e => e.target.select()}
+                    onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "qty", e.target.value)}
+                    title="Jumlah Kehadiran Ekskul"
+                    className="w-12 h-6 px-1 text-right font-mono text-[11px] bg-white rounded-sm border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#047857]"
+                  />
+                  <span className="text-[10px] text-slate-400">×</span>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={isRowLocked}
+                    value={slot.tarif ?? 0}
+                    onFocus={e => e.target.select()}
+                    onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "tarif", e.target.value)}
+                    title="Honor per Kehadiran"
+                    className="flex-1 min-w-0 h-6 px-1 text-right font-mono text-[11px] bg-white rounded-sm border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#047857]"
+                  />
+                </div>
+                <div className="text-[10px] font-mono text-right text-[#047857] font-semibold">
+                  Rp {rupiah(slot.jumlah)}
+                </div>
+              </div>
+            ) : (
+              <input
+                type="number"
+                disabled={isRowLocked || !slot.nama}
+                value={slot.nama ? (slot.jumlah || 0) : 0}
+                onFocus={e => e.target.select()}
+                onChange={e => updateInsentifSlotValue(r.pegawai_id, slotIdx, "jumlah", e.target.value)}
+                onKeyDown={e => handleCellKeyDown(e, rIdx, `ins_${slotIdx}`)}
+                data-cell={`${rIdx}:ins_${slotIdx}`}
+                className="w-full h-7 px-1.5 text-right font-mono text-xs bg-transparent border border-slate-200 rounded-sm focus:outline-none focus:bg-amber-50 focus:ring-1 focus:ring-[#047857]"
+              />
+            )}
+          </td>
+        );
+      })}
+
+      {showPotonganCols && potCols.map((c, cIdx) => (
+        <td key={`pc-${r.pegawai_id}-${c}`} className="p-0 border-r border-slate-200">
+          <input
+            type="number"
+            disabled={isRowLocked}
+            value={r.potongan_map?.[c] || 0}
+            onFocus={e => e.target.select()}
+            onChange={e => updateDynamicCell(r.pegawai_id, "potongan_map", c, e.target.value)}
+            onKeyDown={e => handleCellKeyDown(e, rIdx, `pot_${cIdx}`)}
+            data-cell={`${rIdx}:pot_${cIdx}`}
+            className={`${cellInputCls} text-[#DC2626]`}
+          />
+        </td>
+      ))}
+
+      <td className="p-0 border-r border-slate-300">
+        <input
+          type="text"
+          disabled={isRowLocked}
+          value={r.catatan || ""}
+          onChange={e => updateCell(r.pegawai_id, "catatan", e.target.value)}
+          onKeyDown={e => handleCellKeyDown(e, rIdx, "catatan")}
+          data-cell={`${rIdx}:catatan`}
+          placeholder="-"
+          className="w-full h-8 px-2 text-left text-xs bg-transparent border-0 rounded-none focus:outline-none focus:bg-amber-50 focus:ring-1 focus:ring-inset focus:ring-[#047857]"
+        />
+      </td>
+
+      <td className="px-2 py-1.5 text-right font-mono tabular border-l border-r border-slate-200 bg-slate-50/70">
+        {rupiah(r.total_pendapatan)}
+      </td>
+      <td className="px-2 py-1.5 text-right font-mono tabular border-r border-slate-200 bg-slate-50/70 text-[#DC2626]">
+        −{rupiah(r.total_potongan)}
+      </td>
+      <td className={`sticky right-0 z-10 px-3 py-1.5 text-right font-mono tabular font-bold border-l border-slate-300 text-[#047857] ${isApproved ? "bg-emerald-50/90" : "bg-emerald-50/60"}`}>
+        {rupiah(r.gaji_bersih)}
+      </td>
+    </tr>
+  );
+});
