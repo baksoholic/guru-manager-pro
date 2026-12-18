@@ -2359,6 +2359,34 @@ async def submit_today_mood(body: dict, user: UserOut = Depends(current_user)):
     return {"ok": True, **doc}
 
 
+@api_router.get("/mood/summary")
+async def get_mood_summary(user: UserOut = Depends(current_user)):
+    """Rekap klik mood pegawai dalam periode 1 hari (hari ini WIB)."""
+    today_wib = datetime.now(timezone(timedelta(hours=7))).date().isoformat()
+    docs = await db.employee_moods.find(
+        {"tanggal": today_wib},
+        {"_id": 0, "user_id": 1, "mood": 1},
+    ).to_list(5000)
+    count_map = {k: 0 for k in MOOD_OPTIONS}
+    my_mood = None
+    for d in docs:
+        mk = str(d.get("mood") or "").strip().lower()
+        if mk in count_map:
+            count_map[mk] += 1
+        if d.get("user_id") == user.user_id:
+            my_mood = mk or None
+    counts = [
+        {"mood": k, "label": lbl, "count": count_map[k]}
+        for k, lbl in MOOD_OPTIONS.items()
+    ]
+    return {
+        "tanggal": today_wib,
+        "total": sum(count_map.values()),
+        "my_mood": my_mood,
+        "counts": counts,
+    }
+
+
 # ---------- Dashboard Rekap Widget (Current Month) ----------
 @api_router.get("/stats/current-month-rekap")
 async def current_month_rekap(user: UserOut = Depends(current_user)):

@@ -57,6 +57,7 @@ export default function MoodCheckinModal() {
       const { data } = await api.post("/mood/checkin", { mood: selected });
       const chosen = MOOD_CARDS.find((m) => m.key === selected);
       toast.success(`Mood hari ini tercatat: ${chosen?.emoji || ""} ${data.label || chosen?.label}`);
+      window.dispatchEvent(new Event("mood-updated"));
       setOpen(false);
     } catch (e) {
       toast.error(e.response?.data?.detail || "Gagal menyimpan mood hari ini");
