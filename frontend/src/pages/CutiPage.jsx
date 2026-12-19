@@ -173,15 +173,21 @@ export default function CutiPage() {
         )}
       </div>
 
-      <Card className="rounded-sm border border-amber-300 shadow-none bg-amber-50 p-6 mb-6">
-        <p className="text-xs font-mono tracking-[0.2em] uppercase text-amber-800 mb-1">Pemeliharaan Sistem</p>
-        <h3 className="font-display text-lg font-bold text-amber-950">Fitur Cuti &amp; Izin Dinonaktifkan Sementara</h3>
-        <p className="text-sm text-amber-900 mt-1">
-          Pengajuan, persetujuan, dan pembatalan Cuti &amp; Izin sementara dinonaktifkan hingga proses migrasi saldo cuti selesai. Riwayat pengajuan dan ekspor rekap kehadiran tetap dapat diakses.
-        </p>
-      </Card>
+      {canApproveKabid ? (
+        <div className="rounded-sm border border-emerald-200 bg-emerald-50/70 px-4 py-3 mb-6 text-xs text-emerald-950">
+          <strong>Mode Migrasi Saldo Cuti:</strong> Pengajuan &amp; persetujuan cuti/izin di sisi pegawai sedang dinonaktifkan sementara. Admin &amp; Kabid SDM tetap dapat mengelola pengaturan kebijakan dan saldo cuti seperti biasa.
+        </div>
+      ) : (
+        <Card className="rounded-sm border border-amber-300 shadow-none bg-amber-50 p-6 mb-6">
+          <p className="text-xs font-mono tracking-[0.2em] uppercase text-amber-800 mb-1">Pemeliharaan Sistem</p>
+          <h3 className="font-display text-lg font-bold text-amber-950">Fitur Cuti &amp; Izin Dinonaktifkan Sementara</h3>
+          <p className="text-sm text-amber-900 mt-1">
+            Pengajuan, persetujuan, dan pembatalan Cuti &amp; Izin sementara dinonaktifkan hingga proses migrasi saldo cuti selesai. Riwayat pengajuan dan ekspor rekap kehadiran tetap dapat diakses.
+          </p>
+        </Card>
+      )}
 
-      {false && !isViewer && (isPegawai || user?.employee_id) && (
+      {canApproveKabid && (isPegawai || user?.employee_id) && (
         <Card className="rounded-sm border border-[#E4E4E7] shadow-none bg-white p-6 mb-6">
           <p className="text-[10px] font-mono tracking-[0.2em] uppercase text-slate-500 mb-4">Ajukan Cuti / Izin</p>
           {kuotaInfo && kuotaInfo.berhak_cuti_tahunan === false && (
@@ -268,7 +274,7 @@ export default function CutiPage() {
         </Card>
       )}
 
-      {false && pendingAtasan.length > 0 && (
+      {canApproveKabid && pendingAtasan.length > 0 && (
         <Card className="rounded-sm border border-[#D97706] shadow-none bg-amber-50 p-4 mb-6">
           <p className="text-xs font-mono tracking-[0.2em] uppercase text-[#78350F] mb-3" data-testid="pending-atasan-title">Tahap 1 — Pengajuan Anak Buah Menunggu Persetujuan Anda ({pendingAtasan.length})</p>
           {pendingAtasan.map(c => (
@@ -310,7 +316,7 @@ export default function CutiPage() {
                   <TableCell><Badge variant="outline" className={`rounded-sm text-[9px] font-mono uppercase tracking-wider ${st.c}`}>{st.label}</Badge></TableCell>
                   <TableCell className="text-right">
                     <div className="flex flex-col items-end gap-1">
-                      {false && canApproveKabid && c.status === "pending_kabid" && (
+                      {canApproveKabid && c.status === "pending_kabid" && (
                         <>
                         <p className="text-[9px] font-mono uppercase tracking-wider text-slate-400 mb-1">Tahap 2 — HR</p>
                         <div className="flex gap-1 justify-end">
@@ -319,7 +325,7 @@ export default function CutiPage() {
                         </div>
                         </>
                       )}
-                      {false && (canApproveKabid || (c.pegawai_id === user?.employee_id && c.status.startsWith("pending"))) && (
+                      {canApproveKabid && (
                         <Button size="sm" variant="ghost" onClick={() => removeCuti(c)} data-testid={`cuti-delete-${c.id}`} className="h-7 text-[10px] text-slate-500 hover:text-[#DC2626]">
                           <Trash size={12} weight="bold" className="mr-1" />{canApproveKabid ? "Hapus" : "Batalkan"}
                         </Button>

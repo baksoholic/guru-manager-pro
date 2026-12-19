@@ -5424,7 +5424,8 @@ CUTI_DISABLED_MSG = "Fitur pengajuan, persetujuan, dan pembatalan Cuti & Izin di
 
 @api_router.post("/cuti")
 async def create_cuti(body: dict, background: BackgroundTasks, user: UserOut = Depends(current_user)):
-    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
+    if user.role not in ("admin", "kabid_sdm"):
+        raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     pegawai_id = body.get("pegawai_id") if user.role in ("admin", "kabid_sdm") and body.get("pegawai_id") else user.employee_id
     if not pegawai_id:
         raise HTTPException(status_code=400, detail="Pegawai tidak ditemukan")
@@ -5555,7 +5556,8 @@ async def _notify_cuti(action: str, cuti: dict, emp: dict):
 
 @api_router.post("/cuti/{cuti_id}/approve-atasan")
 async def approve_atasan(cuti_id: str, body: dict, background: BackgroundTasks, user: UserOut = Depends(current_user)):
-    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
+    if user.role not in ("admin", "kabid_sdm"):
+        raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     c = await db.cuti.find_one({"id": cuti_id}, {"_id": 0})
     if not c: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     emp = await db.employees.find_one({"id": c["pegawai_id"]}, {"_id": 0})
@@ -5584,7 +5586,8 @@ async def approve_atasan(cuti_id: str, body: dict, background: BackgroundTasks, 
 
 @api_router.post("/cuti/{cuti_id}/approve-kabid")
 async def approve_kabid(cuti_id: str, body: dict, background: BackgroundTasks, user: UserOut = Depends(require_approver)):
-    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
+    if user.role not in ("admin", "kabid_sdm"):
+        raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     c = await db.cuti.find_one({"id": cuti_id}, {"_id": 0})
     if not c: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     if c["status"] != "pending_kabid":
@@ -5679,11 +5682,16 @@ async def export_kehadiran(tahun: Optional[int] = None, user: UserOut = Depends(
 async def cuti_pending_count(user: UserOut = Depends(current_user)):
     subs = []
     has_tier2 = None
+    atasan = 0
     if user.employee_id:
         subs = await db.employees.find({"atasan_langsung": user.employee_id}, {"_id": 0, "id": 1}).to_list(1000)
-        if not subs:
+        if subs and user.role in ("admin", "kabid_sdm"):
+            atasan = await db.cuti.count_documents({"pegawai_id": {"$in": [s["id"] for s in subs]}, "status": "pending_atasan"})
+        elif not subs:
             has_tier2 = await db.employees.find_one({"penilai_tier2": user.employee_id}, {"_id": 0, "id": 1})
-    return {"count": 0, "atasan": 0, "hr": 0, "is_atasan": bool(subs or has_tier2)}
+    hr = await db.cuti.count_documents({"status": "pending_kabid"}) if user.role in ("admin", "kabid_sdm") else 0
+    total = (atasan + hr) if user.role in ("admin", "kabid_sdm") else 0
+    return {"count": total, "atasan": atasan if user.role in ("admin", "kabid_sdm") else 0, "hr": hr, "is_atasan": bool(subs or has_tier2)}
 
 
 @api_router.get("/employees/{emp_id}/struktur")
@@ -6141,7 +6149,8 @@ async def delete_penilaian(pid: str, user: UserOut = Depends(current_user)):
 
 @api_router.delete("/cuti/{cuti_id}")
 async def delete_cuti(cuti_id: str, user: UserOut = Depends(current_user)):
-    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
+    if user.role not in ("admin", "kabid_sdm"):
+        raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     c = await db.cuti.find_one({"id": cuti_id}, {"_id": 0})
     if not c: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     own_pending = c["pegawai_id"] == user.employee_id and c["status"] in ("pending_atasan", "pending_kabid")
