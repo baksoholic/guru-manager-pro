@@ -147,7 +147,8 @@ function JamMasukCard() {
   const { refresh: refreshSettings } = useSettings();
   const [jabatans, setJabatans] = useState([]);
   const [aturan, setAturan] = useState({});
-  const [sabtuRule, setSabtuRule] = useState({ enabled: true, jam_masuk: "07:30", libur_pekan: [2, 4] });
+  const [sabtuRule, setSabtuRule] = useState({ enabled: true, jam_masuk: "07:30", libur_tanggal: [] });
+  const [newSabtuDate, setNewSabtuDate] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -181,7 +182,7 @@ function JamMasukCard() {
         setSabtuRule({
           enabled: a.data.sabtu_rule.enabled !== false,
           jam_masuk: a.data.sabtu_rule.jam_masuk || "07:30",
-          libur_pekan: Array.isArray(a.data.sabtu_rule.libur_pekan) ? a.data.sabtu_rule.libur_pekan : [2, 4],
+          libur_tanggal: Array.isArray(a.data.sabtu_rule.libur_tanggal) ? a.data.sabtu_rule.libur_tanggal : [],
         });
       }
     } catch (e) {
@@ -261,14 +262,14 @@ function JamMasukCard() {
       const { data } = await api.put("/presensi-aturan", {
         jam_masuk_jabatan: jamMasukMap,
         aturan_presensi_jabatan: cleanedAturan,
-        sabtu_rule: sabtuRule,
+        sabtu_rule: { ...sabtuRule, libur_pekan: [] },
       });
       setAturan(mergeAturanData(data?.jam_masuk_jabatan, data?.aturan_presensi_jabatan));
       if (data?.sabtu_rule) {
         setSabtuRule({
           enabled: data.sabtu_rule.enabled !== false,
           jam_masuk: data.sabtu_rule.jam_masuk || "07:30",
-          libur_pekan: Array.isArray(data.sabtu_rule.libur_pekan) ? data.sabtu_rule.libur_pekan : [2, 4],
+          libur_tanggal: Array.isArray(data.sabtu_rule.libur_tanggal) ? data.sabtu_rule.libur_tanggal : [],
         });
       }
       refreshSettings?.();
@@ -348,26 +349,53 @@ function JamMasukCard() {
               />
             </div>
             <div>
-              <Label className="text-xs text-slate-600 block mb-1.5">Sabtu Libur (Pekan dalam Bulan)</Label>
-              <div className="flex flex-wrap gap-3">
-                {[1, 2, 3, 4, 5].map(pekan => {
-                  const checked = (sabtuRule.libur_pekan || []).includes(pekan);
-                  return (
-                    <label key={pekan} className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-700 cursor-pointer bg-white px-2.5 py-1.5 rounded-sm border border-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => setSabtuRule(s => {
-                          const cur = Array.isArray(s.libur_pekan) ? s.libur_pekan : [];
-                          const next = cur.includes(pekan) ? cur.filter(x => x !== pekan) : [...cur, pekan].sort((a, b) => a - b);
-                          return { ...s, libur_pekan: next };
-                        })}
-                        className="rounded-sm accent-emerald-700"
-                      />
-                      Pekan {pekan}
-                    </label>
-                  );
-                })}
+              <Label className="text-xs text-slate-600 block mb-1.5">Tanggal Sabtu Libur (Spesifik)</Label>
+              <div className="flex items-center gap-2 mb-2">
+                <Input
+                  type="date"
+                  value={newSabtuDate}
+                  onChange={(e) => setNewSabtuDate(e.target.value)}
+                  className="rounded-sm h-9 w-44 font-mono bg-white"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    if (!newSabtuDate) return;
+                    const day = new Date(`${newSabtuDate}T00:00:00`).getDay();
+                    if (day !== 6) {
+                      toast.error("Tanggal yang dipilih bukan hari Sabtu");
+                      return;
+                    }
+                    setSabtuRule(s => {
+                      const cur = Array.isArray(s.libur_tanggal) ? s.libur_tanggal : [];
+                      if (cur.includes(newSabtuDate)) return s;
+                      return { ...s, libur_tanggal: [...cur, newSabtuDate].sort() };
+                    });
+                    setNewSabtuDate("");
+                  }}
+                  className="rounded-sm h-9 text-xs bg-white"
+                >
+                  + Tambah Tanggal
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(sabtuRule.libur_tanggal || []).length === 0 ? (
+                  <span className="text-xs text-slate-400 font-mono">Belum ada tanggal Sabtu libur. Semua Sabtu memakai jam masuk khusus.</span>
+                ) : (sabtuRule.libur_tanggal || []).map(tgl => (
+                  <span key={tgl} className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-700 bg-white px-2.5 py-1 rounded-sm border border-slate-200">
+                    {tgl}
+                    <button
+                      type="button"
+                      onClick={() => setSabtuRule(s => ({ ...s, libur_tanggal: (s.libur_tanggal || []).filter(x => x !== tgl) }))}
+                      className="text-slate-400 hover:text-[#DC2626] font-bold leading-none"
+                      title="Hapus tanggal"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
               </div>
             </div>
           </div>

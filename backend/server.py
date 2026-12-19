@@ -2754,8 +2754,20 @@ def _normalize_hhmm_or_raise(val: str, label: str) -> str:
 DEFAULT_SABTU_RULE = {
     "enabled": True,
     "jam_masuk": "07:30",
-    "libur_pekan": [2, 4],
+    "libur_tanggal": [],
+    "libur_pekan": [],
 }
+
+
+def _clean_date_list(raw_dates) -> list[str]:
+    if not isinstance(raw_dates, list):
+        return []
+    out = set()
+    for d in raw_dates:
+        s = str(d or "").strip()[:10]
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+            out.add(s)
+    return sorted(out)
 
 
 def _resolve_sabtu_rule(st: Optional[dict]) -> dict:
@@ -2764,12 +2776,13 @@ def _resolve_sabtu_rule(st: Optional[dict]) -> dict:
         return dict(DEFAULT_SABTU_RULE)
     enabled = bool(raw.get("enabled", True))
     jm = _jam(str(raw.get("jam_masuk") or "")) or "07:30"
-    raw_weeks = raw.get("libur_pekan")
-    if isinstance(raw_weeks, list):
-        weeks = sorted({int(w) for w in raw_weeks if str(w).isdigit() and 1 <= int(w) <= 5})
+    dates = _clean_date_list(raw.get("libur_tanggal"))
+    if "libur_tanggal" in raw:
+        weeks = sorted({int(w) for w in (raw.get("libur_pekan") or []) if str(w).isdigit() and 1 <= int(w) <= 5}) if isinstance(raw.get("libur_pekan"), list) else []
     else:
-        weeks = [2, 4]
-    return {"enabled": enabled, "jam_masuk": jm, "libur_pekan": weeks}
+        raw_weeks = raw.get("libur_pekan")
+        weeks = sorted({int(w) for w in raw_weeks if str(w).isdigit() and 1 <= int(w) <= 5}) if isinstance(raw_weeks, list) else []
+    return {"enabled": enabled, "jam_masuk": jm, "libur_tanggal": dates, "libur_pekan": weeks}
 
 
 def _apply_sabtu_override(tgl: str, base_batas: str, sabtu_rule: Optional[dict]) -> tuple[str, bool]:
@@ -2783,7 +2796,7 @@ def _apply_sabtu_override(tgl: str, base_batas: str, sabtu_rule: Optional[dict])
         return base_batas, False
     pekan = ((dt.day - 1) // 7) + 1
     jm_sabtu = _jam(str(sabtu_rule.get("jam_masuk") or "")) or base_batas
-    is_libur = pekan in (sabtu_rule.get("libur_pekan") or [])
+    is_libur = (dt.isoformat() in (sabtu_rule.get("libur_tanggal") or [])) or (pekan in (sabtu_rule.get("libur_pekan") or []))
     return jm_sabtu, is_libur
 
 
@@ -2855,11 +2868,13 @@ async def put_aturan_presensi(body: dict, user: UserOut = Depends(require_approv
     if isinstance(body.get("sabtu_rule"), dict):
         sr = body["sabtu_rule"]
         jm_sab = _normalize_hhmm_or_raise(sr.get("jam_masuk") or "07:30", "jam masuk Sabtu") or "07:30"
+        dates = _clean_date_list(sr.get("libur_tanggal"))
         raw_w = sr.get("libur_pekan")
-        weeks = sorted({int(w) for w in raw_w if str(w).isdigit() and 1 <= int(w) <= 5}) if isinstance(raw_w, list) else [2, 4]
+        weeks = sorted({int(w) for w in raw_w if str(w).isdigit() and 1 <= int(w) <= 5}) if isinstance(raw_w, list) else []
         set_fields["sabtu_rule"] = {
             "enabled": bool(sr.get("enabled", True)),
             "jam_masuk": jm_sab,
+            "libur_tanggal": dates,
             "libur_pekan": weeks,
         }
     await db.settings.update_one(
