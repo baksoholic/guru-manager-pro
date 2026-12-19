@@ -29,11 +29,7 @@ export default function PegawaiDashboard() {
             <Button asChild className="rounded-sm bg-[#047857] hover:bg-[#065F46]" data-testid="dash-profil-btn">
               <Link to={`/pegawai/${empId}`}><IdentificationCard size={16} weight="bold" className="mr-2" /> Profil Saya <ArrowRight size={14} weight="bold" className="ml-2" /></Link>
             </Button>
-            <Button asChild variant="outline" className="rounded-sm border-[#047857] text-[#047857]" data-testid="dash-cuti-btn">
-              <Link to="/cuti"><CalendarPlus size={16} weight="bold" className="mr-2" /> Ajukan Cuti</Link>
-            </Button>
           </div>
-          <KuotaCutiCard empId={empId} />
           <PresensiCard empId={empId} />
         </>
       )}

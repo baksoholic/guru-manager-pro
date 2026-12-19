@@ -129,9 +129,6 @@ function StaffDashboard() {
               <Button asChild variant="outline" className="rounded-sm border-[#047857] text-[#047857]" data-testid="dash-profil-btn">
                 <Link to={`/pegawai/${user.employee_id}`}><IdentificationCard size={16} weight="bold" className="mr-2" /> Profil Saya</Link>
               </Button>
-              <Button asChild variant="outline" className="rounded-sm" data-testid="dash-cuti-btn">
-                <Link to="/cuti"><CalendarPlus size={16} weight="bold" className="mr-2" /> Ajukan Cuti</Link>
-              </Button>
             </>
           )}
           {["admin", "kabid_sdm"].includes(user?.role) && stats.total === 0 && (
@@ -466,7 +463,6 @@ function StaffDashboard() {
       {/* Personal cards for Kepsek / Kabid with role pegawai */}
       {user?.role === "pegawai" && user?.employee_id && (
         <div className="mt-8 space-y-6">
-          <KuotaCutiCard empId={user.employee_id} />
           <PresensiCard empId={user.employee_id} />
         </div>
       )}

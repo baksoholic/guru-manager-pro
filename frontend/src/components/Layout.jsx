@@ -17,7 +17,8 @@ const navItems = [
   { to: "/pegawai/me", label: "Profil Saya", icon: IdentificationCard, testid: "nav-profil-saya", roles: ["pegawai"] },
   { to: "/gaji", label: "Data Gaji", icon: Money, testid: "nav-gaji", roles: ["keuangan", "kabid_sdm", "kabid_keuangan", "viewer"], showPending: true },
   { to: "/gaji", label: "Slip Gaji Saya", icon: Receipt, testid: "nav-slip-saya", roles: ["pegawai", "admin"] },
-  { to: "/cuti", label: "Cuti & Izin", icon: CalendarBlank, testid: "nav-cuti", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "viewer"], cutiBadge: true },
+  // Cuti & Izin dinonaktifkan sementara hingga migrasi saldo cuti selesai
+  // { to: "/cuti", label: "Cuti & Izin", icon: CalendarBlank, testid: "nav-cuti", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "viewer"], cutiBadge: true },
   { to: "/presensi", label: "Presensi", icon: Fingerprint, testid: "nav-presensi", roles: ["admin", "kabid_sdm", "viewer"] },
   { to: "/penilaian", label: "Penilaian", icon: Star, testid: "nav-penilaian", roles: ["kabid_sdm", "pegawai", "keuangan", "kabid_keuangan", "admin", "viewer"], atasanOnly: ["keuangan", "kabid_keuangan"] },
   { to: "/upa", label: "Halaqoh / UPA", icon: UsersThree, testid: "nav-upa", roles: ["kabid_sdm", "viewer"], allowUpaAccess: true },

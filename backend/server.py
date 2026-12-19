@@ -2751,6 +2751,42 @@ def _normalize_hhmm_or_raise(val: str, label: str) -> str:
     return parsed
 
 
+DEFAULT_SABTU_RULE = {
+    "enabled": True,
+    "jam_masuk": "07:30",
+    "libur_pekan": [2, 4],
+}
+
+
+def _resolve_sabtu_rule(st: Optional[dict]) -> dict:
+    raw = (st or {}).get("sabtu_rule")
+    if not isinstance(raw, dict):
+        return dict(DEFAULT_SABTU_RULE)
+    enabled = bool(raw.get("enabled", True))
+    jm = _jam(str(raw.get("jam_masuk") or "")) or "07:30"
+    raw_weeks = raw.get("libur_pekan")
+    if isinstance(raw_weeks, list):
+        weeks = sorted({int(w) for w in raw_weeks if str(w).isdigit() and 1 <= int(w) <= 5})
+    else:
+        weeks = [2, 4]
+    return {"enabled": enabled, "jam_masuk": jm, "libur_pekan": weeks}
+
+
+def _apply_sabtu_override(tgl: str, base_batas: str, sabtu_rule: Optional[dict]) -> tuple[str, bool]:
+    if not sabtu_rule or not sabtu_rule.get("enabled"):
+        return base_batas, False
+    try:
+        dt = datetime.fromisoformat(str(tgl)[:10]).date()
+    except Exception:
+        return base_batas, False
+    if dt.weekday() != 5:  # 5 = Saturday
+        return base_batas, False
+    pekan = ((dt.day - 1) // 7) + 1
+    jm_sabtu = _jam(str(sabtu_rule.get("jam_masuk") or "")) or base_batas
+    is_libur = pekan in (sabtu_rule.get("libur_pekan") or [])
+    return jm_sabtu, is_libur
+
+
 @api_router.get("/presensi-aturan")
 async def get_aturan_presensi(response: Response, user: UserOut = Depends(current_user)):
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -2774,7 +2810,11 @@ async def get_aturan_presensi(response: Response, user: UserOut = Depends(curren
             merged.setdefault(key, {})
             if not merged[key].get("jam_masuk"):
                 merged[key]["jam_masuk"] = val
-    return {"jam_masuk_jabatan": jm, "aturan_presensi_jabatan": merged}
+    return {
+        "jam_masuk_jabatan": jm,
+        "aturan_presensi_jabatan": merged,
+        "sabtu_rule": _resolve_sabtu_rule(s),
+    }
 
 
 @api_router.put("/presensi-jam-masuk")
@@ -2811,15 +2851,47 @@ async def put_aturan_presensi(body: dict, user: UserOut = Depends(require_approv
             aturan_out[k] = cleaned
             if cleaned.get("jam_masuk") and k != "__default__":
                 jm_out[k] = cleaned["jam_masuk"]
+    set_fields: dict = {"jam_masuk_jabatan": jm_out, "aturan_presensi_jabatan": aturan_out}
+    if isinstance(body.get("sabtu_rule"), dict):
+        sr = body["sabtu_rule"]
+        jm_sab = _normalize_hhmm_or_raise(sr.get("jam_masuk") or "07:30", "jam masuk Sabtu") or "07:30"
+        raw_w = sr.get("libur_pekan")
+        weeks = sorted({int(w) for w in raw_w if str(w).isdigit() and 1 <= int(w) <= 5}) if isinstance(raw_w, list) else [2, 4]
+        set_fields["sabtu_rule"] = {
+            "enabled": bool(sr.get("enabled", True)),
+            "jam_masuk": jm_sab,
+            "libur_pekan": weeks,
+        }
     await db.settings.update_one(
         {"_id": "app"},
-        {"$set": {"jam_masuk_jabatan": jm_out, "aturan_presensi_jabatan": aturan_out}},
+        {"$set": set_fields},
         upsert=True,
     )
-    saved = await db.settings.find_one({"_id": "app"}, {"_id": 0, "jam_masuk_jabatan": 1, "aturan_presensi_jabatan": 1}) or {}
+    saved = await db.settings.find_one({"_id": "app"}, {"_id": 0, "jam_masuk_jabatan": 1, "aturan_presensi_jabatan": 1, "sabtu_rule": 1}) or {}
+    eff_sabtu = _resolve_sabtu_rule(saved)
+    # Re-evaluate existing non-shift Saturday attendance records immediately
+    emps_all = await db.employees.find({}, {"_id": 0, "id": 1, "jabatan": 1}).to_list(5000)
+    jab_by_id = {e["id"]: e.get("jabatan") or "" for e in emps_all}
+    aturan_res = await _aturan_fn("07:30")
+    async for pr in db.presensi.find({"shift": {"$in": [None, ""]}}, {"_id": 0, "id": 1, "pegawai_id": 1, "tanggal": 1, "jam_masuk": 1}):
+        tgl_s = pr.get("tanggal") or ""
+        try:
+            if datetime.fromisoformat(tgl_s[:10]).date().weekday() != 5:
+                continue
+        except Exception:
+            continue
+        base_b = aturan_res(jab_by_id.get(pr.get("pegawai_id")))["jam_masuk"]
+        b_eff, is_lib = _apply_sabtu_override(tgl_s, base_b, eff_sabtu)
+        jm_val = pr.get("jam_masuk") or ""
+        late_val = False if is_lib else (bool(jm_val) and bool(b_eff) and jm_val > b_eff)
+        await db.presensi.update_one(
+            {"id": pr["id"]},
+            {"$set": {"batas_masuk": b_eff, "terlambat": late_val, "sabtu_libur": is_lib}},
+        )
     return {
         "jam_masuk_jabatan": saved.get("jam_masuk_jabatan") or jm_out,
         "aturan_presensi_jabatan": saved.get("aturan_presensi_jabatan") or aturan_out,
+        "sabtu_rule": eff_sabtu,
     }
 
 
@@ -5348,8 +5420,11 @@ async def list_cuti(pegawai_id: Optional[str] = None, status: Optional[str] = No
     return docs
 
 
+CUTI_DISABLED_MSG = "Fitur pengajuan, persetujuan, dan pembatalan Cuti & Izin dinonaktifkan sementara hingga proses migrasi saldo cuti selesai."
+
 @api_router.post("/cuti")
 async def create_cuti(body: dict, background: BackgroundTasks, user: UserOut = Depends(current_user)):
+    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     pegawai_id = body.get("pegawai_id") if user.role in ("admin", "kabid_sdm") and body.get("pegawai_id") else user.employee_id
     if not pegawai_id:
         raise HTTPException(status_code=400, detail="Pegawai tidak ditemukan")
@@ -5480,6 +5555,7 @@ async def _notify_cuti(action: str, cuti: dict, emp: dict):
 
 @api_router.post("/cuti/{cuti_id}/approve-atasan")
 async def approve_atasan(cuti_id: str, body: dict, background: BackgroundTasks, user: UserOut = Depends(current_user)):
+    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     c = await db.cuti.find_one({"id": cuti_id}, {"_id": 0})
     if not c: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     emp = await db.employees.find_one({"id": c["pegawai_id"]}, {"_id": 0})
@@ -5508,6 +5584,7 @@ async def approve_atasan(cuti_id: str, body: dict, background: BackgroundTasks, 
 
 @api_router.post("/cuti/{cuti_id}/approve-kabid")
 async def approve_kabid(cuti_id: str, body: dict, background: BackgroundTasks, user: UserOut = Depends(require_approver)):
+    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     c = await db.cuti.find_one({"id": cuti_id}, {"_id": 0})
     if not c: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     if c["status"] != "pending_kabid":
@@ -5600,17 +5677,13 @@ async def export_kehadiran(tahun: Optional[int] = None, user: UserOut = Depends(
 
 @api_router.get("/cuti/pending-count")
 async def cuti_pending_count(user: UserOut = Depends(current_user)):
-    atasan = 0
     subs = []
     has_tier2 = None
     if user.employee_id:
         subs = await db.employees.find({"atasan_langsung": user.employee_id}, {"_id": 0, "id": 1}).to_list(1000)
-        if subs:
-            atasan = await db.cuti.count_documents({"pegawai_id": {"$in": [s["id"] for s in subs]}, "status": "pending_atasan"})
-        else:
+        if not subs:
             has_tier2 = await db.employees.find_one({"penilai_tier2": user.employee_id}, {"_id": 0, "id": 1})
-    hr = await db.cuti.count_documents({"status": "pending_kabid"}) if user.role in ("admin", "kabid_sdm") else 0
-    return {"count": atasan + hr, "atasan": atasan, "hr": hr, "is_atasan": bool(subs or has_tier2)}
+    return {"count": 0, "atasan": 0, "hr": 0, "is_atasan": bool(subs or has_tier2)}
 
 
 @api_router.get("/employees/{emp_id}/struktur")
@@ -6068,6 +6141,7 @@ async def delete_penilaian(pid: str, user: UserOut = Depends(current_user)):
 
 @api_router.delete("/cuti/{cuti_id}")
 async def delete_cuti(cuti_id: str, user: UserOut = Depends(current_user)):
+    raise HTTPException(status_code=503, detail=CUTI_DISABLED_MSG)
     c = await db.cuti.find_one({"id": cuti_id}, {"_id": 0})
     if not c: raise HTTPException(status_code=404, detail="Tidak ditemukan")
     own_pending = c["pegawai_id"] == user.employee_id and c["status"] in ("pending_atasan", "pending_kabid")
@@ -6134,14 +6208,18 @@ async def _aturan_fn(default_masuk: str, default_cutoff: str = "12:00", default_
     jm_map = st.get("jam_masuk_jabatan") or {}
     aturan_map = st.get("aturan_presensi_jabatan") or {}
     def_rule = aturan_map.get("__default__") or {}
+    sabtu_rule = _resolve_sabtu_rule(st)
 
-    def _resolve(jabatan: Optional[str]) -> dict:
+    def _resolve(jabatan: Optional[str], tgl: Optional[str] = None) -> dict:
         jab = (jabatan or "").strip()
         r = aturan_map.get(jab) or {}
         jm = _jam(r.get("jam_masuk")) or _jam(jm_map.get(jab)) or _jam(def_rule.get("jam_masuk")) or default_masuk
         co = _jam(r.get("batas_cutoff")) or _jam(def_rule.get("batas_cutoff")) or default_cutoff or "12:00"
         jp = _jam(r.get("jam_pulang")) or _jam(def_rule.get("jam_pulang")) or default_pulang
-        return {"jam_masuk": jm, "batas_cutoff": co, "jam_pulang": jp}
+        is_sabtu_libur = False
+        if tgl:
+            jm, is_sabtu_libur = _apply_sabtu_override(tgl, jm, sabtu_rule)
+        return {"jam_masuk": jm, "batas_cutoff": co, "jam_pulang": jp, "sabtu_libur": is_sabtu_libur}
 
     return _resolve
 
@@ -6172,10 +6250,11 @@ async def _apply_presensi_groups(
     now = datetime.now(timezone.utc).isoformat()
     corrected_out = 0
     for (emp_id, tgl), g in groups.items():
-        rule = aturan_fn(jabatan_of.get(emp_id))
+        rule = aturan_fn(jabatan_of.get(emp_id), tgl)
         b = rule["jam_masuk"]
         cutoff = rule["batas_cutoff"] or "12:00"
         j_pulang = rule["jam_pulang"]
+        is_sabtu_libur = bool(rule.get("sabtu_libur"))
 
         old = {} if replace_existing else (await db.presensi.find_one({"pegawai_id": emp_id, "tanggal": tgl}, {"_id": 0}) or {})
         in_raw = list(g.get("in") or [])
@@ -6242,9 +6321,10 @@ async def _apply_presensi_groups(
         update_doc = {
             "jam_masuk": masuk,
             "jam_pulang": pulang,
-            "terlambat": bool(masuk) and bool(b) and masuk > b,
+            "terlambat": False if is_sabtu_libur else (bool(masuk) and bool(b) and masuk > b),
             "batas_masuk": b,
             "batas_pulang": j_pulang,
+            "sabtu_libur": is_sabtu_libur,
             "sumber": sumber,
             "imported_at": now,
         }
@@ -6506,11 +6586,14 @@ async def save_presensi_manual(body: dict, user: UserOut = Depends(require_appro
     masuk, pulang = _jam(str(body.get("jam_masuk") or "")), _jam(str(body.get("jam_pulang") or ""))
     if not tgl or not (masuk or pulang):
         raise HTTPException(status_code=400, detail="Tanggal dan minimal satu jam (HH:MM) wajib diisi")
-    b = (await _batas_fn("07:30"))(emp.get("jabatan"))
-    key = {"pegawai_id": emp["id"], "tanggal": tgl.date().isoformat()}
+    tgl_iso = tgl.date().isoformat()
+    rule = (await _aturan_fn("07:30"))(emp.get("jabatan"), tgl_iso)
+    b = rule["jam_masuk"]
+    is_sabtu_libur = bool(rule.get("sabtu_libur"))
+    key = {"pegawai_id": emp["id"], "tanggal": tgl_iso}
     await db.presensi.update_one(key, {
-        "$set": {"jam_masuk": masuk, "jam_pulang": pulang, "terlambat": bool(masuk) and masuk > b, "batas_masuk": b,
-                 "sumber": "manual", "edited_by": user.user_id, "edited_at": datetime.now(timezone.utc).isoformat()},
+        "$set": {"jam_masuk": masuk, "jam_pulang": pulang, "terlambat": False if is_sabtu_libur else (bool(masuk) and masuk > b), "batas_masuk": b,
+                 "sabtu_libur": is_sabtu_libur, "sumber": "manual", "edited_by": user.user_id, "edited_at": datetime.now(timezone.utc).isoformat()},
         "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
     return await db.presensi.find_one(key, {"_id": 0})
 
@@ -6523,9 +6606,11 @@ async def edit_presensi(pid: str, body: dict, user: UserOut = Depends(require_ap
     masuk, pulang = _jam(str(body.get("jam_masuk") or "")), _jam(str(body.get("jam_pulang") or ""))
     if not (masuk or pulang):
         raise HTTPException(status_code=400, detail="Minimal satu jam (HH:MM) wajib diisi")
-    b = old.get("batas_masuk") or "07:30"
+    st_cur = await db.settings.find_one({"_id": "app"}) or {}
+    b, is_sabtu_libur = _apply_sabtu_override(old.get("tanggal") or "", old.get("batas_masuk") or "07:30", _resolve_sabtu_rule(st_cur))
     await db.presensi.update_one({"id": pid}, {"$set": {
-        "jam_masuk": masuk, "jam_pulang": pulang, "terlambat": bool(masuk) and masuk > b,
+        "jam_masuk": masuk, "jam_pulang": pulang, "batas_masuk": b, "sabtu_libur": is_sabtu_libur,
+        "terlambat": False if is_sabtu_libur else (bool(masuk) and masuk > b),
         "edited_by": user.user_id, "edited_at": datetime.now(timezone.utc).isoformat()}})
     return await db.presensi.find_one({"id": pid}, {"_id": 0})
 
@@ -9274,10 +9359,21 @@ def _infer_calendar_category(title: str, default_cat: str) -> str:
     return default_cat
 
 
-def _parse_ics_events(ics_text: str, default_cat: str, cal_id: str, cal_name: str) -> list[dict]:
+def _normalize_hex_color(raw: Optional[str]) -> str:
+    s = str(raw or "").strip()
+    if re.match(r"^#[0-9a-fA-F]{6}$", s):
+        return s.upper()
+    if re.match(r"^#[0-9a-fA-F]{3}$", s):
+        return ("#" + "".join(c * 2 for c in s[1:])).upper()
+    return ""
+
+
+def _parse_ics_events(ics_text: str, default_cat: str, cal_id: str, cal_name: str, default_color: str = "") -> list[dict]:
     unfolded = re.sub(r"\r?\n[ \t]", "", ics_text or "")
     events = []
     cur = None
+    cal_color = ""
+    fallback_color = _normalize_hex_color(default_color)
     for raw_line in unfolded.splitlines():
         line = raw_line.strip()
         if line == "BEGIN:VEVENT":
@@ -9303,10 +9399,18 @@ def _parse_ics_events(ics_text: str, default_cat: str, cal_id: str, cal_name: st
                     "start_date": s_date,
                     "end_date": e_date,
                     "category": cat,
+                    "color": cur.get("color") or cal_color or fallback_color,
                     "source": "google_ical",
                     "all_day": bool(cur.get("all_day", True)),
                 })
             cur = None
+        elif cur is None and ":" in line:
+            k_part, v_part = line.split(":", 1)
+            k_name = k_part.split(";", 1)[0].upper()
+            if k_name in ("COLOR", "X-APPLE-CALENDAR-COLOR"):
+                c = _normalize_hex_color(v_part)
+                if c:
+                    cal_color = c
         elif cur is not None and ":" in line:
             k_part, v_part = line.split(":", 1)
             k_name = k_part.split(";", 1)[0].upper()
@@ -9316,6 +9420,10 @@ def _parse_ics_events(ics_text: str, default_cat: str, cal_id: str, cal_name: st
                 cur["title"] = _ics_unescape(v_part)
             elif k_name == "DESCRIPTION":
                 cur["description"] = _ics_unescape(v_part)[:500]
+            elif k_name in ("COLOR", "X-APPLE-CALENDAR-COLOR"):
+                c = _normalize_hex_color(v_part)
+                if c:
+                    cur["color"] = c
             elif k_name == "DTSTART":
                 d_str, is_all = _parse_ics_dt(v_part)
                 if d_str:
@@ -9333,6 +9441,7 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
     cal_name = str(cal.get("name") or "Google Calendar").strip()
     target = str(cal.get("url_or_id") or "").strip()
     default_cat = cal.get("category") if cal.get("category") in CALENDAR_CATEGORIES else "jadwal_akademik"
+    cal_color = _normalize_hex_color(cal.get("color"))
     if not target:
         return []
 
@@ -9348,7 +9457,7 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
         async with httpx.AsyncClient(timeout=20, follow_redirects=True) as hc:
             r = await hc.get(target)
         r.raise_for_status()
-        return _parse_ics_events(r.text, default_cat, cal_id, cal_name)
+        return _parse_ics_events(r.text, default_cat, cal_id, cal_name, cal_color)
 
     # Case 2: Google Calendar ID + optional API Key (ignore invalid URL-shaped values stored as API key)
     valid_key = (api_key or "").strip()
@@ -9359,8 +9468,22 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
         t_min = (now_utc - timedelta(days=365)).strftime("%Y-%m-%dT00:00:00Z")
         t_max = (now_utc + timedelta(days=540)).strftime("%Y-%m-%dT23:59:59Z")
         url = f"https://www.googleapis.com/calendar/v3/calendars/{quote(target, safe='')}/events"
+        event_colors: dict = {}
+        api_cal_bg = ""
         async with httpx.AsyncClient(timeout=20) as hc:
             r = await hc.get(url, params={"key": valid_key, "singleEvents": "true", "maxResults": 500, "timeMin": t_min, "timeMax": t_max})
+            try:
+                cr = await hc.get("https://www.googleapis.com/calendar/v3/colors", params={"key": valid_key})
+                if cr.status_code == 200:
+                    event_colors = {k: (v.get("background") or "") for k, v in (cr.json().get("event") or {}).items()}
+            except Exception:
+                pass
+            try:
+                mr = await hc.get(f"https://www.googleapis.com/calendar/v3/calendars/{quote(target, safe='')}", params={"key": valid_key})
+                if mr.status_code == 200:
+                    api_cal_bg = _normalize_hex_color(mr.json().get("backgroundColor"))
+            except Exception:
+                pass
         r.raise_for_status()
         items = r.json().get("items") or []
         out = []
@@ -9377,6 +9500,8 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
                     pass
             title = (it.get("summary") or "").strip()
             if title and s_date:
+                cid = str(it.get("colorId") or "").strip()
+                ev_color = _normalize_hex_color(event_colors.get(cid)) or cal_color or api_cal_bg
                 out.append({
                     "external_uid": it.get("id") or uuid.uuid4().hex[:12],
                     "calendar_id": cal_id,
@@ -9386,6 +9511,7 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
                     "start_date": s_date,
                     "end_date": e_date if e_date >= s_date else s_date,
                     "category": _infer_calendar_category(title, default_cat),
+                    "color": ev_color,
                     "source": "google_api",
                     "all_day": all_day,
                 })
@@ -9396,7 +9522,7 @@ async def _fetch_google_calendar_events(cal: dict, api_key: str) -> list[dict]:
     async with httpx.AsyncClient(timeout=20, follow_redirects=True) as hc:
         r = await hc.get(pub_ics)
     r.raise_for_status()
-    return _parse_ics_events(r.text, default_cat, cal_id, cal_name)
+    return _parse_ics_events(r.text, default_cat, cal_id, cal_name, cal_color)
 
 
 @api_router.get("/calendar/sources")
@@ -9425,6 +9551,7 @@ async def put_calendar_sources(body: dict, user: UserOut = Depends(require_admin
             "name": str(raw.get("name") or "Kalender Sekolah").strip(),
             "url_or_id": url_or_id,
             "category": cat,
+            "color": _normalize_hex_color(raw.get("color")),
             "enabled": bool(raw.get("enabled", True)),
         })
     update: dict = {"google_calendars": cals}
@@ -9522,6 +9649,7 @@ async def create_calendar_event(body: dict, user: UserOut = Depends(require_admi
         "start_date": s_date,
         "end_date": e_date,
         "category": cat,
+        "color": _normalize_hex_color(body.get("color")),
         "source": "manual",
         "all_day": True,
         "created_by": user.user_id,

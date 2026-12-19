@@ -22,6 +22,14 @@ const CAT_META = {
   jadwal_akademik: { label: "Jadwal Akademik", badge: "bg-emerald-50 text-[#047857] border-emerald-200", pill: "bg-emerald-100 text-emerald-900" },
 };
 
+const isHexColor = (c) => /^#[0-9a-fA-F]{6}$/.test(String(c || "").trim());
+const getPillStyle = (color) => isHexColor(color)
+  ? { backgroundColor: `${color}22`, borderLeft: `3px solid ${color}`, color: "#0f172a" }
+  : undefined;
+const getBadgeStyle = (color) => isHexColor(color)
+  ? { backgroundColor: `${color}18`, borderColor: `${color}66`, color: "#0f172a" }
+  : undefined;
+
 export default function CalendarPage() {
   const { user } = useAuth();
   const isAdmin = ["admin", "kabid_sdm"].includes(user?.role);
@@ -35,14 +43,14 @@ export default function CalendarPage() {
 
   // Manual add event dialog
   const [openAdd, setOpenAdd] = useState(false);
-  const [newEv, setNewEv] = useState({ title: "", start_date: "", end_date: "", category: "jadwal_akademik", description: "" });
+  const [newEv, setNewEv] = useState({ title: "", start_date: "", end_date: "", category: "jadwal_akademik", color: "", description: "" });
   const [savingEv, setSavingEv] = useState(false);
 
   // Google Calendar sources
   const [sources, setSources] = useState([]);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [apiKeySet, setApiKeySet] = useState(false);
-  const [newSrc, setNewSrc] = useState({ name: "", url_or_id: "", category: "jadwal_akademik" });
+  const [newSrc, setNewSrc] = useState({ name: "", url_or_id: "", category: "jadwal_akademik", color: "" });
   const [syncing, setSyncing] = useState(false);
   const [savingSrc, setSavingSrc] = useState(false);
 
@@ -164,11 +172,12 @@ export default function CalendarPage() {
           name: newSrc.name.trim() || "Kalender Sekolah",
           url_or_id: newSrc.url_or_id.trim(),
           category: newSrc.category,
+          color: newSrc.color || "",
           enabled: true,
         },
       ];
       setSources(nextSources);
-      setNewSrc({ name: "", url_or_id: "", category: "jadwal_akademik" });
+      setNewSrc({ name: "", url_or_id: "", category: "jadwal_akademik", color: "" });
     }
     setSavingSrc(true);
     try {
@@ -308,7 +317,12 @@ export default function CalendarPage() {
                       {cell.events.slice(0, 3).map(ev => {
                         const m = CAT_META[ev.category] || CAT_META.jadwal_akademik;
                         return (
-                          <div key={ev.id} title={`${ev.title} (${ev.start_date}${ev.end_date !== ev.start_date ? " s/d " + ev.end_date : ""})`} className={`px-1 py-0.5 rounded-[2px] text-[10px] leading-tight truncate ${m.pill}`}>
+                          <div
+                            key={ev.id}
+                            title={`${ev.title} (${ev.start_date}${ev.end_date !== ev.start_date ? " s/d " + ev.end_date : ""})`}
+                            style={getPillStyle(ev.color)}
+                            className={`px-1 py-0.5 rounded-[2px] text-[10px] leading-tight truncate ${isHexColor(ev.color) ? "font-medium" : m.pill}`}
+                          >
                             {ev.title}
                           </div>
                         );
@@ -340,7 +354,8 @@ export default function CalendarPage() {
                 return (
                   <div key={ev.id} className="p-3.5 flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <Badge variant="outline" className={`rounded-sm text-[9px] font-mono uppercase mb-1 ${m.badge}`}>
+                      <Badge variant="outline" style={getBadgeStyle(ev.color)} className={`rounded-sm text-[9px] font-mono uppercase mb-1 ${isHexColor(ev.color) ? "" : m.badge}`}>
+                        {isHexColor(ev.color) && <span className="inline-block w-2 h-2 rounded-full mr-1.5" style={{ backgroundColor: ev.color }} />}
                         {m.label}
                       </Badge>
                       <p className="font-semibold text-sm text-slate-900">{ev.title}</p>
@@ -393,6 +408,24 @@ export default function CalendarPage() {
                   <p className="font-semibold text-sm text-slate-900">{s.name}</p>
                   <p className="text-[11px] font-mono text-slate-500 truncate max-w-xl">{s.url_or_id}</p>
                 </div>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-600 cursor-pointer" title="Warna kalender (opsional, menimpa default jika Google iCal tidak mengirim warna)">
+                  <input
+                    type="color"
+                    value={isHexColor(s.color) ? s.color : "#047857"}
+                    onChange={(e) => setSources(prev => prev.map(item => item.id === s.id ? { ...item, color: e.target.value.toUpperCase() } : item))}
+                    className="w-7 h-7 p-0.5 rounded-sm border border-slate-300 bg-white cursor-pointer"
+                  />
+                  <span>{isHexColor(s.color) ? s.color : "Otomatis"}</span>
+                </label>
+                {isHexColor(s.color) && (
+                  <button
+                    type="button"
+                    onClick={() => setSources(prev => prev.map(item => item.id === s.id ? { ...item, color: "" } : item))}
+                    className="text-[10px] font-mono text-slate-400 hover:text-slate-700 underline"
+                  >
+                    Reset
+                  </button>
+                )}
                 <Badge variant="outline" className={`rounded-sm text-[10px] font-mono uppercase ${(CAT_META[s.category] || CAT_META.jadwal_akademik).badge}`}>
                   {(CAT_META[s.category] || CAT_META.jadwal_akademik).label}
                 </Badge>
@@ -498,16 +531,32 @@ export default function CalendarPage() {
               </div>
             </div>
             <div>
-              <Label className="text-xs block mb-1">Kategori</Label>
-              <Select value={newEv.category} onValueChange={v => setNewEv({ ...newEv, category: v })}>
-                <SelectTrigger className="rounded-sm"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="jadwal_akademik">Jadwal Akademik</SelectItem>
-                  <SelectItem value="libur_semester">Libur Semester / Kenaikan Kelas</SelectItem>
-                  <SelectItem value="libur_akademik">Libur Akademik</SelectItem>
-                  <SelectItem value="libur_nasional">Libur Nasional</SelectItem>
-                </SelectContent>
-              </Select>
+              <Label className="text-xs block mb-1">Kategori &amp; Warna (Opsional)</Label>
+              <div className="flex items-center gap-2">
+                <div className="flex-1">
+                  <Select value={newEv.category} onValueChange={v => setNewEv({ ...newEv, category: v })}>
+                    <SelectTrigger className="rounded-sm"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="jadwal_akademik">Jadwal Akademik</SelectItem>
+                      <SelectItem value="libur_semester">Libur Semester / Kenaikan Kelas</SelectItem>
+                      <SelectItem value="libur_akademik">Libur Akademik</SelectItem>
+                      <SelectItem value="libur_nasional">Libur Nasional</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <input
+                  type="color"
+                  title="Warna agenda (opsional)"
+                  value={isHexColor(newEv.color) ? newEv.color : "#047857"}
+                  onChange={e => setNewEv({ ...newEv, color: e.target.value.toUpperCase() })}
+                  className="w-9 h-9 p-0.5 rounded-sm border border-slate-300 bg-white cursor-pointer"
+                />
+                {isHexColor(newEv.color) && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setNewEv({ ...newEv, color: "" })} className="h-9 px-2 text-xs text-slate-500">
+                    Reset
+                  </Button>
+                )}
+              </div>
             </div>
             <div>
               <Label className="text-xs block mb-1">Keterangan (Opsional)</Label>

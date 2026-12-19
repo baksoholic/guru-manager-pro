@@ -147,6 +147,7 @@ function JamMasukCard() {
   const { refresh: refreshSettings } = useSettings();
   const [jabatans, setJabatans] = useState([]);
   const [aturan, setAturan] = useState({});
+  const [sabtuRule, setSabtuRule] = useState({ enabled: true, jam_masuk: "07:30", libur_pekan: [2, 4] });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -176,6 +177,13 @@ function JamMasukCard() {
       ]);
       setJabatans(j.data || []);
       setAturan(mergeAturanData(a.data?.jam_masuk_jabatan, a.data?.aturan_presensi_jabatan));
+      if (a.data?.sabtu_rule) {
+        setSabtuRule({
+          enabled: a.data.sabtu_rule.enabled !== false,
+          jam_masuk: a.data.sabtu_rule.jam_masuk || "07:30",
+          libur_pekan: Array.isArray(a.data.sabtu_rule.libur_pekan) ? a.data.sabtu_rule.libur_pekan : [2, 4],
+        });
+      }
     } catch (e) {
       err(e, "Gagal memuat aturan jam masuk");
     } finally {
@@ -253,8 +261,16 @@ function JamMasukCard() {
       const { data } = await api.put("/presensi-aturan", {
         jam_masuk_jabatan: jamMasukMap,
         aturan_presensi_jabatan: cleanedAturan,
+        sabtu_rule: sabtuRule,
       });
       setAturan(mergeAturanData(data?.jam_masuk_jabatan, data?.aturan_presensi_jabatan));
+      if (data?.sabtu_rule) {
+        setSabtuRule({
+          enabled: data.sabtu_rule.enabled !== false,
+          jam_masuk: data.sabtu_rule.jam_masuk || "07:30",
+          libur_pekan: Array.isArray(data.sabtu_rule.libur_pekan) ? data.sabtu_rule.libur_pekan : [2, 4],
+        });
+      }
       refreshSettings?.();
       toast.success("Aturan jam masuk, batas tengah hari & jam pulang per jabatan tersimpan");
     } catch (e) {
@@ -303,6 +319,59 @@ function JamMasukCard() {
             })}
           </TableBody>
         </Table>
+      </div>
+      <div className="mt-5 p-4 rounded-sm border border-emerald-200 bg-emerald-50/40 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="font-semibold text-sm text-slate-800">Aturan Khusus Hari Sabtu</h4>
+            <p className="text-xs text-slate-500">Sabtu yang dicentang libur tidak dihitung terlambat. Sabtu masuk menggunakan jam masuk khusus (berlaku untuk semua pegawai non-shift).</p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sabtuRule.enabled}
+              onChange={(e) => setSabtuRule(s => ({ ...s, enabled: e.target.checked }))}
+              className="rounded-sm accent-emerald-700"
+            />
+            Aktifkan Aturan Sabtu
+          </label>
+        </div>
+        {sabtuRule.enabled && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-emerald-200/70">
+            <div>
+              <Label className="text-xs text-slate-600">Jam Masuk Sabtu Aktif</Label>
+              <Input
+                type="time"
+                value={sabtuRule.jam_masuk || "07:30"}
+                onChange={(e) => setSabtuRule(s => ({ ...s, jam_masuk: e.target.value }))}
+                className="rounded-sm h-9 w-36 font-mono mt-1 bg-white"
+              />
+            </div>
+            <div>
+              <Label className="text-xs text-slate-600 block mb-1.5">Sabtu Libur (Pekan dalam Bulan)</Label>
+              <div className="flex flex-wrap gap-3">
+                {[1, 2, 3, 4, 5].map(pekan => {
+                  const checked = (sabtuRule.libur_pekan || []).includes(pekan);
+                  return (
+                    <label key={pekan} className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-700 cursor-pointer bg-white px-2.5 py-1.5 rounded-sm border border-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => setSabtuRule(s => {
+                          const cur = Array.isArray(s.libur_pekan) ? s.libur_pekan : [];
+                          const next = cur.includes(pekan) ? cur.filter(x => x !== pekan) : [...cur, pekan].sort((a, b) => a - b);
+                          return { ...s, libur_pekan: next };
+                        })}
+                        className="rounded-sm accent-emerald-700"
+                      />
+                      Pekan {pekan}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
       <Button data-testid="jam-masuk-save" onClick={save} disabled={saving || loading} variant="outline" className="rounded-sm h-10 mt-4">
         <FloppyDisk size={14} weight="bold" className="mr-2" />
